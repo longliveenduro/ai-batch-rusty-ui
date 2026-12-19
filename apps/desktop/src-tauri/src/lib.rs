@@ -192,6 +192,7 @@ pub fn run() {
     paths
         .ensure_dirs()
         .expect("Anwendungsverzeichnisse konnten nicht angelegt werden");
+    let _log_report = aibui_core::logging::init_logging(&paths.logs_dir);
 
     let price_file = read_price_file(&paths.prices_file);
     let prices = PriceBook::from_price_file(price_file);

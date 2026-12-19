@@ -32,6 +32,9 @@ ai-batch-rusty-ui/
 │   └── aibui-core/             # 100 % Rust, GUI-frei, offline testbar
 │       └── src/
 │           ├── error.rs        # CoreError (deutsche Fehlermeldungen)
+│           ├── logging.rs      # tracing-Logging mit Secret-Maskierung & Rotation
+│           ├── http.rs         # reqwest-Client (Timeouts, IPv4-first-DNS)
+│           ├── file_cache.rs   # SHA-256-Datei-Upload-Cache mit TTL-Prüfung
 │           ├── provider.rs     # Provider, ExecutionMode, Dateiprüfung, Async-Traits
 │           ├── models.rs       # Modelltabelle (Stand 18.12.2026)
 │           ├── pricefile.rs    # Parser für conf/prices.toml

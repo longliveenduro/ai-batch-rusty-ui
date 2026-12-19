@@ -20,6 +20,36 @@ pub enum JobStatus {
     Unknown,
 }
 
+const DB_STATUS_MAP: &[(&str, JobStatus)] = &[
+    ("running", JobStatus::Running),
+    ("succeeded", JobStatus::Succeeded),
+    ("failed", JobStatus::Failed),
+    ("cancelled", JobStatus::Cancelled),
+    ("expired", JobStatus::Expired),
+    ("legacy_sync", JobStatus::LegacySync),
+];
+
+const PROVIDER_STATE_MAP: &[(&str, JobStatus)] = &[
+    ("job_state_succeeded", JobStatus::Succeeded),
+    ("completed", JobStatus::Succeeded),
+    ("ended", JobStatus::Succeeded),
+    ("succeeded", JobStatus::Succeeded),
+    ("job_state_failed", JobStatus::Failed),
+    ("failed", JobStatus::Failed),
+    ("job_state_cancelled", JobStatus::Cancelled),
+    ("cancelled", JobStatus::Cancelled),
+    ("canceled", JobStatus::Cancelled),
+    ("job_state_expired", JobStatus::Expired),
+    ("expired", JobStatus::Expired),
+    ("job_state_pending", JobStatus::Running),
+    ("job_state_running", JobStatus::Running),
+    ("in_progress", JobStatus::Running),
+    ("queued", JobStatus::Running),
+    ("validating", JobStatus::Running),
+    ("finalizing", JobStatus::Running),
+    ("canceling", JobStatus::Running),
+];
+
 impl JobStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -34,15 +64,10 @@ impl JobStatus {
     }
 
     pub fn from_db_str(value: &str) -> Self {
-        match value {
-            "running" => JobStatus::Running,
-            "succeeded" => JobStatus::Succeeded,
-            "failed" => JobStatus::Failed,
-            "cancelled" => JobStatus::Cancelled,
-            "expired" => JobStatus::Expired,
-            "legacy_sync" => JobStatus::LegacySync,
-            _ => JobStatus::Unknown,
-        }
+        DB_STATUS_MAP
+            .iter()
+            .find(|(key, _)| *key == value)
+            .map_or(JobStatus::Unknown, |(_, status)| *status)
     }
 
     /// Leitet den normalisierten Status aus dem rohen Anbieter-Status ab.
@@ -53,15 +78,11 @@ impl JobStatus {
         let Some(raw) = state else {
             return JobStatus::Running;
         };
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "job_state_succeeded" | "completed" | "ended" | "succeeded" => JobStatus::Succeeded,
-            "job_state_failed" | "failed" => JobStatus::Failed,
-            "job_state_cancelled" | "cancelled" | "canceled" => JobStatus::Cancelled,
-            "job_state_expired" | "expired" => JobStatus::Expired,
-            "job_state_pending" | "job_state_running" | "in_progress" | "queued" | "validating"
-            | "finalizing" | "canceling" => JobStatus::Running,
-            _ => JobStatus::Unknown,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        PROVIDER_STATE_MAP
+            .iter()
+            .find(|(key, _)| *key == normalized.as_str())
+            .map_or(JobStatus::Unknown, |(_, status)| *status)
     }
 }
 

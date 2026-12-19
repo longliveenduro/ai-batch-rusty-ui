@@ -1,0 +1,4 @@
+# Komplexitäts- und Größengrenzen für Rust (analog Radon-Grenzen in ai-batch-ui)
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 100
+too-many-arguments-threshold = 7

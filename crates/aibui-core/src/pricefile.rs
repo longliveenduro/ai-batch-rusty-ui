@@ -53,6 +53,10 @@ pub fn read_price_file(path: &Path) -> PriceFileResult {
     }
 }
 
+type ModelDayTiers = BTreeMap<(Provider, String), DayTierMap>;
+type ModelErrors = BTreeMap<(Provider, String), String>;
+type OverrideMap = BTreeMap<Provider, BTreeMap<String, Vec<PricePeriod>>>;
+
 /// Parst den Inhalt einer `prices.toml`-Datei.
 pub fn parse_price_toml(content: &str, label: &str) -> PriceFileResult {
     let root: Value = match toml::from_str(content) {
@@ -77,6 +81,37 @@ pub fn parse_price_toml(content: &str, label: &str) -> PriceFileResult {
     };
 
     let mut problems = Vec::new();
+    validate_top_level_keys(table, label, &mut problems);
+
+    let Some(entries) = extract_price_array(table, label, &mut problems) else {
+        return PriceFileResult {
+            overrides: BTreeMap::new(),
+            problems,
+        };
+    };
+
+    let (found, bad, skipped) = index_price_entries(entries, label);
+    let (overrides, failed) = build_model_overrides(found, &bad);
+
+    problems.extend(skipped);
+    for ((provider, model), reason) in bad.into_iter().chain(failed) {
+        problems.push(format!(
+            "{label}, {} „{model}“: {reason}. Die Preise dieses Modells aus der Datei gelten nicht.",
+            provider.display_name()
+        ));
+    }
+
+    PriceFileResult {
+        overrides,
+        problems,
+    }
+}
+
+fn validate_top_level_keys(
+    table: &toml::map::Map<String, Value>,
+    label: &str,
+    problems: &mut Vec<String>,
+) {
     for key in table.keys() {
         if key != "price" {
             problems.push(format!(
@@ -84,62 +119,78 @@ pub fn parse_price_toml(content: &str, label: &str) -> PriceFileResult {
             ));
         }
     }
+}
 
-    let entries = match table.get("price") {
-        None => {
-            return PriceFileResult {
-                overrides: BTreeMap::new(),
-                problems,
-            };
-        }
-        Some(Value::Array(items)) => items,
+fn extract_price_array<'a>(
+    table: &'a toml::map::Map<String, Value>,
+    label: &str,
+    problems: &mut Vec<String>,
+) -> Option<&'a [Value]> {
+    match table.get("price") {
+        None => None,
+        Some(Value::Array(items)) => Some(items.as_slice()),
         Some(_) => {
             problems.push(format!(
                 "{label}: „price“ muss mit doppelten eckigen Klammern stehen: [[price]]."
             ));
-            return PriceFileResult {
-                overrides: BTreeMap::new(),
-                problems,
-            };
+            None
         }
-    };
+    }
+}
 
-    let mut found: BTreeMap<(Provider, String), DayTierMap> = BTreeMap::new();
-    let mut bad: BTreeMap<(Provider, String), String> = BTreeMap::new();
+fn index_price_entries(
+    entries: &[Value],
+    label: &str,
+) -> (ModelDayTiers, ModelErrors, Vec<String>) {
+    let mut found: ModelDayTiers = BTreeMap::new();
+    let mut bad: ModelErrors = BTreeMap::new();
     let mut skipped: Vec<String> = Vec::new();
 
     for (idx, raw) in entries.iter().enumerate() {
-        let entry_num = idx + 1;
-        match parse_entry(raw) {
-            Ok((provider, model, since, limit, prices)) => {
-                let tiers = found
-                    .entry((provider, model.clone()))
-                    .or_default()
-                    .entry(since)
-                    .or_default();
-                if let std::collections::btree_map::Entry::Vacant(slot) = tiers.entry(limit) {
-                    slot.insert(prices);
-                } else {
-                    bad.entry((provider, model)).or_insert_with(|| {
-                        format!("Eintrag {entry_num}: zwei Einträge mit demselben from und up_to")
-                    });
-                }
+        record_price_entry(raw, idx + 1, label, &mut found, &mut bad, &mut skipped);
+    }
+    (found, bad, skipped)
+}
+
+fn record_price_entry(
+    raw: &Value,
+    entry_num: usize,
+    label: &str,
+    found: &mut ModelDayTiers,
+    bad: &mut ModelErrors,
+    skipped: &mut Vec<String>,
+) {
+    match parse_entry(raw) {
+        Ok((provider, model, since, limit, prices)) => {
+            let tiers = found
+                .entry((provider, model.clone()))
+                .or_default()
+                .entry(since)
+                .or_default();
+            if let std::collections::btree_map::Entry::Vacant(slot) = tiers.entry(limit) {
+                slot.insert(prices);
+            } else {
+                bad.entry((provider, model)).or_insert_with(|| {
+                    format!("Eintrag {entry_num}: zwei Einträge mit demselben from und up_to")
+                });
             }
-            Err(reason) => {
-                if let Some(who) = extract_who(raw) {
-                    bad.entry(who)
-                        .or_insert_with(|| format!("Eintrag {entry_num}: {reason}"));
-                } else {
-                    skipped.push(format!(
-                        "{label}, Eintrag {entry_num}: {reason}. Der Eintrag gilt nicht."
-                    ));
-                }
+        }
+        Err(reason) => {
+            if let Some(who) = extract_who(raw) {
+                bad.entry(who)
+                    .or_insert_with(|| format!("Eintrag {entry_num}: {reason}"));
+            } else {
+                skipped.push(format!(
+                    "{label}, Eintrag {entry_num}: {reason}. Der Eintrag gilt nicht."
+                ));
             }
         }
     }
+}
 
-    let mut overrides: BTreeMap<Provider, BTreeMap<String, Vec<PricePeriod>>> = BTreeMap::new();
-    let mut failed: BTreeMap<(Provider, String), String> = BTreeMap::new();
+fn build_model_overrides(found: ModelDayTiers, bad: &ModelErrors) -> (OverrideMap, ModelErrors) {
+    let mut overrides: OverrideMap = BTreeMap::new();
+    let mut failed: ModelErrors = BTreeMap::new();
 
     for ((provider, model), by_day) in found {
         if bad.contains_key(&(provider, model.clone())) {
@@ -157,19 +208,7 @@ pub fn parse_price_toml(content: &str, label: &str) -> PriceFileResult {
             }
         }
     }
-
-    problems.extend(skipped);
-    for ((provider, model), reason) in bad.into_iter().chain(failed) {
-        problems.push(format!(
-            "{label}, {} „{model}“: {reason}. Die Preise dieses Modells aus der Datei gelten nicht.",
-            provider.display_name()
-        ));
-    }
-
-    PriceFileResult {
-        overrides,
-        problems,
-    }
+    (overrides, failed)
 }
 
 fn parse_provider(value: &Value) -> Result<Provider, String> {

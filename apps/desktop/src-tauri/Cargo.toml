@@ -10,6 +10,9 @@ license = "MIT"
 name = "aibui_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

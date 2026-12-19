@@ -98,37 +98,54 @@ fn gemini_helium_hydrogen_periods() -> Vec<PricePeriod> {
     }]
 }
 
-fn openai_frontier_periods() -> Vec<PricePeriod> {
+fn two_tier_period(
+    low: (Decimal, Decimal, Decimal, u64),
+    high: (Decimal, Decimal, Decimal),
+) -> Vec<PricePeriod> {
     vec![PricePeriod {
         since: None,
         tiers: vec![
             PriceTier {
-                input: dec!(8),
-                output: dec!(40),
-                cache: dec!(0.40),
-                up_to: Some(272_000),
+                input: low.0,
+                output: low.1,
+                cache: low.2,
+                up_to: Some(low.3),
             },
             PriceTier {
-                input: dec!(16),
-                output: dec!(60),
-                cache: dec!(0.80),
+                input: high.0,
+                output: high.1,
+                cache: high.2,
                 up_to: None,
             },
         ],
     }]
 }
 
-/// Liefert die eingebaute Modelltabelle (Stand 18.12.2026).
-pub fn built_in_models() -> Vec<ModelSpec> {
+fn single_tier_period(input: Decimal, output: Decimal, cache: Decimal) -> Vec<PricePeriod> {
+    vec![PricePeriod {
+        since: None,
+        tiers: vec![PriceTier {
+            input,
+            output,
+            cache,
+            up_to: None,
+        }],
+    }]
+}
+
+fn openai_frontier_periods() -> Vec<PricePeriod> {
+    two_tier_period(
+        (dec!(8), dec!(40), dec!(0.40), 272_000),
+        (dec!(16), dec!(60), dec!(0.80)),
+    )
+}
+
+fn gemini_models() -> Vec<ModelSpec> {
     const GEMINI_4: &[&str] = &["low", "medium", "high"];
     const GEMINI_4_XHIGH: &[&str] = &["low", "medium", "high", "xhigh"];
     const GEMINI_ALL: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
-    const OPENAI_NO_NONE: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-    const OPENAI_ALL: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
-    const CLAUDE_ALL: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
     vec![
-        // --- Gemini ---
         ModelSpec {
             provider: Provider::Gemini,
             name: "gemini-4-carbon".to_string(),
@@ -140,15 +157,7 @@ pub fn built_in_models() -> Vec<ModelSpec> {
         ModelSpec {
             provider: Provider::Gemini,
             name: "gemini-4-neon".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![PriceTier {
-                    input: dec!(3),
-                    output: dec!(15),
-                    cache: dec!(0.15),
-                    up_to: None,
-                }],
-            }],
+            periods: single_tier_period(dec!(3), dec!(15), dec!(0.15)),
             efforts: efforts(GEMINI_4_XHIGH),
             best: false,
             retired: false,
@@ -177,27 +186,21 @@ pub fn built_in_models() -> Vec<ModelSpec> {
             best: false,
             retired: true,
         },
-        // --- OpenAI ---
+    ]
+}
+
+fn openai_models() -> Vec<ModelSpec> {
+    const OPENAI_NO_NONE: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+    const OPENAI_ALL: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
+
+    vec![
         ModelSpec {
             provider: Provider::OpenAi,
             name: "gpt-6-astra".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![
-                    PriceTier {
-                        input: dec!(10),
-                        output: dec!(50),
-                        cache: dec!(1),
-                        up_to: Some(272_000),
-                    },
-                    PriceTier {
-                        input: dec!(20),
-                        output: dec!(75),
-                        cache: dec!(2),
-                        up_to: None,
-                    },
-                ],
-            }],
+            periods: two_tier_period(
+                (dec!(10), dec!(50), dec!(1), 272_000),
+                (dec!(20), dec!(75), dec!(2)),
+            ),
             efforts: efforts(OPENAI_NO_NONE),
             best: false,
             retired: false,
@@ -213,23 +216,10 @@ pub fn built_in_models() -> Vec<ModelSpec> {
         ModelSpec {
             provider: Provider::OpenAi,
             name: "gpt-6.2-sol".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![
-                    PriceTier {
-                        input: dec!(2),
-                        output: dec!(10),
-                        cache: dec!(0.10),
-                        up_to: Some(272_000),
-                    },
-                    PriceTier {
-                        input: dec!(4),
-                        output: dec!(15),
-                        cache: dec!(0.20),
-                        up_to: None,
-                    },
-                ],
-            }],
+            periods: two_tier_period(
+                (dec!(2), dec!(10), dec!(0.10), 272_000),
+                (dec!(4), dec!(15), dec!(0.20)),
+            ),
             efforts: efforts(OPENAI_NO_NONE),
             best: false,
             retired: false,
@@ -237,23 +227,10 @@ pub fn built_in_models() -> Vec<ModelSpec> {
         ModelSpec {
             provider: Provider::OpenAi,
             name: "gpt-6.1-terra".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![
-                    PriceTier {
-                        input: dec!(1),
-                        output: dec!(5),
-                        cache: dec!(0.05),
-                        up_to: Some(272_000),
-                    },
-                    PriceTier {
-                        input: dec!(2),
-                        output: dec!(7.50),
-                        cache: dec!(0.10),
-                        up_to: None,
-                    },
-                ],
-            }],
+            periods: two_tier_period(
+                (dec!(1), dec!(5), dec!(0.05), 272_000),
+                (dec!(2), dec!(7.50), dec!(0.10)),
+            ),
             efforts: efforts(OPENAI_ALL),
             best: false,
             retired: false,
@@ -261,23 +238,10 @@ pub fn built_in_models() -> Vec<ModelSpec> {
         ModelSpec {
             provider: Provider::OpenAi,
             name: "gpt-6-luna".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![
-                    PriceTier {
-                        input: dec!(0.10),
-                        output: dec!(0.50),
-                        cache: dec!(0.01),
-                        up_to: Some(272_000),
-                    },
-                    PriceTier {
-                        input: dec!(0.20),
-                        output: dec!(0.75),
-                        cache: dec!(0.02),
-                        up_to: None,
-                    },
-                ],
-            }],
+            periods: two_tier_period(
+                (dec!(0.10), dec!(0.50), dec!(0.01), 272_000),
+                (dec!(0.20), dec!(0.75), dec!(0.02)),
+            ),
             efforts: efforts(OPENAI_ALL),
             best: false,
             retired: false,
@@ -290,19 +254,17 @@ pub fn built_in_models() -> Vec<ModelSpec> {
             best: false,
             retired: true,
         },
-        // --- Claude ---
+    ]
+}
+
+fn claude_models() -> Vec<ModelSpec> {
+    const CLAUDE_ALL: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+    vec![
         ModelSpec {
             provider: Provider::Claude,
             name: "claude-fable-5-2".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![PriceTier {
-                    input: dec!(8),
-                    output: dec!(40),
-                    cache: dec!(0.20),
-                    up_to: None,
-                }],
-            }],
+            periods: single_tier_period(dec!(8), dec!(40), dec!(0.20)),
             efforts: efforts(CLAUDE_ALL),
             best: true,
             retired: false,
@@ -310,15 +272,7 @@ pub fn built_in_models() -> Vec<ModelSpec> {
         ModelSpec {
             provider: Provider::Claude,
             name: "claude-opus-5-5".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![PriceTier {
-                    input: dec!(4),
-                    output: dec!(20),
-                    cache: dec!(0.20),
-                    up_to: None,
-                }],
-            }],
+            periods: single_tier_period(dec!(4), dec!(20), dec!(0.20)),
             efforts: efforts(CLAUDE_ALL),
             best: false,
             retired: false,
@@ -326,15 +280,7 @@ pub fn built_in_models() -> Vec<ModelSpec> {
         ModelSpec {
             provider: Provider::Claude,
             name: "claude-sonnet-5-5".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![PriceTier {
-                    input: dec!(2),
-                    output: dec!(10),
-                    cache: dec!(0.10),
-                    up_to: None,
-                }],
-            }],
+            periods: single_tier_period(dec!(2), dec!(10), dec!(0.10)),
             efforts: efforts(CLAUDE_ALL),
             best: false,
             retired: false,
@@ -342,28 +288,23 @@ pub fn built_in_models() -> Vec<ModelSpec> {
         ModelSpec {
             provider: Provider::Claude,
             name: "claude-haiku-5-5".to_string(),
-            periods: vec![PricePeriod {
-                since: None,
-                tiers: vec![
-                    PriceTier {
-                        input: dec!(0.10),
-                        output: dec!(0.50),
-                        cache: dec!(0.01),
-                        up_to: Some(100_000),
-                    },
-                    PriceTier {
-                        input: dec!(0.50),
-                        output: dec!(2.50),
-                        cache: dec!(0.05),
-                        up_to: None,
-                    },
-                ],
-            }],
+            periods: two_tier_period(
+                (dec!(0.10), dec!(0.50), dec!(0.01), 100_000),
+                (dec!(0.50), dec!(2.50), dec!(0.05)),
+            ),
             efforts: efforts(CLAUDE_ALL),
             best: false,
             retired: false,
         },
     ]
+}
+
+/// Liefert die eingebaute Modelltabelle (Stand 18.12.2026).
+pub fn built_in_models() -> Vec<ModelSpec> {
+    let mut models = gemini_models();
+    models.extend(openai_models());
+    models.extend(claude_models());
+    models
 }
 
 /// Name des empfohlenen (`best && !retired`) Modells eines Anbieters.

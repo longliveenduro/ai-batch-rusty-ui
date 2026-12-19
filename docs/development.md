@@ -68,15 +68,34 @@ npm run tauri build -- --bundles deb
 - **Provider (ab M2):** Gegen Fakes der Traits `BatchProvider` und `LiveChatProvider` statt echter HTTP-Aufrufe.
 - **Geheimnisschutz:** API-Keys, Prompts und Dateiinhalte dürfen niemals geloggt oder in Fehlertexten ausgegeben werden.
 
-## 5. GitHub Actions CI
+## 5. Qualitäts- und Komplexitätsgrenzen
+
+Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte in `crates/aibui-core/src` und `apps/desktop/src-tauri/src` automatisch auf geringe Komplexität geprüft (`#[cfg(test)]`-Module und Testfunktionen werden ausgeschlossen):
+
+1. **Clippy-Grenzwerte (`clippy.toml` + `[workspace.lints.clippy]` in `Cargo.toml`):**
+   - `cognitive-complexity-threshold = 15`
+   - `too-many-lines-threshold = 100`
+   - `too-many-arguments-threshold = 7`
+2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v2):**
+   - Einzelne Funktion/Methode: höchstens **10** (`MAX_BLOCK_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **5,0** (`MAX_AVERAGE_CC`)
+   - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **5,0** (`MAX_MODULE_AVERAGE_CC`)
+   - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
+
+```bash
+# Komplexitätsgrenzen prüfen und Top-8-Bericht anzeigen
+cargo test -p aibui-core --test complexity -- --nocapture
+```
+
+## 6. GitHub Actions CI
 
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start drei Jobs:
 
-1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core`.
+1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
 2. **`frontend`:** `npm ci`, `npm run check`, `npm run build` in `apps/desktop/`.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 
-## 6. Konventionen
+## 7. Konventionen
 
 - **Sprache:** Dokumentation, UI-Texte, Fehlermeldungen und Kommentare auf **Deutsch**; Code-Identifier (Typen, Funktionen, Module) auf **Englisch**.
 - **Commit-Hygiene:** Konfigurierten Git-Author beibehalten (kein `--reset-author`). Bei KI-Unterstützung `Co-Authored-By:`-Trailer setzen.
