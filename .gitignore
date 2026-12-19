@@ -1,0 +1,29 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+apps/desktop/dist/
+apps/desktop/.svelte-kit/
+apps/desktop/src-tauri/gen/
+
+# Lokale Konfiguration, Secrets und Laufzeitdaten
+.env
+.env.*
+conf/
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editoren
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~
