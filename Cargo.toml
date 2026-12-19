@@ -8,3 +8,8 @@ members = [
 # auch ohne installierte GTK-/WebKit-Entwicklungsheader funktioniert.
 # Für den kompletten Desktop-Build: `cargo test --workspace`.
 default-members = ["crates/aibui-core"]
+
+[workspace.lints.clippy]
+cognitive_complexity = "warn"
+too_many_lines = "warn"
+too_many_arguments = "warn"

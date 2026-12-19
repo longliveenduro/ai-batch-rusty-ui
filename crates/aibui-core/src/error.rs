@@ -25,6 +25,9 @@ pub enum CoreError {
 
     #[error("Anbieterfehler ({provider}): {message}")]
     Provider { provider: String, message: String },
+
+    #[error("Netzwerk-/HTTP-Fehler: {0}")]
+    Http(String),
 }
 
 impl From<rusqlite::Error> for CoreError {

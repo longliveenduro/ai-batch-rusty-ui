@@ -236,6 +236,73 @@ pub fn provider_specs() -> Vec<ProviderSpec> {
     Provider::ALL.into_iter().map(provider_spec).collect()
 }
 
+const FILE_TYPES: &[(&str, FileKind, &str)] = &[
+    (".pdf", FileKind::Document, "application/pdf"),
+    (
+        ".docx",
+        FileKind::Document,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    (".doc", FileKind::Document, "application/msword"),
+    (
+        ".odt",
+        FileKind::Document,
+        "application/vnd.oasis.opendocument.text",
+    ),
+    (
+        ".pptx",
+        FileKind::Document,
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+    (".ppt", FileKind::Document, "application/vnd.ms-powerpoint"),
+    (
+        ".xlsx",
+        FileKind::Document,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    (".xls", FileKind::Document, "application/vnd.ms-excel"),
+    (".csv", FileKind::Document, "text/csv"),
+    (".txt", FileKind::Document, "text/plain"),
+    (".text", FileKind::Document, "text/plain"),
+    (".md", FileKind::Document, "text/plain"),
+    (".markdown", FileKind::Document, "text/plain"),
+    (".rst", FileKind::Document, "text/plain"),
+    (".log", FileKind::Document, "text/plain"),
+    (".json", FileKind::Document, "text/plain"),
+    (".html", FileKind::Document, "text/plain"),
+    (".htm", FileKind::Document, "text/plain"),
+    (".xml", FileKind::Document, "text/plain"),
+    (".css", FileKind::Document, "text/plain"),
+    (".js", FileKind::Document, "text/plain"),
+    (".py", FileKind::Document, "text/plain"),
+    (".sql", FileKind::Document, "text/plain"),
+    (".c", FileKind::Document, "text/plain"),
+    (".cpp", FileKind::Document, "text/plain"),
+    (".h", FileKind::Document, "text/plain"),
+    (".tsv", FileKind::Document, "text/plain"),
+    (".srt", FileKind::Document, "text/plain"),
+    (".vtt", FileKind::Document, "text/plain"),
+    (".png", FileKind::Image, "image/png"),
+    (".jpg", FileKind::Image, "image/jpeg"),
+    (".jpeg", FileKind::Image, "image/jpeg"),
+    (".webp", FileKind::Image, "image/webp"),
+    (".mp3", FileKind::Audio, "audio/mp3"),
+    (".wav", FileKind::Audio, "audio/wav"),
+    (".m4a", FileKind::Audio, "audio/m4a"),
+    (".aac", FileKind::Audio, "audio/aac"),
+    (".ogg", FileKind::Audio, "audio/ogg"),
+    (".flac", FileKind::Audio, "audio/flac"),
+    (".aiff", FileKind::Audio, "audio/aiff"),
+    (".mp4", FileKind::Video, "video/mp4"),
+    (".mov", FileKind::Video, "video/mov"),
+    (".avi", FileKind::Video, "video/avi"),
+    (".webm", FileKind::Video, "video/webm"),
+    (".wmv", FileKind::Video, "video/wmv"),
+    (".mpeg", FileKind::Video, "video/mpeg"),
+    (".mpg", FileKind::Video, "video/mpeg"),
+    (".3gp", FileKind::Video, "video/3gpp"),
+];
+
 /// Dateiendung -> (Art, MIME-Typ) exakt nach `ai-batch-ui/src/aibui/files.py`.
 pub fn classify_file(filename: &str) -> Result<(FileKind, &'static str), CoreError> {
     let ext = Path::new(filename)
@@ -250,56 +317,15 @@ pub fn classify_file(filename: &str) -> Result<(FileKind, &'static str), CoreErr
         )));
     }
 
-    let result = match ext.as_str() {
-        ".pdf" => (FileKind::Document, "application/pdf"),
-        ".docx" => (
-            FileKind::Document,
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        ),
-        ".doc" => (FileKind::Document, "application/msword"),
-        ".odt" => (
-            FileKind::Document,
-            "application/vnd.oasis.opendocument.text",
-        ),
-        ".pptx" => (
-            FileKind::Document,
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        ),
-        ".ppt" => (FileKind::Document, "application/vnd.ms-powerpoint"),
-        ".xlsx" => (
-            FileKind::Document,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        ),
-        ".xls" => (FileKind::Document, "application/vnd.ms-excel"),
-        ".csv" => (FileKind::Document, "text/csv"),
-        ".txt" | ".text" | ".md" | ".markdown" | ".rst" | ".log" | ".json" | ".html" | ".htm"
-        | ".xml" | ".css" | ".js" | ".py" | ".sql" | ".c" | ".cpp" | ".h" | ".tsv" | ".srt"
-        | ".vtt" => (FileKind::Document, "text/plain"),
-        ".png" => (FileKind::Image, "image/png"),
-        ".jpg" | ".jpeg" => (FileKind::Image, "image/jpeg"),
-        ".webp" => (FileKind::Image, "image/webp"),
-        ".mp3" => (FileKind::Audio, "audio/mp3"),
-        ".wav" => (FileKind::Audio, "audio/wav"),
-        ".m4a" => (FileKind::Audio, "audio/m4a"),
-        ".aac" => (FileKind::Audio, "audio/aac"),
-        ".ogg" => (FileKind::Audio, "audio/ogg"),
-        ".flac" => (FileKind::Audio, "audio/flac"),
-        ".aiff" => (FileKind::Audio, "audio/aiff"),
-        ".mp4" => (FileKind::Video, "video/mp4"),
-        ".mov" => (FileKind::Video, "video/mov"),
-        ".avi" => (FileKind::Video, "video/avi"),
-        ".webm" => (FileKind::Video, "video/webm"),
-        ".wmv" => (FileKind::Video, "video/wmv"),
-        ".mpeg" | ".mpg" => (FileKind::Video, "video/mpeg"),
-        ".3gp" => (FileKind::Video, "video/3gpp"),
-        _ => {
-            return Err(CoreError::Validation(format!(
+    FILE_TYPES
+        .iter()
+        .find(|(known, _, _)| *known == ext.as_str())
+        .map(|(_, kind, mime)| (*kind, *mime))
+        .ok_or_else(|| {
+            CoreError::Validation(format!(
                 "„{filename}“: Der Dateityp {ext} wird nicht unterstützt."
-            )));
-        }
-    };
-
-    Ok(result)
+            ))
+        })
 }
 
 /// Prüft eine Liste von Dateinamen für den gewählten Anbieter.

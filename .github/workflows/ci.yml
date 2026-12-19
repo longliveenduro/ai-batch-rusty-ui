@@ -30,6 +30,17 @@ jobs:
       - name: Unit-Tests (aibui-core)
         run: cargo test -p aibui-core
 
+      - name: Komplexitätsbericht (CC)
+        if: always()
+        run: |
+          {
+            echo "## Komplexität (Rust CC & Clippy)"
+            echo ""
+            echo '```text'
+            cargo test -p aibui-core --test complexity complexity_report -- --nocapture
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   frontend:
     name: Svelte 5 Frontend
     runs-on: ubuntu-latest
