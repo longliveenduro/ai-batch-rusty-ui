@@ -1,0 +1,506 @@
+//! Anbieter, Betriebsarten, Dateityp-Validierung und asynchrone Provider-Traits.
+//!
+//! Ab Meilenstein M2 docken hier die konkreten `reqwest`-Clients für Gemini
+//! (Batch & Hintergrund/Long Decode), OpenAI (Batch) und Claude (Message Batches)
+//! an; in M4 folgt die Implementierung von [`LiveChatProvider`].
+
+use std::path::Path;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::CoreError;
+use crate::records::{JobRow, JobStatus};
+
+/// Unterstützte Online-Anbieter (keine lokalen Modelle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Gemini,
+    #[serde(rename = "openai")]
+    OpenAi,
+    Claude,
+}
+
+impl Provider {
+    /// Alle unterstützten Anbieter in der Reihenfolge der Seitenleiste.
+    pub const ALL: [Provider; 3] = [Provider::Gemini, Provider::OpenAi, Provider::Claude];
+
+    /// Anzeigename (identisch zu den Werten in `ai-batch-ui`).
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Provider::Gemini => "Gemini",
+            Provider::OpenAi => "OpenAI",
+            Provider::Claude => "Claude",
+        }
+    }
+
+    /// Name der zugehörigen Umgebungsvariable für den API-Key.
+    pub const fn env_var_name(self) -> &'static str {
+        match self {
+            Provider::Gemini => "GEMINI_API_KEY",
+            Provider::OpenAi => "OPENAI_API_KEY",
+            Provider::Claude => "ANTHROPIC_API_KEY",
+        }
+    }
+
+    /// Schlüsselname im Ubuntu-Schlüsselbund (Secret Service).
+    pub const fn keyring_account(self) -> &'static str {
+        match self {
+            Provider::Gemini => "gemini-api-key",
+            Provider::OpenAi => "openai-api-key",
+            Provider::Claude => "anthropic-api-key",
+        }
+    }
+
+    /// Tolerantes Parsen ohne Beachtung von Groß-/Kleinschreibung.
+    pub fn from_name_ci(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "gemini" | "google" => Some(Provider::Gemini),
+            "openai" => Some(Provider::OpenAi),
+            "claude" | "anthropic" => Some(Provider::Claude),
+            _ => None,
+        }
+    }
+}
+
+/// Betriebsart einer Anfrage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    /// Asynchroner Batch-Lauf (50 % Rabatt, Ergebnis nach Minuten bis 24 h).
+    Batch,
+    /// Hintergrund-Interaktion (nur Gemini, Long Decode bis 1.048.576 Token, Standardpreis).
+    Background,
+    /// Direkter Streaming-Chat (architektonisch vorbereitet, geplant für Meilenstein M4).
+    LiveChat,
+}
+
+impl ExecutionMode {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            ExecutionMode::Batch => "Batch (50 % Rabatt)",
+            ExecutionMode::Background => "Hintergrund (Long Decode)",
+            ExecutionMode::LiveChat => "Live-Chat (geplant – M4)",
+        }
+    }
+
+    pub const fn as_legacy_str(self) -> &'static str {
+        match self {
+            ExecutionMode::Batch => "batch",
+            ExecutionMode::Background => "background",
+            ExecutionMode::LiveChat => "live_chat",
+        }
+    }
+}
+
+/// Grobkategorie einer angehängten Datei (analog `ai-batch-ui/src/aibui/files.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileKind {
+    Document,
+    Image,
+    Audio,
+    Video,
+}
+
+impl FileKind {
+    pub const fn label_de(self) -> &'static str {
+        match self {
+            FileKind::Document => "Dokumente",
+            FileKind::Image => "Bilder",
+            FileKind::Audio => "Audio",
+            FileKind::Video => "Video",
+        }
+    }
+}
+
+/// Beschreibung der Fähigkeiten und Grenzen eines Anbieters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderSpec {
+    pub provider: Provider,
+    pub display_name: String,
+    pub env_var_name: String,
+    pub supported_modes: Vec<ExecutionMode>,
+    pub has_background: bool,
+    pub supports_prompt_cache: bool,
+    pub supports_code_execution: bool,
+    pub code_execution_label: Option<String>,
+    pub max_output_tokens_batch: u32,
+    pub max_output_tokens_background: Option<u32>,
+    pub supported_file_kinds: Vec<FileKind>,
+    pub excluded_extensions: Vec<String>,
+    pub excluded_hint: Option<String>,
+    pub files_hint: String,
+    pub batch_window: String,
+    pub costs_note: Option<String>,
+}
+
+/// Endungen, die Claude als Dokument-Block nicht direkt annimmt (analog `OFFICE_EXTENSIONS`).
+pub const CLAUDE_OFFICE_EXTENSIONS: &[&str] =
+    &[".docx", ".doc", ".odt", ".pptx", ".ppt", ".xlsx", ".xls"];
+
+/// Liefert die statische Beschreibung eines Anbieters.
+pub fn provider_spec(provider: Provider) -> ProviderSpec {
+    match provider {
+        Provider::Gemini => ProviderSpec {
+            provider,
+            display_name: provider.display_name().to_string(),
+            env_var_name: provider.env_var_name().to_string(),
+            supported_modes: vec![
+                ExecutionMode::Batch,
+                ExecutionMode::Background,
+                ExecutionMode::LiveChat,
+            ],
+            has_background: true,
+            supports_prompt_cache: false,
+            supports_code_execution: true,
+            code_execution_label: Some(
+                "Bilder erzeugen lassen (Code-Ausführung / Matplotlib)".to_string(),
+            ),
+            max_output_tokens_batch: 32_768,
+            max_output_tokens_background: Some(1_048_576),
+            supported_file_kinds: vec![
+                FileKind::Document,
+                FileKind::Image,
+                FileKind::Audio,
+                FileKind::Video,
+            ],
+            excluded_extensions: vec![],
+            excluded_hint: None,
+            files_hint: "PDF, Office, Text, Bilder, Audio und Video.".to_string(),
+            batch_window: "Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden"
+                .to_string(),
+            costs_note: Some(
+                "Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis.".to_string(),
+            ),
+        },
+        Provider::OpenAi => ProviderSpec {
+            provider,
+            display_name: provider.display_name().to_string(),
+            env_var_name: provider.env_var_name().to_string(),
+            supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
+            has_background: false,
+            supports_prompt_cache: false,
+            supports_code_execution: false,
+            code_execution_label: None,
+            max_output_tokens_batch: 128_000,
+            max_output_tokens_background: None,
+            supported_file_kinds: vec![FileKind::Document, FileKind::Image],
+            excluded_extensions: vec![],
+            excluded_hint: None,
+            files_hint: "PDF, Office, Text und Bilder.".to_string(),
+            batch_window: "Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden"
+                .to_string(),
+            costs_note: Some(
+                "Das Schreiben in den Cache, das OpenAI gesondert berechnet, ist nicht eingerechnet."
+                    .to_string(),
+            ),
+        },
+        Provider::Claude => ProviderSpec {
+            provider,
+            display_name: provider.display_name().to_string(),
+            env_var_name: provider.env_var_name().to_string(),
+            supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
+            has_background: false,
+            supports_prompt_cache: true,
+            supports_code_execution: true,
+            code_execution_label: Some(
+                "Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)".to_string(),
+            ),
+            max_output_tokens_batch: 128_000,
+            max_output_tokens_background: None,
+            supported_file_kinds: vec![FileKind::Document, FileKind::Image],
+            excluded_extensions: CLAUDE_OFFICE_EXTENSIONS
+                .iter()
+                .map(|ext| (*ext).to_string())
+                .collect(),
+            excluded_hint: Some(
+                "nur PDF, Text (auch CSV) und Bilder. Exportiere sie als PDF (Tabellen als CSV)."
+                    .to_string(),
+            ),
+            files_hint: "PDF, Text (auch CSV) und Bilder.".to_string(),
+            batch_window: "Ergebnis meist innerhalb einer Stunde, spätestens nach 24 Stunden"
+                .to_string(),
+            costs_note: Some(
+                "Cache-Schreiben ist eingerechnet (1h: 2×, 5m: 1,25×). Sandbox-Rechenzeit steht nicht in der Schätzung."
+                    .to_string(),
+            ),
+        },
+    }
+}
+
+/// Alle Anbieterbeschreibungen in Reihenfolge der Seitenleiste.
+pub fn provider_specs() -> Vec<ProviderSpec> {
+    Provider::ALL.into_iter().map(provider_spec).collect()
+}
+
+/// Dateiendung -> (Art, MIME-Typ) exakt nach `ai-batch-ui/src/aibui/files.py`.
+pub fn classify_file(filename: &str) -> Result<(FileKind, &'static str), CoreError> {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| format!(".{}", s.to_ascii_lowercase()))
+        .unwrap_or_default();
+
+    if ext.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "„{filename}“: Ohne Endung lässt sich der Dateityp nicht erkennen."
+        )));
+    }
+
+    let result = match ext.as_str() {
+        ".pdf" => (FileKind::Document, "application/pdf"),
+        ".docx" => (
+            FileKind::Document,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ".doc" => (FileKind::Document, "application/msword"),
+        ".odt" => (
+            FileKind::Document,
+            "application/vnd.oasis.opendocument.text",
+        ),
+        ".pptx" => (
+            FileKind::Document,
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        ".ppt" => (FileKind::Document, "application/vnd.ms-powerpoint"),
+        ".xlsx" => (
+            FileKind::Document,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        ".xls" => (FileKind::Document, "application/vnd.ms-excel"),
+        ".csv" => (FileKind::Document, "text/csv"),
+        ".txt" | ".text" | ".md" | ".markdown" | ".rst" | ".log" | ".json" | ".html" | ".htm"
+        | ".xml" | ".css" | ".js" | ".py" | ".sql" | ".c" | ".cpp" | ".h" | ".tsv" | ".srt"
+        | ".vtt" => (FileKind::Document, "text/plain"),
+        ".png" => (FileKind::Image, "image/png"),
+        ".jpg" | ".jpeg" => (FileKind::Image, "image/jpeg"),
+        ".webp" => (FileKind::Image, "image/webp"),
+        ".mp3" => (FileKind::Audio, "audio/mp3"),
+        ".wav" => (FileKind::Audio, "audio/wav"),
+        ".m4a" => (FileKind::Audio, "audio/m4a"),
+        ".aac" => (FileKind::Audio, "audio/aac"),
+        ".ogg" => (FileKind::Audio, "audio/ogg"),
+        ".flac" => (FileKind::Audio, "audio/flac"),
+        ".aiff" => (FileKind::Audio, "audio/aiff"),
+        ".mp4" => (FileKind::Video, "video/mp4"),
+        ".mov" => (FileKind::Video, "video/mov"),
+        ".avi" => (FileKind::Video, "video/avi"),
+        ".webm" => (FileKind::Video, "video/webm"),
+        ".wmv" => (FileKind::Video, "video/wmv"),
+        ".mpeg" | ".mpg" => (FileKind::Video, "video/mpeg"),
+        ".3gp" => (FileKind::Video, "video/3gpp"),
+        _ => {
+            return Err(CoreError::Validation(format!(
+                "„{filename}“: Der Dateityp {ext} wird nicht unterstützt."
+            )));
+        }
+    };
+
+    Ok(result)
+}
+
+/// Prüft eine Liste von Dateinamen für den gewählten Anbieter.
+///
+/// Gibt eine Liste verständlicher deutscher Fehlermeldungen zurück (leer = alles zulässig).
+pub fn validate_files_for_provider(provider: Provider, filenames: &[String]) -> Vec<String> {
+    let spec = provider_spec(provider);
+    let mut problems = Vec::new();
+
+    for name in filenames {
+        let (kind, _mime) = match classify_file(name) {
+            Ok(info) => info,
+            Err(err) => {
+                problems.push(err.to_string());
+                continue;
+            }
+        };
+
+        if !spec.supported_file_kinds.contains(&kind) {
+            let accepted = Provider::ALL
+                .into_iter()
+                .filter(|p| provider_spec(*p).supported_file_kinds.contains(&kind))
+                .map(Provider::display_name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            problems.push(format!(
+                "„{name}“: {} nimmt {} nicht an, nur {accepted}.",
+                provider.display_name(),
+                kind.label_de()
+            ));
+            continue;
+        }
+
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| format!(".{}", s.to_ascii_lowercase()))
+            .unwrap_or_default();
+
+        if spec.excluded_extensions.contains(&ext) {
+            let hint = spec
+                .excluded_hint
+                .as_deref()
+                .unwrap_or("dieser Dateityp wird vom Anbieter abgelehnt.");
+            problems.push(format!(
+                "„{name}“: {ext}-Dateien nimmt {} nicht an, {hint}",
+                provider.display_name()
+            ));
+        }
+    }
+
+    problems
+}
+
+/// Referenz auf eine beim Anbieter hochgeladene Eingabedatei.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadedFile {
+    pub id: String,
+    pub original_name: String,
+    pub mime_type: String,
+    pub sha256: String,
+}
+
+/// Parameter zum Starten eines Batch- oder Hintergrund-Laufs.
+///
+/// Wichtig: Implementierungen müssen die Anfrage immer in stabiler Prefix-Reihenfolge
+/// `[system] [files in fester Reihenfolge] [prompt]` aufbauen, um Prompt-Caching zu erhalten.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchStartRequest {
+    pub label: String,
+    pub model: String,
+    pub mode: ExecutionMode,
+    pub system: String,
+    pub files: Vec<UploadedFile>,
+    pub prompts: Vec<String>,
+    pub thinking_effort: Option<String>,
+    pub max_output_tokens: u32,
+    pub enable_prompt_cache: bool,
+    pub enable_code_execution: bool,
+}
+
+/// Kennung eines laufenden Batch- oder Hintergrund-Jobs beim Anbieter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchJobHandle {
+    pub job_name: String,
+    pub interactions: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Ergebnis einer einzelnen Statusabfrage beim Anbieter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchPollResult {
+    pub status: JobStatus,
+    pub provider_state: String,
+    pub rows: Option<Vec<JobRow>>,
+    pub error: Option<serde_json::Value>,
+    pub api_model: Option<String>,
+}
+
+/// Einheitliche Schnittstelle für asynchrone Batch- und Hintergrund-APIs (ab M2).
+#[async_trait]
+pub trait BatchProvider: Send + Sync {
+    fn provider(&self) -> Provider;
+
+    async fn upload_file(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        mime_type: &str,
+    ) -> Result<UploadedFile, CoreError>;
+
+    async fn start_batch(&self, request: BatchStartRequest) -> Result<BatchJobHandle, CoreError>;
+
+    async fn poll_batch(&self, handle: &BatchJobHandle) -> Result<BatchPollResult, CoreError>;
+
+    async fn cancel_batch(&self, handle: &BatchJobHandle) -> Result<(), CoreError>;
+}
+
+/// Anfrage für einen interaktiven Live-Chat-Zug (geplant für Meilenstein M4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveChatRequest {
+    pub model: String,
+    pub system: String,
+    pub files: Vec<UploadedFile>,
+    pub messages: Vec<String>,
+    pub thinking_effort: Option<String>,
+    pub max_output_tokens: u32,
+}
+
+/// Stream-Ereignis während einer Live-Chat-Antwort (ab M4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LiveChatStreamEvent {
+    ThinkingDelta { text: String },
+    TextDelta { text: String },
+    Completed { row: Box<JobRow> },
+    Failed { message: String },
+}
+
+/// Vorbereitete Schnittstelle für direkten Streaming-Chat (Meilenstein M4).
+#[async_trait]
+pub trait LiveChatProvider: Send + Sync {
+    fn provider(&self) -> Provider;
+
+    async fn send_message_stream(
+        &self,
+        request: LiveChatRequest,
+        events: UnboundedSender<LiveChatStreamEvent>,
+    ) -> Result<(), CoreError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_common_extensions_case_insensitively() {
+        let (kind, mime) = classify_file("Bericht.PDF").expect("PDF muss erkannt werden");
+        assert_eq!(kind, FileKind::Document);
+        assert_eq!(mime, "application/pdf");
+
+        let (kind, mime) = classify_file("diagramm.png").expect("PNG muss erkannt werden");
+        assert_eq!(kind, FileKind::Image);
+        assert_eq!(mime, "image/png");
+
+        let (kind, mime) = classify_file("notizen.MD").expect("MD muss erkannt werden");
+        assert_eq!(kind, FileKind::Document);
+        assert_eq!(mime, "text/plain");
+    }
+
+    #[test]
+    fn rejects_unknown_and_missing_extensions() {
+        assert!(classify_file("ohne_endung").is_err());
+        assert!(classify_file("archiv.zip").is_err());
+    }
+
+    #[test]
+    fn validates_provider_specific_file_limits() {
+        let files = vec![
+            "bericht.pdf".to_string(),
+            "tabelle.xlsx".to_string(),
+            "audio.mp3".to_string(),
+        ];
+
+        assert!(validate_files_for_provider(Provider::Gemini, &files).is_empty());
+
+        let openai_problems = validate_files_for_provider(Provider::OpenAi, &files);
+        assert_eq!(openai_problems.len(), 1);
+        assert!(openai_problems[0].contains("audio.mp3"));
+
+        let claude_problems = validate_files_for_provider(Provider::Claude, &files);
+        assert_eq!(claude_problems.len(), 2);
+        assert!(claude_problems[0].contains("tabelle.xlsx"));
+        assert!(claude_problems[1].contains("audio.mp3"));
+    }
+
+    #[test]
+    fn provider_from_name_ci_accepts_aliases() {
+        assert_eq!(Provider::from_name_ci("Gemini"), Some(Provider::Gemini));
+        assert_eq!(Provider::from_name_ci("google"), Some(Provider::Gemini));
+        assert_eq!(Provider::from_name_ci("OPENAI"), Some(Provider::OpenAi));
+        assert_eq!(Provider::from_name_ci("Anthropic"), Some(Provider::Claude));
+        assert_eq!(Provider::from_name_ci("lokal"), None);
+    }
+}

@@ -1,0 +1,273 @@
+import { invoke } from '@tauri-apps/api/core';
+
+export type ProviderId = 'gemini' | 'openai' | 'claude';
+export type ExecutionMode = 'batch' | 'background' | 'live_chat';
+export type KeySource = 'keyring' | 'environment' | 'memory';
+
+export interface AppInfo {
+  version: string;
+  config_dir: string;
+  data_dir: string;
+  prices_file: string;
+  db_file: string;
+  prices_as_of: string;
+  efforts_as_of: string;
+  price_problems: string[];
+  runtime_mode: 'tauri' | 'browser_mock';
+}
+
+export interface ProviderSpec {
+  provider: ProviderId;
+  display_name: string;
+  env_var_name: string;
+  supported_modes: ExecutionMode[];
+  has_background: boolean;
+  supports_prompt_cache: boolean;
+  supports_code_execution: boolean;
+  code_execution_label: string | null;
+  max_output_tokens_batch: number;
+  max_output_tokens_background: number | null;
+  files_hint: string;
+  batch_window: string;
+  costs_note: string | null;
+}
+
+export interface ModelItem {
+  name: string;
+  best: boolean;
+  custom: boolean;
+  efforts: string[];
+}
+
+export interface PricingRow {
+  label: string;
+  input: string;
+  output: string;
+  cache: string;
+}
+
+export interface PeriodPricingOverview {
+  since: string;
+  rows: PricingRow[];
+}
+
+export interface ModelPricingOverview {
+  model: string;
+  custom: boolean;
+  rows: PricingRow[];
+  later: PeriodPricingOverview[];
+}
+
+export interface KeyStatus {
+  provider: ProviderId;
+  display_name: string;
+  env_var_name: string;
+  configured: boolean;
+  source: KeySource | null;
+}
+
+export interface RowFile {
+  id: string;
+  name: string | null;
+  path: string | null;
+  size: number | null;
+  error: string | null;
+}
+
+export interface JobRow {
+  key: string;
+  prompt: string;
+  text: string;
+  model: string;
+  finish: string;
+  usage: {
+    input: number;
+    cached: number;
+    thinking: number;
+    output: number;
+    tool: number;
+  };
+  files: RowFile[];
+}
+
+export interface JobEntry {
+  name: string;
+  provider: ProviderId;
+  mode: ExecutionMode;
+  label: string;
+  model: string;
+  files: string[];
+  created: string;
+  status: string;
+  estimated_total_usd: string | null;
+  rows: JobRow[];
+}
+
+export interface ImportReport {
+  imported: number;
+  updated: number;
+  total: number;
+}
+
+const isTauri =
+  typeof window !== 'undefined' &&
+  '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>);
+
+const MOCK_PROVIDERS: ProviderSpec[] = [
+  {
+    provider: 'gemini',
+    display_name: 'Gemini',
+    env_var_name: 'GEMINI_API_KEY',
+    supported_modes: ['batch', 'background', 'live_chat'],
+    has_background: true,
+    supports_prompt_cache: false,
+    supports_code_execution: true,
+    code_execution_label: 'Bilder erzeugen lassen (Code-Ausführung / Matplotlib)',
+    max_output_tokens_batch: 32768,
+    max_output_tokens_background: 1048576,
+    files_hint: 'PDF, Office, Text, Bilder, Audio und Video.',
+    batch_window: 'Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden',
+    costs_note: 'Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis.',
+  },
+  {
+    provider: 'openai',
+    display_name: 'OpenAI',
+    env_var_name: 'OPENAI_API_KEY',
+    supported_modes: ['batch', 'live_chat'],
+    has_background: false,
+    supports_prompt_cache: false,
+    supports_code_execution: false,
+    code_execution_label: null,
+    max_output_tokens_batch: 128000,
+    max_output_tokens_background: null,
+    files_hint: 'PDF, Office, Text und Bilder.',
+    batch_window: 'Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden',
+    costs_note: 'Das Schreiben in den Cache ist nicht eingerechnet.',
+  },
+  {
+    provider: 'claude',
+    display_name: 'Claude',
+    env_var_name: 'ANTHROPIC_API_KEY',
+    supported_modes: ['batch', 'live_chat'],
+    has_background: false,
+    supports_prompt_cache: true,
+    supports_code_execution: true,
+    code_execution_label: 'Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)',
+    max_output_tokens_batch: 128000,
+    max_output_tokens_background: null,
+    files_hint: 'PDF, Text (auch CSV) und Bilder.',
+    batch_window: 'Ergebnis meist innerhalb einer Stunde, spätestens nach 24 Stunden',
+    costs_note: 'Cache-Schreiben ist eingerechnet (1h: 2×, 5m: 1,25×).',
+  },
+];
+
+const MOCK_MODELS: Record<ProviderId, ModelItem[]> = {
+  gemini: [
+    { name: 'gemini-4-carbon', best: true, custom: false, efforts: ['low', 'medium', 'high'] },
+    { name: 'gemini-4-neon', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { name: 'gemini-helium', best: false, custom: false, efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+    { name: 'gemini-4-hydrogen', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh'] },
+  ],
+  openai: [
+    { name: 'gpt-6-astra', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { name: 'gpt-6.3-astra', best: true, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { name: 'gpt-6.2-sol', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { name: 'gpt-6.1-terra', best: false, custom: false, efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
+    { name: 'gpt-6-luna', best: false, custom: false, efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
+  ],
+  claude: [
+    { name: 'claude-fable-5-2', best: true, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { name: 'claude-opus-5-5', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { name: 'claude-sonnet-5-5', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { name: 'claude-haiku-5-5', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  ],
+};
+
+export async function getAppInfo(): Promise<AppInfo> {
+  if (isTauri) return invoke<AppInfo>('app_info');
+  return {
+    version: '0.1.0',
+    config_dir: '~/.config/ai-batch-rusty-ui',
+    data_dir: '~/.local/share/ai-batch-rusty-ui',
+    prices_file: '~/.config/ai-batch-rusty-ui/prices.toml',
+    db_file: '~/.local/share/ai-batch-rusty-ui/ai-batch-rusty-ui.sqlite',
+    prices_as_of: '18.12.2026',
+    efforts_as_of: '18.12.2026',
+    price_problems: [],
+    runtime_mode: 'browser_mock',
+  };
+}
+
+export async function listProviders(): Promise<ProviderSpec[]> {
+  if (isTauri) return invoke<ProviderSpec[]>('list_providers');
+  return MOCK_PROVIDERS;
+}
+
+export async function listModels(provider: ProviderId): Promise<ModelItem[]> {
+  if (isTauri) return invoke<ModelItem[]>('list_models', { provider });
+  return MOCK_MODELS[provider];
+}
+
+export async function getModelPricing(
+  provider: ProviderId,
+  model: string,
+): Promise<ModelPricingOverview | null> {
+  if (isTauri) return invoke<ModelPricingOverview | null>('model_pricing', { provider, model });
+  return {
+    model,
+    custom: false,
+    rows: [
+      { label: 'Batch (Vorschau)', input: '2,00', output: '10,00', cache: '0,10' },
+      ...(provider === 'gemini'
+        ? [{ label: 'Hintergrund (Long Decode)', input: '4,00', output: '20,00', cache: '0,20' }]
+        : []),
+    ],
+    later: [],
+  };
+}
+
+export async function validateFiles(provider: ProviderId, filenames: string[]): Promise<string[]> {
+  if (isTauri) return invoke<string[]>('validate_files', { provider, filenames });
+  const problems: string[] = [];
+  for (const name of filenames) {
+    const ext = name.includes('.') ? '.' + name.split('.').pop()!.toLowerCase() : '';
+    if (!ext) problems.push(`„${name}“: Ohne Endung lässt sich der Dateityp nicht erkennen.`);
+    else if (provider === 'claude' && ['.docx', '.xlsx', '.pptx'].includes(ext)) {
+      problems.push(`„${name}“: ${ext}-Dateien nimmt Claude nicht an (Browser-Vorschau).`);
+    } else if (provider !== 'gemini' && ['.mp3', '.wav', '.mp4'].includes(ext)) {
+      problems.push(`„${name}“: Audio/Video nimmt ${provider} nicht an (Browser-Vorschau).`);
+    }
+  }
+  return problems;
+}
+
+export async function listJobs(search?: string): Promise<JobEntry[]> {
+  if (isTauri) return invoke<JobEntry[]>('list_jobs', { search: search ?? null });
+  return [];
+}
+
+export async function getApiKeyStatuses(): Promise<KeyStatus[]> {
+  if (isTauri) return invoke<KeyStatus[]>('get_api_key_statuses');
+  return MOCK_PROVIDERS.map((p) => ({
+    provider: p.provider,
+    display_name: p.display_name,
+    env_var_name: p.env_var_name,
+    configured: false,
+    source: null,
+  }));
+}
+
+export async function setApiKey(provider: ProviderId, value: string): Promise<void> {
+  if (isTauri) return invoke<void>('set_api_key', { provider, value });
+  throw new Error('Schlüsselbund ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function deleteApiKey(provider: ProviderId): Promise<void> {
+  if (isTauri) return invoke<void>('delete_api_key', { provider });
+  throw new Error('Schlüsselbund ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function importLegacyJobs(path: string): Promise<ImportReport> {
+  if (isTauri) return invoke<ImportReport>('import_legacy_jobs', { path });
+  throw new Error('Datei-Import ist nur in der Desktop-App verfügbar.');
+}
