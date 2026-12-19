@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::provider::{ExecutionMode, Provider};
+use crate::provider::{ExecutionMode, Provider, provider_spec};
 
 /// Normalisierter Zustand eines Laufs (anbieterunabhängig für UI & Filter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -31,18 +31,24 @@ const DB_STATUS_MAP: &[(&str, JobStatus)] = &[
 
 const PROVIDER_STATE_MAP: &[(&str, JobStatus)] = &[
     ("job_state_succeeded", JobStatus::Succeeded),
+    ("batch_state_succeeded", JobStatus::Succeeded),
     ("completed", JobStatus::Succeeded),
     ("ended", JobStatus::Succeeded),
     ("succeeded", JobStatus::Succeeded),
     ("job_state_failed", JobStatus::Failed),
+    ("batch_state_failed", JobStatus::Failed),
     ("failed", JobStatus::Failed),
     ("job_state_cancelled", JobStatus::Cancelled),
+    ("batch_state_cancelled", JobStatus::Cancelled),
     ("cancelled", JobStatus::Cancelled),
     ("canceled", JobStatus::Cancelled),
     ("job_state_expired", JobStatus::Expired),
+    ("batch_state_expired", JobStatus::Expired),
     ("expired", JobStatus::Expired),
     ("job_state_pending", JobStatus::Running),
+    ("batch_state_pending", JobStatus::Running),
     ("job_state_running", JobStatus::Running),
+    ("batch_state_running", JobStatus::Running),
     ("in_progress", JobStatus::Running),
     ("queued", JobStatus::Running),
     ("validating", JobStatus::Running),
@@ -158,4 +164,169 @@ pub struct JobEntry {
     pub error: Option<serde_json::Value>,
     #[serde(default)]
     pub rows: Vec<JobRow>,
+}
+
+/// Hinweis unter einer Antwort, die nicht regulär mit `STOP` endete.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishNotice {
+    pub warning: String,
+    pub hint: Option<String>,
+}
+
+/// Kanonischer Schlüssel einer Einzelanfrage (`prompt-1`, `prompt-2`, …).
+pub fn prompt_key(index_one_based: usize) -> String {
+    format!("prompt-{index_one_based}")
+}
+
+/// Ordnet einer Prompt-Liste die kanonischen Schlüssel `prompt-1..prompt-N` zu.
+pub fn keyed_prompts(prompts: &[String]) -> BTreeMap<String, String> {
+    prompts
+        .iter()
+        .enumerate()
+        .map(|(idx, prompt)| (prompt_key(idx + 1), prompt.clone()))
+        .collect()
+}
+
+/// Extrahiert die Nummer am Ende eines Prompt-Schlüssels (`prompt-12` → `12`, sonst `0`).
+pub fn prompt_key_number(key: &str) -> u64 {
+    key.rsplit('-')
+        .next()
+        .and_then(|suffix| suffix.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// Sortiert Ergebniszeilen stabil nach der Nummer im Schlüssel (`prompt-1`, `prompt-2`, …, `prompt-10`).
+pub fn sort_rows(rows: &mut [JobRow]) {
+    rows.sort_by_key(|row| prompt_key_number(&row.key));
+}
+
+fn format_thousands_de(value: u32) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Liefert Warnung und optionalen Ausweg-Hinweis für nicht-reguläre Abschlussgründe.
+pub fn finish_notice(
+    finish: &str,
+    provider: Provider,
+    mode: ExecutionMode,
+) -> Option<FinishNotice> {
+    let trimmed = finish.trim();
+    if trimmed.is_empty() || trimmed == "STOP" || trimmed == "unbekannt" {
+        return None;
+    }
+    if trimmed == "MAX_TOKENS" {
+        let spec = provider_spec(provider);
+        let hint = (mode == ExecutionMode::Batch && spec.has_background).then(|| {
+            format!(
+                "Ein {}-Batch ist auf {} Ausgabe-Token begrenzt. Mehr geht im Modus „Hintergrund“ (Long Decode). „Eingaben übernehmen“ holt Prompts und Einstellungen ins Formular.",
+                spec.display_name,
+                format_thousands_de(spec.max_output_tokens_batch)
+            )
+        });
+        return Some(FinishNotice {
+            warning: "Abgeschnitten: Denk- und Ausgabe-Token haben das Limit erreicht.".to_string(),
+            hint,
+        });
+    }
+    Some(FinishNotice {
+        warning: format!(
+            "Die Antwort endete mit dem Grund „{trimmed}“ und ist möglicherweise unvollständig."
+        ),
+        hint: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_batch_state_prefixes_to_job_status() {
+        assert_eq!(
+            JobStatus::from_provider_state(Some("BATCH_STATE_SUCCEEDED"), false),
+            JobStatus::Succeeded
+        );
+        assert_eq!(
+            JobStatus::from_provider_state(Some("BATCH_STATE_FAILED"), false),
+            JobStatus::Failed
+        );
+        assert_eq!(
+            JobStatus::from_provider_state(Some("BATCH_STATE_CANCELLED"), false),
+            JobStatus::Cancelled
+        );
+        assert_eq!(
+            JobStatus::from_provider_state(Some("BATCH_STATE_EXPIRED"), false),
+            JobStatus::Expired
+        );
+        assert_eq!(
+            JobStatus::from_provider_state(Some("BATCH_STATE_PENDING"), false),
+            JobStatus::Running
+        );
+        assert_eq!(
+            JobStatus::from_provider_state(Some("BATCH_STATE_RUNNING"), false),
+            JobStatus::Running
+        );
+    }
+
+    #[test]
+    fn sorts_rows_numerically_with_unnumbered_first() {
+        let make = |key: &str| JobRow {
+            key: key.to_string(),
+            prompt: String::new(),
+            text: String::new(),
+            model: String::new(),
+            finish: "STOP".to_string(),
+            usage: TokenUsage::default(),
+            error: None,
+            secs: None,
+            files: Vec::new(),
+        };
+        let mut rows = vec![
+            make("prompt-10"),
+            make("prompt-2"),
+            make("sonderfall"),
+            make("prompt-1"),
+        ];
+        sort_rows(&mut rows);
+        let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["sonderfall", "prompt-1", "prompt-2", "prompt-10"]
+        );
+    }
+
+    #[test]
+    fn finish_notice_points_gemini_batch_max_tokens_to_background() {
+        let notice = finish_notice("MAX_TOKENS", Provider::Gemini, ExecutionMode::Batch)
+            .expect("Hinweis erwartet");
+        assert!(notice.warning.contains("Abgeschnitten"));
+        let hint = notice.hint.expect("Hintergrund-Hinweis erwartet");
+        assert!(hint.contains("32.768"));
+        assert!(hint.contains("Hintergrund"));
+
+        let bg = finish_notice("MAX_TOKENS", Provider::Gemini, ExecutionMode::Background)
+            .expect("Warnung erwartet");
+        assert!(bg.hint.is_none());
+
+        let openai = finish_notice("MAX_TOKENS", Provider::OpenAi, ExecutionMode::Batch)
+            .expect("Warnung erwartet");
+        assert!(openai.hint.is_none());
+
+        let safety = finish_notice("SAFETY", Provider::Gemini, ExecutionMode::Batch)
+            .expect("Warnung erwartet");
+        assert!(safety.warning.contains("SAFETY"));
+        assert!(safety.hint.is_none());
+
+        assert!(finish_notice("STOP", Provider::Gemini, ExecutionMode::Batch).is_none());
+        assert!(finish_notice("unbekannt", Provider::Gemini, ExecutionMode::Batch).is_none());
+    }
 }
