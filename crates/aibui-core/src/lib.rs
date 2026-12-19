@@ -7,12 +7,15 @@
 //! Alle Module sind vollständig offline testbar (ohne Internet, API-Keys oder
 //! GTK-/WebKit-Abhängigkeiten).
 
+pub mod artifacts;
 pub mod error;
 pub mod file_cache;
+pub mod gemini;
 pub mod http;
 pub mod legacy_import;
 pub mod logging;
 pub mod models;
+pub mod naming;
 pub mod pricefile;
 pub mod pricing;
 pub mod provider;
@@ -20,11 +23,20 @@ pub mod records;
 pub mod secrets;
 pub mod storage;
 
+pub use artifacts::{ArtifactStore, MAX_ARTIFACT_PATH_PART, safe_part};
 pub use error::CoreError;
 pub use file_cache::{
     CLAUDE_FILE_MIN_REMAINING, CLAUDE_FILE_TTL, CachedFile, FileCacheStore, FileUploadRequest,
     GEMINI_FILE_TTL, OPENAI_FILE_TTL, SharedJobStoreCache, UploadReceipt, get_or_upload_file,
     get_or_upload_file_simple, sha256_hex,
+};
+pub use gemini::transport::{
+    DEFAULT_GEMINI_BASE_URL, GeminiApiError, GeminiBatchJobInfo, GeminiFileInfo,
+    GeminiHttpTransport, GeminiTransport, UPLOAD_CHUNK_SIZE,
+};
+pub use gemini::{
+    GEMINI_FILE_POLL_INTERVAL, GEMINI_FILE_PROCESSING_TIMEOUT, GEMINI_RETRY_BASE_DELAY,
+    GeminiConfig, GeminiProvider,
 };
 pub use http::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_IPV4_FIRST_HOSTS, DEFAULT_OVERALL_TIMEOUT,
@@ -41,6 +53,12 @@ pub use models::{
     EFFORTS_AS_OF, MAX_MODELS_PER_PROVIDER, ModelSpec, PRICES_AS_OF, PricePeriod, PriceTier,
     best_model, built_in_models, find_model_in, selectable_models,
 };
+pub use naming::{
+    AutoNameConfig, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, LabelChoice, NAME_INSTRUCTION,
+    NAME_MAX_CHARS, NAME_MAX_OUTPUT_TOKENS, NAME_SOURCE_CHARS, NAME_SOURCE_PROMPTS,
+    NAME_THINK_LEVELS, choose_label, clean_name, default_label, file_stem, label_kind,
+    naming_source, parse_conversation,
+};
 pub use pricefile::{PriceFileResult, parse_price_toml, read_price_file};
 pub use pricing::{
     BATCH_FACTOR, ModelPricingOverview, PeriodPricingOverview, PriceBook, PricingRow,
@@ -50,8 +68,11 @@ pub use pricing::{
 pub use provider::{
     BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, ExecutionMode, FileKind,
     LiveChatProvider, LiveChatRequest, LiveChatStreamEvent, Provider, ProviderSpec, UploadedFile,
-    classify_file, provider_spec, provider_specs, validate_files_for_provider,
+    classify_file, mime_kind, provider_spec, provider_specs, validate_files_for_provider,
 };
-pub use records::{JobEntry, JobRow, JobStatus, RowFile, TokenUsage};
+pub use records::{
+    FinishNotice, JobEntry, JobRow, JobStatus, RowFile, TokenUsage, finish_notice, keyed_prompts,
+    prompt_key, prompt_key_number, sort_rows,
+};
 pub use secrets::{InMemorySecretStore, KeySource, KeyStatus, SecretStore, SystemSecretStore};
 pub use storage::{AppPaths, ImportReport, JobStore};

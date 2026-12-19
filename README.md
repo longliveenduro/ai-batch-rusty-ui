@@ -35,6 +35,9 @@ ai-batch-rusty-ui/
 │           ├── logging.rs      # tracing-Logging mit Secret-Maskierung & Rotation
 │           ├── http.rs         # reqwest-Client (Timeouts, IPv4-first-DNS)
 │           ├── file_cache.rs   # SHA-256-Datei-Upload-Cache mit TTL-Prüfung
+│           ├── artifacts.rs    # Atomare Artefakt-Ablage (<data_dir>/artifacts/)
+│           ├── naming.rs       # Auto-Naming & Gesprächsverlauf-Erkennung
+│           ├── gemini/         # Gemini-Provider (Batch, Hintergrund/Long Decode, Files, Bilder)
 │           ├── provider.rs     # Provider, ExecutionMode, Dateiprüfung, Async-Traits
 │           ├── models.rs       # Modelltabelle (Stand 18.12.2026)
 │           ├── pricefile.rs    # Parser für conf/prices.toml

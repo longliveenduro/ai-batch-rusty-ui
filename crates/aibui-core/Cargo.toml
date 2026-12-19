@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
@@ -27,6 +28,7 @@ tokio = { version = "1", features = ["sync", "rt", "net", "time"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 proc-macro2 = { version = "1", features = ["span-locations"] }

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::CoreError;
-use crate::records::{JobRow, JobStatus};
+use crate::records::{JobEntry, JobRow, JobStatus};
 
 /// Unterstützte Online-Anbieter (keine lokalen Modelle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -66,10 +66,11 @@ impl Provider {
 }
 
 /// Betriebsart einer Anfrage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
     /// Asynchroner Batch-Lauf (50 % Rabatt, Ergebnis nach Minuten bis 24 h).
+    #[default]
     Batch,
     /// Hintergrund-Interaktion (nur Gemini, Long Decode bis 1.048.576 Token, Standardpreis).
     Background,
@@ -113,6 +114,33 @@ impl FileKind {
             FileKind::Audio => "Audio",
             FileKind::Video => "Video",
         }
+    }
+
+    /// Inhaltstyp-Name für die Gemini Interactions API.
+    pub const fn as_interaction_type(self) -> &'static str {
+        match self {
+            FileKind::Document => "document",
+            FileKind::Image => "image",
+            FileKind::Audio => "audio",
+            FileKind::Video => "video",
+        }
+    }
+}
+
+/// Bestimmt die Dateikategorie anhand eines MIME-Typs (Fallback: [`FileKind::Document`]).
+pub fn mime_kind(mime: &str) -> FileKind {
+    match mime
+        .trim()
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "image" => FileKind::Image,
+        "audio" => FileKind::Audio,
+        "video" => FileKind::Video,
+        _ => FileKind::Document,
     }
 }
 
@@ -411,7 +439,66 @@ pub struct BatchStartRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchJobHandle {
     pub job_name: String,
+    #[serde(default)]
+    pub mode: ExecutionMode,
     pub interactions: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    pub prompts: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub known_rows: Vec<JobRow>,
+}
+
+impl BatchJobHandle {
+    /// Erzeugt ein Handle für einen klassischen Batch-Job.
+    pub fn batch(
+        job_name: impl Into<String>,
+        prompts: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            job_name: job_name.into(),
+            mode: ExecutionMode::Batch,
+            interactions: None,
+            prompts,
+            known_rows: Vec::new(),
+        }
+    }
+
+    /// Erzeugt ein Handle für einen Hintergrund-Lauf (Interactions API).
+    pub fn background(
+        job_name: impl Into<String>,
+        interactions: std::collections::BTreeMap<String, String>,
+        prompts: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            job_name: job_name.into(),
+            mode: ExecutionMode::Background,
+            interactions: Some(interactions),
+            prompts,
+            known_rows: Vec::new(),
+        }
+    }
+
+    /// Ergänzt bereits beendete Ergebniszeilen früherer Abfragen (vermeidet erneutes Laden).
+    pub fn with_known_rows(mut self, rows: Vec<JobRow>) -> Self {
+        self.known_rows = rows;
+        self
+    }
+
+    /// Baut ein Polling-/Abbruch-Handle aus einem gespeicherten [`JobEntry`].
+    pub fn from_job_entry(entry: &JobEntry) -> Self {
+        Self {
+            job_name: entry.name.clone(),
+            mode: entry.mode,
+            interactions: entry.interactions.clone(),
+            prompts: entry.prompts.clone(),
+            known_rows: entry.rows.clone(),
+        }
+    }
+
+    /// `true`, wenn das Handle zu einem Hintergrund-Lauf statt eines Batches gehört.
+    pub fn is_background(&self) -> bool {
+        self.mode == ExecutionMode::Background || self.interactions.is_some()
+    }
 }
 
 /// Ergebnis einer einzelnen Statusabfrage beim Anbieter.
