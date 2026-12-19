@@ -1,0 +1,24 @@
+[package]
+name = "aibui-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "GUI-freie Fachlogik für AI Batch Rusty UI (Modelle, Preise, Validierung, Persistenz, Provider-Traits)"
+license = "MIT"
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+rust_decimal = { version = "1", features = ["serde-with-str"] }
+rust_decimal_macros = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

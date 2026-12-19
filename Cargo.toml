@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aibui-core",
+    "apps/desktop/src-tauri",
+]
+# Standardmäßig nur die GUI-freie Fachlogik bauen/testen, damit `cargo test`
+# auch ohne installierte GTK-/WebKit-Entwicklungsheader funktioniert.
+# Für den kompletten Desktop-Build: `cargo test --workspace`.
+default-members = ["crates/aibui-core"]

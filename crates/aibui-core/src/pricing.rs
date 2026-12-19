@@ -1,0 +1,576 @@
+//! Preisbuch, historische Preisstände und Kostenschätzung (analog `pricing.py` & `costs.py`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Local, NaiveDate};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use serde::{Deserialize, Serialize};
+
+use crate::models::{ModelSpec, PricePeriod, PriceTier, built_in_models, find_model_in};
+use crate::pricefile::PriceFileResult;
+use crate::provider::{ExecutionMode, Provider, provider_spec};
+use crate::records::{JobEntry, JobRow, TokenUsage};
+
+/// Batch-Rabattfaktor (50 % des Standardpreises).
+pub const BATCH_FACTOR: Decimal = dec!(0.5);
+
+const MILLION: Decimal = dec!(1_000_000);
+const CLAUDE_CACHE_WRITE_5M: Decimal = dec!(1.25);
+const CLAUDE_CACHE_WRITE_1H: Decimal = dec!(2);
+
+/// Geltende Preistabelle: eingebaute Modelle überlagert von `conf/prices.toml`.
+#[derive(Debug, Clone)]
+pub struct PriceBook {
+    models: BTreeMap<Provider, BTreeMap<String, ModelSpec>>,
+    custom_models: BTreeMap<Provider, BTreeSet<String>>,
+    pub problems: Vec<String>,
+}
+
+impl PriceBook {
+    /// Nur die eingebauten Modelle ohne Überschreibungen.
+    pub fn built_in() -> Self {
+        Self::from_price_file(PriceFileResult::default())
+    }
+
+    /// Baut das Preisbuch aus den eingebauten Modellen plus einer gelesenen `prices.toml`.
+    pub fn from_price_file(result: PriceFileResult) -> Self {
+        let mut models: BTreeMap<Provider, BTreeMap<String, ModelSpec>> = BTreeMap::new();
+        for spec in built_in_models() {
+            models
+                .entry(spec.provider)
+                .or_default()
+                .insert(spec.name.clone(), spec);
+        }
+
+        let mut custom_models: BTreeMap<Provider, BTreeSet<String>> = BTreeMap::new();
+        for (provider, overrides) in result.overrides {
+            let entry = models.entry(provider).or_default();
+            for (name, periods) in overrides {
+                custom_models
+                    .entry(provider)
+                    .or_default()
+                    .insert(name.clone());
+                if let Some(existing) = entry.get_mut(&name) {
+                    existing.periods = periods;
+                } else {
+                    entry.insert(
+                        name.clone(),
+                        ModelSpec {
+                            provider,
+                            name,
+                            periods,
+                            efforts: Vec::new(),
+                            best: false,
+                            retired: false,
+                        },
+                    );
+                }
+            }
+        }
+
+        Self {
+            models,
+            custom_models,
+            problems: result.problems,
+        }
+    }
+
+    pub fn is_custom(&self, provider: Provider, canonical_name: &str) -> bool {
+        self.custom_models
+            .get(&provider)
+            .is_some_and(|set| set.contains(canonical_name))
+    }
+
+    pub fn find_model(&self, provider: Provider, raw_name: &str) -> Option<String> {
+        let map = self.models.get(&provider)?;
+        find_model_in(map, raw_name)
+    }
+
+    pub fn get_model(&self, provider: Provider, canonical_name: &str) -> Option<&ModelSpec> {
+        self.models.get(&provider)?.get(canonical_name)
+    }
+
+    /// Auswählbare Modelle eines Anbieters, teuerstes (Ausgabepreis Stufe 1) zuerst.
+    pub fn selectable_models(&self, provider: Provider, on_day: NaiveDate) -> Vec<ModelSpec> {
+        let Some(map) = self.models.get(&provider) else {
+            return Vec::new();
+        };
+        let mut list: Vec<ModelSpec> = map.values().filter(|m| !m.retired).cloned().collect();
+        list.sort_by(|a, b| {
+            let price_a = active_period(&a.periods, on_day)
+                .map(|p| p.tiers[0].output)
+                .unwrap_or(Decimal::ZERO);
+            let price_b = active_period(&b.periods, on_day)
+                .map(|p| p.tiers[0].output)
+                .unwrap_or(Decimal::ZERO);
+            price_b.cmp(&price_a).then_with(|| a.name.cmp(&b.name))
+        });
+        list
+    }
+}
+
+/// Wählt den Preisstand, der am Tag `on_day` gültig ist.
+pub fn active_period(periods: &[PricePeriod], on_day: NaiveDate) -> Option<&PricePeriod> {
+    periods
+        .iter()
+        .rfind(|p| p.since.is_none_or(|start| start <= on_day))
+}
+
+/// Wählt die Preisstufe für eine gegebene Prompt-Länge in Eingabe-Token.
+pub fn tier_for_prompt(period: &PricePeriod, prompt_tokens: u64) -> Option<&PriceTier> {
+    period
+        .tiers
+        .iter()
+        .find(|tier| tier.up_to.is_none_or(|limit| prompt_tokens <= limit))
+        .or_else(|| period.tiers.last())
+}
+
+/// Extrahiert das Startdatum eines Laufs (Fallback: heutiges Datum).
+pub fn run_day(created: &str) -> NaiveDate {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(created) {
+        return dt.date_naive();
+    }
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(created, "%Y-%m-%dT%H:%M:%S") {
+        return dt.date();
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(created.get(..10).unwrap_or(created), "%Y-%m-%d") {
+        return date;
+    }
+    Local::now().date_naive()
+}
+
+fn claude_cache_writes(usage: &TokenUsage) -> (u64, Decimal) {
+    let Some(obj) = usage.raw.as_object() else {
+        return (0, Decimal::ZERO);
+    };
+    let detail = obj.get("cache_creation").and_then(|v| v.as_object());
+    let five = detail
+        .and_then(|d| d.get("ephemeral_5m_input_tokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let hour = detail
+        .and_then(|d| d.get("ephemeral_1h_input_tokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let total = obj
+        .get("cache_creation_input_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let rest = total.saturating_sub(five + hour);
+    let weight = Decimal::from(five) * CLAUDE_CACHE_WRITE_5M
+        + Decimal::from(hour) * CLAUDE_CACHE_WRITE_1H
+        + Decimal::from(rest) * CLAUDE_CACHE_WRITE_1H;
+    (five + hour + rest, weight)
+}
+
+/// Berechnet die geschätzten Standardpreis-Kosten einer einzelnen Zeile in USD.
+pub fn standard_row_cost(provider: Provider, usage: &TokenUsage, tier: &PriceTier) -> Decimal {
+    let (written, cache_write_weight) = if provider == Provider::Claude {
+        claude_cache_writes(usage)
+    } else {
+        (0, Decimal::ZERO)
+    };
+    let fresh = usage
+        .input
+        .saturating_sub(usage.cached)
+        .saturating_sub(written)
+        .saturating_add(usage.tool);
+    let output = usage.thinking.saturating_add(usage.output);
+
+    (Decimal::from(fresh) * tier.input
+        + cache_write_weight * tier.input
+        + Decimal::from(usage.cached) * tier.cache
+        + Decimal::from(output) * tier.output)
+        / MILLION
+}
+
+/// Schätzt die Kosten einer einzelnen Zeile inkl. Betriebsarten-Faktor (`0,5` bei Batch).
+pub fn estimate_row_cost(
+    book: &PriceBook,
+    provider: Provider,
+    model: &str,
+    mode: ExecutionMode,
+    on_day: NaiveDate,
+    usage: &TokenUsage,
+) -> Option<Decimal> {
+    if !usage.has_billable_tokens() {
+        return None;
+    }
+    let key = book.find_model(provider, model)?;
+    let spec = book.get_model(provider, &key)?;
+    let period = active_period(&spec.periods, on_day)?;
+    let tier = tier_for_prompt(period, usage.input)?;
+    let factor = match mode {
+        ExecutionMode::Batch => BATCH_FACTOR,
+        ExecutionMode::Background | ExecutionMode::LiveChat => Decimal::ONE,
+    };
+    Some(standard_row_cost(provider, usage, tier) * factor)
+}
+
+/// Vollständige Kostenschätzung eines Laufs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunCostEstimate {
+    pub model: String,
+    pub mode: ExecutionMode,
+    pub day: NaiveDate,
+    pub custom: bool,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub total_usd: Decimal,
+    pub rows_usd: BTreeMap<String, String>,
+    pub comparison_label: Option<String>,
+    pub comparison_usd: Option<String>,
+}
+
+fn find_run_model_key(book: &PriceBook, entry: &JobEntry) -> Option<String> {
+    let mut candidates: Vec<&str> = Vec::new();
+    candidates.push(entry.model.as_str());
+    if let Some(api) = entry.api_model.as_deref() {
+        candidates.push(api);
+    }
+    for row in &entry.rows {
+        candidates.push(row.model.as_str());
+    }
+    candidates
+        .into_iter()
+        .find_map(|name| book.find_model(entry.provider, name))
+}
+
+/// Schätzt die Gesamtkosten eines gespeicherten Laufs.
+pub fn estimate_run_cost(book: &PriceBook, entry: &JobEntry) -> Option<RunCostEstimate> {
+    let key = find_run_model_key(book, entry)?;
+    let spec = book.get_model(entry.provider, &key)?;
+    let day = run_day(&entry.created);
+    let period = active_period(&spec.periods, day)?;
+
+    let factor = match entry.mode {
+        ExecutionMode::Batch => BATCH_FACTOR,
+        ExecutionMode::Background | ExecutionMode::LiveChat => Decimal::ONE,
+    };
+
+    let mut standard_total = Decimal::ZERO;
+    let mut rows_usd = BTreeMap::new();
+    for row in &entry.rows {
+        if !row.usage.has_billable_tokens() {
+            continue;
+        }
+        let Some(tier) = tier_for_prompt(period, row.usage.input) else {
+            continue;
+        };
+        let row_std = standard_row_cost(entry.provider, &row.usage, tier);
+        standard_total += row_std;
+        rows_usd.insert(row.key.clone(), (row_std * factor).round_dp(6).to_string());
+    }
+
+    let (comparison_label, comparison_usd) = if provider_spec(entry.provider).has_background {
+        match entry.mode {
+            ExecutionMode::Batch => (
+                Some("Im Hintergrund-Modus".to_string()),
+                Some(standard_total.round_dp(6).to_string()),
+            ),
+            ExecutionMode::Background => (
+                Some("Als Batch".to_string()),
+                Some((standard_total * BATCH_FACTOR).round_dp(6).to_string()),
+            ),
+            ExecutionMode::LiveChat => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+
+    Some(RunCostEstimate {
+        custom: book.is_custom(entry.provider, &key),
+        model: key,
+        mode: entry.mode,
+        day,
+        total_usd: standard_total * factor,
+        rows_usd,
+        comparison_label,
+        comparison_usd,
+    })
+}
+
+/// Eine Zeile der Kosten-Infobox in der Seitenleiste.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricingRow {
+    pub label: String,
+    pub input: String,
+    pub output: String,
+    pub cache: String,
+}
+
+/// Ein zukünftiger Preisstand für die Seitenleiste.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeriodPricingOverview {
+    pub since: NaiveDate,
+    pub rows: Vec<PricingRow>,
+}
+
+/// Preisübersicht für die Seitenleiste.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelPricingOverview {
+    pub model: String,
+    pub custom: bool,
+    pub rows: Vec<PricingRow>,
+    pub later: Vec<PeriodPricingOverview>,
+}
+
+fn fmt_usd(value: Decimal) -> String {
+    let normalized = value.normalize();
+    let s = format!("{normalized:.4}");
+    let trimmed = s.trim_end_matches('0');
+    let after_dot = trimmed.split('.').nth(1).unwrap_or("");
+    let formatted = if after_dot.len() < 2 {
+        format!("{normalized:.2}")
+    } else {
+        trimmed.trim_end_matches('.').to_string()
+    };
+    formatted.replace('.', ",")
+}
+
+fn tier_suffix(tiers: &[PriceTier], idx: usize) -> String {
+    if tiers.len() == 1 {
+        return String::new();
+    }
+    let lower = if idx > 0 { tiers[idx - 1].up_to } else { None };
+    let upper = tiers[idx].up_to;
+    match (lower, upper) {
+        (Some(l), Some(u)) => format!(", Prompt über {l} bis {u} Token"),
+        (None, Some(u)) => format!(", Prompt bis {u} Token"),
+        (Some(l), None) => format!(", Prompt über {l} Token"),
+        (None, None) => String::new(),
+    }
+}
+
+fn build_pricing_rows(provider: Provider, tiers: &[PriceTier]) -> Vec<PricingRow> {
+    let mut modes = vec![("Batch", BATCH_FACTOR)];
+    if provider_spec(provider).has_background {
+        modes.push(("Hintergrund (Long Decode)", Decimal::ONE));
+    }
+
+    let mut rows = Vec::new();
+    for (mode_label, factor) in modes {
+        for (idx, tier) in tiers.iter().enumerate() {
+            rows.push(PricingRow {
+                label: format!("{mode_label}{}", tier_suffix(tiers, idx)),
+                input: fmt_usd(tier.input * factor),
+                output: fmt_usd(tier.output * factor),
+                cache: fmt_usd(tier.cache * factor),
+            });
+        }
+    }
+    rows
+}
+
+/// Erzeugt die strukturierte Preisübersicht eines Modells für die UI.
+pub fn model_pricing_overview(
+    book: &PriceBook,
+    provider: Provider,
+    raw_model: &str,
+    on_day: NaiveDate,
+) -> Option<ModelPricingOverview> {
+    let key = book.find_model(provider, raw_model)?;
+    let spec = book.get_model(provider, &key)?;
+    let current = active_period(&spec.periods, on_day)?;
+    let later = spec
+        .periods
+        .iter()
+        .filter_map(|p| {
+            let since = p.since?;
+            if since > on_day {
+                Some(PeriodPricingOverview {
+                    since,
+                    rows: build_pricing_rows(provider, &p.tiers),
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    Some(ModelPricingOverview {
+        custom: book.is_custom(provider, &key),
+        model: key,
+        rows: build_pricing_rows(provider, &current.tiers),
+        later,
+    })
+}
+
+/// Hilfsfunktion zum Erstellen von Dummy-Rows in Tests und UI-Vorschauen.
+pub fn total_row_tokens(rows: &[JobRow]) -> (u64, u64, u64, u64, u64) {
+    rows.iter().fold((0, 0, 0, 0, 0), |acc, r| {
+        (
+            acc.0 + r.usage.input,
+            acc.1 + r.usage.cached,
+            acc.2 + r.usage.thinking,
+            acc.3 + r.usage.output,
+            acc.4 + r.usage.tool,
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_carbon_uses_historical_price_period() {
+        let book = PriceBook::built_in();
+        let usage = TokenUsage {
+            input: 1_000_000,
+            cached: 0,
+            thinking: 0,
+            output: 1_000_000,
+            tool: 0,
+            raw: serde_json::Value::Null,
+        };
+
+        let nov = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
+        let dec = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+
+        // Nov 2026: (2 + 10) * 0.5 = 6 USD Batch
+        assert_eq!(
+            estimate_row_cost(
+                &book,
+                Provider::Gemini,
+                "gemini-4-carbon",
+                ExecutionMode::Batch,
+                nov,
+                &usage
+            ),
+            Some(dec!(6))
+        );
+        // Dez 2026: (4 + 20) * 0.5 = 12 USD Batch, 24 USD Hintergrund
+        assert_eq!(
+            estimate_row_cost(
+                &book,
+                Provider::Gemini,
+                "gemini-4-carbon",
+                ExecutionMode::Batch,
+                dec,
+                &usage
+            ),
+            Some(dec!(12))
+        );
+        assert_eq!(
+            estimate_row_cost(
+                &book,
+                Provider::Gemini,
+                "gemini-4-carbon",
+                ExecutionMode::Background,
+                dec,
+                &usage
+            ),
+            Some(dec!(24))
+        );
+    }
+
+    #[test]
+    fn gemini_tool_use_tokens_count_at_full_input_rate() {
+        let book = PriceBook::built_in();
+        let usage = TokenUsage {
+            input: 1_000_000,
+            cached: 500_000,
+            thinking: 100_000,
+            output: 400_000,
+            tool: 500_000,
+            raw: serde_json::Value::Null,
+        };
+        let dec = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        // fresh = (1M - 0.5M) + 0.5M tool = 1M * 4 = 4
+        // cached = 0.5M * 0.20 = 0.10
+        // output = 0.5M * 20 = 10
+        // standard = 14.10 -> batch = 7.05
+        assert_eq!(
+            estimate_row_cost(
+                &book,
+                Provider::Gemini,
+                "gemini-4-carbon",
+                ExecutionMode::Batch,
+                dec,
+                &usage
+            ),
+            Some(dec!(7.05))
+        );
+    }
+
+    #[test]
+    fn openai_applies_long_prompt_tier() {
+        let book = PriceBook::built_in();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let usage = TokenUsage {
+            input: 300_000, // > 272.000 -> zweite Stufe (16 / 60 / 0.80)
+            cached: 0,
+            thinking: 0,
+            output: 100_000,
+            tool: 0,
+            raw: serde_json::Value::Null,
+        };
+        // Standard: 0.3 * 16 + 0.1 * 60 = 4.8 + 6 = 10.8 -> Batch: 5.4
+        assert_eq!(
+            estimate_row_cost(
+                &book,
+                Provider::OpenAi,
+                "gpt-6.3-astra",
+                ExecutionMode::Batch,
+                day,
+                &usage
+            ),
+            Some(dec!(5.4))
+        );
+    }
+
+    #[test]
+    fn claude_includes_cache_write_weights() {
+        let book = PriceBook::built_in();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let usage = TokenUsage {
+            input: 1_000_000,
+            cached: 0,
+            thinking: 0,
+            output: 0,
+            tool: 0,
+            raw: serde_json::json!({
+                "cache_creation_input_tokens": 500_000,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 200_000,
+                    "ephemeral_1h_input_tokens": 300_000
+                }
+            }),
+        };
+        // fresh = 500k * 2 = 1.0
+        // write = (200k * 1.25 + 300k * 2.0) * 2 = (0.25 + 0.60) * 2 = 1.70
+        // standard = 2.70 -> batch = 1.35
+        assert_eq!(
+            estimate_row_cost(
+                &book,
+                Provider::Claude,
+                "claude-sonnet-5-5",
+                ExecutionMode::Batch,
+                day,
+                &usage
+            ),
+            Some(dec!(1.35))
+        );
+    }
+
+    #[test]
+    fn price_file_override_replaces_prices_but_keeps_efforts() {
+        let parsed = crate::pricefile::parse_price_toml(
+            r#"
+[[price]]
+provider = "Gemini"
+model = "gemini-4-carbon"
+input = 1
+output = 4
+cache = 0.05
+"#,
+            "prices.toml",
+        );
+        let book = PriceBook::from_price_file(parsed);
+        let spec = book.get_model(Provider::Gemini, "gemini-4-carbon").unwrap();
+        assert_eq!(spec.efforts, vec!["low", "medium", "high"]);
+        assert!(book.is_custom(Provider::Gemini, "gemini-4-carbon"));
+        assert_eq!(spec.periods[0].tiers[0].input, dec!(1));
+    }
+}
