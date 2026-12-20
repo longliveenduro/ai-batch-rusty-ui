@@ -58,6 +58,11 @@ fn secret_patterns() -> &'static [(Regex, &'static str)] {
                 "${1}***",
             ),
             (
+                Regex::new(r"(^|[^A-Za-z0-9_])AQ\.[0-9A-Za-z_\-]{20,}")
+                    .expect("gültiges Google-AQ-Key-Regex"),
+                "${1}***",
+            ),
+            (
                 Regex::new(r"(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_\-]{16,}")
                     .expect("gültiges sk-Key-Regex"),
                 "${1}***",
@@ -432,11 +437,12 @@ mod tests {
     #[test]
     fn masks_all_known_secret_formats_and_keeps_normal_text() {
         let google_key = "AIzaSyTestDummyKey1234567890abcdef";
+        let google_aq_key = "AQ.DummyTestKey1234567890abcdefXYZ";
         let openai_key = "sk-proj-1234567890abcdefXYZ";
         let oauth = "ya29.a0ARrdaM_dummy_token_1234567890";
         let bearer = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
         let input = format!(
-            "g={google_key},{openai_key} o={oauth} Authorization: Bearer {bearer} \
+            "g={google_key},{google_aq_key},{openai_key} o={oauth} Authorization: Bearer {bearer} \
              x-api-key: custom-secret-999 x-goog-api-key=goog-val-42 \
              https://example.test/v1?key={google_key}&alt=json \
              service=task-management-service-1234567890"
@@ -444,6 +450,7 @@ mod tests {
 
         let masked = mask_secrets(&input);
         assert!(!masked.contains(google_key));
+        assert!(!masked.contains(google_aq_key));
         assert!(!masked.contains(openai_key));
         assert!(!masked.contains(oauth));
         assert!(!masked.contains(bearer));
