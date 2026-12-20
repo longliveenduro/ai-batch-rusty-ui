@@ -11,17 +11,17 @@ Native Ubuntu-26.04-Desktop-Anwendung (Wayland) in **Rust (Tauri v2 + Svelte 5)*
 - **Zukunftssicher für Live-Chat & Drive:** `LiveChatProvider`-Trait für optionalen Streaming-Chat ist bereits vorgesehen (M4), Google-Drive-Integration folgt separat (M5).
 - **Nahtlose Migration aus `ai-batch-ui`:** Direkte Unterstützung von `conf/prices.toml` und Import bestehender `data/batch_jobs.json`-Verläufe in die lokale SQLite-Datenbank; API-Keys werden sicher im Ubuntu-Schlüsselbund (Secret Service / GNOME Keyring) gespeichert.
 
-## Aktueller Stand (Meilenstein M1)
+## Aktueller Stand (Meilenstein M2 – Gemini aktiv)
 
-Dieser erste Pull Request enthält:
+Bereits umgesetzt:
 
 - **Architektur-Evaluierung & ADR:** [`docs/architecture.md`](docs/architecture.md)
 - **Entwicklerhandbuch:** [`docs/development.md`](docs/development.md)
-- **Rust-Fachlogik (`crates/aibui-core`):** Modelle, Preise (Stand 18.12.2026), `prices.toml`-Parser, Kostenschätzung, Dateityp-Validierung, `BatchProvider`- & `LiveChatProvider`-Traits, SQLite-Persistenz, Legacy-Import (`batch_jobs.json`), Keyring-Speicher mit Env-Fallback sowie Offline-Unit-Tests.
-- **Desktop-Grundgerüst (`apps/desktop`):** Tauri v2 + Svelte 5 / TypeScript mit Live-Daten aus `aibui-core`, Seitenleiste, drei Tabs (*Neue Anfrage*, *Jobs & Ergebnisse*, *Import & Einstellungen*), `MarkdownView` mit Syntax-Highlighting und Copy-Button sowie Wayland/NVIDIA-Workaround in `main.rs`.
+- **Rust-Fachlogik (`crates/aibui-core`):** Modelle, Preise (Stand 18.12.2026), `prices.toml`-Parser, Kostenschätzung, Dateityp-Validierung, `BatchProvider`- & `LiveChatProvider`-Traits, SQLite-Persistenz (Schema v3 inkl. `file_upload_cache` und `file_paths_json`), Legacy-Import (`batch_jobs.json`), Keyring-Speicher mit Env-Fallback, HTTP-Schicht (`reqwest`, Timeouts, IPv4-first-DNS), Secret-maskierendes `tracing`-Logging, Artefakt-Ablage, Auto-Naming-Logik, Gesprächsverlauf (`talk.rs`) sowie Google-Gemini-Provider (Batch & Hintergrund/Long Decode).
+- **Hintergrund-Orchestrierung & Desktop-App (`crates/aibui-core/src/jobs/`, `apps/desktop`):** Asynchroner Job-Start per Tauri-Command, persistente `tokio`-Polling-Schleife (10-Sekunden-Takt, Stopp nach 3 Fehlern in Folge bzw. sofort bei HTTP 403/404, Wiederaufnahme laufender Jobs nach App-Neustart), Live-Updates über Tauri-Events (`job-event`) unabhängig vom aktiven Tab, nativer Datei-Dialog via `tauri-plugin-dialog` (XDG Desktop Portal) sowie Verlaufsaktionen (*Abbrechen*, *Löschen* inkl. Artefakte, *Eingaben übernehmen*, *Gespräch fortsetzen*).
 - **CI (`.github/workflows/ci.yml`):** Prüfungen für `aibui-core`, Frontend (`svelte-check` + Vite-Build) und den vollständigen Tauri-v2-Workspace auf Linux.
 
-> **Hinweis:** Die echten HTTP-Batch-Aufrufe gegen Gemini, OpenAI und Claude sowie das laufende Tokio-Polling folgen in **Meilenstein M2**. Der Button „Batch starten“ zeigt aktuell einen entsprechenden Hinweis.
+> **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI sowie Titel-/Beschreibungsbearbeitung folgen in #14.
 
 ## Projektstruktur
 
@@ -37,6 +37,8 @@ ai-batch-rusty-ui/
 │           ├── file_cache.rs   # SHA-256-Datei-Upload-Cache mit TTL-Prüfung
 │           ├── artifacts.rs    # Atomare Artefakt-Ablage (<data_dir>/artifacts/)
 │           ├── naming.rs       # Auto-Naming & Gesprächsverlauf-Erkennung
+│           ├── talk.rs         # Gesprächsverlauf-Formatierung („Gespräch fortsetzen“)
+│           ├── jobs/           # JobRunner, Polling-Policy, Factory, Events, Reuse
 │           ├── gemini/         # Gemini-Provider (Batch, Hintergrund/Long Decode, Files, Bilder)
 │           ├── provider.rs     # Provider, ExecutionMode, Dateiprüfung, Async-Traits
 │           ├── models.rs       # Modelltabelle (Stand 18.12.2026)

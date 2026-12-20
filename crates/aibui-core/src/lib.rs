@@ -12,6 +12,7 @@ pub mod error;
 pub mod file_cache;
 pub mod gemini;
 pub mod http;
+pub mod jobs;
 pub mod legacy_import;
 pub mod logging;
 pub mod models;
@@ -22,6 +23,7 @@ pub mod provider;
 pub mod records;
 pub mod secrets;
 pub mod storage;
+pub mod talk;
 
 pub use artifacts::{ArtifactStore, MAX_ARTIFACT_PATH_PART, safe_part};
 pub use error::CoreError;
@@ -43,6 +45,13 @@ pub use http::{
     DEFAULT_READ_TIMEOUT, DnsLookup, HttpClientConfig, Ipv4FirstResolver, QUICK_CALL_TIMEOUT,
     QUICK_CONNECT_TIMEOUT, SystemDnsLookup, build_http_client, format_reqwest_error,
     is_connect_timeout_error, is_ipv4_first_host, is_timeout_error, order_ipv4_first,
+};
+pub use jobs::{
+    DefaultProviderFactory, JobEvent, JobEventSink, JobRunner, MAX_POLL_ERRORS, MIN_OUTPUT_TOKENS,
+    NoopEventSink, POLL_INTERVAL, PollAction, PollOutcome, PreparedStart, ProviderFactory,
+    ReusedInputs, StartJobRequest, StartedJob, continue_conversation, is_fatal_poll_error,
+    missing_key_message, placeholder_entry, poll_outcome, prepare_start, reuse_inputs,
+    unready_provider_message,
 };
 pub use legacy_import::{parse_legacy_batch_jobs, read_legacy_batch_jobs};
 pub use logging::{
@@ -76,3 +85,7 @@ pub use records::{
 };
 pub use secrets::{InMemorySecretStore, KeySource, KeyStatus, SecretStore, SystemSecretStore};
 pub use storage::{AppPaths, ImportReport, JobStore};
+pub use talk::{
+    TALK_BEGIN, TALK_END, TALK_INTRO, TALK_NEW, conversation_text, history_turns, split_prompts,
+    talk_mine, talk_safe, talk_yours, unfinished_conversations,
+};

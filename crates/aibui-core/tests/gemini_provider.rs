@@ -599,6 +599,7 @@ async fn batch_poll_parses_results_images_tool_tokens_and_cancel() {
         label: "Test".to_string(),
         model: "gemini-4-carbon".to_string(),
         files: Vec::new(),
+        file_paths: Vec::new(),
         prompts: BTreeMap::new(),
         system: String::new(),
         think: "high".to_string(),

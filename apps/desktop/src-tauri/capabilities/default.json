@@ -2,5 +2,5 @@
   "identifier": "default",
   "description": "Standardberechtigungen für das Hauptfenster von AI Batch Rusty UI",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:allow-open"]
 }

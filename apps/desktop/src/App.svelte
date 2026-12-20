@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import MarkdownView from './lib/MarkdownView.svelte';
+  import FilePicker from './lib/FilePicker.svelte';
+  import JobDetail, { type PollErrorInfo } from './lib/JobDetail.svelte';
   import {
+    cancelJob,
+    continueJobConversation,
     deleteApiKey,
+    deleteJob,
     getApiKeyStatuses,
     getAppInfo,
     getModelPricing,
@@ -10,28 +14,35 @@
     listJobs,
     listModels,
     listProviders,
+    onJobEvent,
+    pollJobNow,
+    reuseJobInputs,
     setApiKey,
+    startJob,
     validateFiles,
     type AppInfo,
     type ExecutionMode,
     type JobEntry,
+    type JobEvent,
     type KeyStatus,
     type ModelItem,
     type ModelPricingOverview,
     type ProviderId,
     type ProviderSpec,
+    type ReusedInputs,
   } from './lib/api';
+  import { basenameOf, statusLabel, statusTone } from './lib/status';
 
   type TabId = 'new' | 'jobs' | 'settings';
 
-  const DEMO_MARKDOWN = `### Beispiel-Antwort (M1-Vorschau)
+  const DEMO_MARKDOWN = `### Beispiel-Antwort (Vorschau)
 
 So werden LLM-Antworten in **AI Batch Rusty UI** dargestellt – mit GFM-Tabellen, Syntax-Highlighting und **Kopieren**-Button an jeder Code-Box:
 
 | Baustein | Status | Hinweis |
 |---|---|---|
-| \`aibui-core\` | **Bereit (M1)** | Modelle, Preise, \`prices.toml\`, SQLite, Legacy-Import |
-| Batch-APIs (\`reqwest\`) | Geplant (M2) | Gemini Batch & Hintergrund, OpenAI, Claude |
+| \`aibui-core\` | **Bereit (M2)** | Modelle, Preise, \`prices.toml\`, SQLite, HTTP, Datei-Cache, Gemini, JobRunner |
+| OpenAI- & Claude-Provider | Geplant (#4 / #5) | Docken an \`DefaultProviderFactory\` an |
 | Mermaid, KaTeX & Office-Artefakte | Geplant (M3) | PDF-Vorschau + Öffnen per \`xdg-open\` |
 | Live-/Streaming-Chat | Geplant (M4) | Über das vorbereitete \`LiveChatProvider\`-Trait |
 | Google Drive | Geplant (M5) | OAuth-Picker für PDFs und Docs |
@@ -48,11 +59,21 @@ pub fn estimate_batch_factor() -> &'static str {
     name: 'demo/m1-preview',
     provider: 'gemini',
     mode: 'batch',
-    label: 'M1-Vorschau: Rich-Markdown & Artefakt-Karten',
+    label: 'Vorschau: Rich-Markdown & Artefakt-Karten',
     model: 'gemini-4-carbon',
     files: ['architektur.pdf'],
+    file_paths: [],
+    prompts: { 'prompt-1': 'Zeige die geplante Architektur und einen Beispiel-Codeblock.' },
+    system: '',
+    think: 'Standard',
+    max_out: 32768,
+    cache: null,
+    code: false,
+    description: null,
     created: '2026-12-19T19:30:00',
     status: 'succeeded',
+    provider_state: 'JOB_STATE_SUCCEEDED',
+    error: null,
     estimated_total_usd: '0.0124',
     rows: [
       {
@@ -81,20 +102,29 @@ pub fn estimate_batch_factor() -> &'static str {
   let keyStatuses = $state<KeyStatus[]>([]);
 
   // Formular „Neue Anfrage“
-  let filesInput = $state('bericht.pdf\nnotizen.md');
+  let selectedFiles = $state<string[]>([]);
   let fileProblems = $state<string[]>([]);
+  let jobLabel = $state('');
   let systemPrompt = $state('Antworte präzise auf Deutsch mit klaren Überschriften.');
   let promptsText = $state('Fasse die Kernaussagen zusammen.\n---\nListe offene Risiken als Tabelle auf.');
   let selectedEffort = $state('Standard');
   let maxOutputTokens = $state(32768);
   let enablePromptCache = $state(false);
   let enableCodeExecution = $state(false);
-  let submitHint = $state('');
+  let starting = $state(false);
+  let lastSubmittedName = $state<string | null>(null);
+  let submitStatus = $state<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
+
+  // Live-Zustände aus Tauri-Events
+  let jobProgress = $state<Record<string, string>>({});
+  let pollErrors = $state<Record<string, PollErrorInfo>>({});
 
   // Tab „Jobs & Ergebnisse“
   let searchQuery = $state('');
   let storedJobs = $state<JobEntry[]>([]);
   let selectedJobName = $state<string>(DEMO_JOB.name);
+  let jobActionBusy = $state(false);
+  let jobActionMessage = $state<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
 
   // Tab „Import & Einstellungen“
   let apiKeyInput = $state('');
@@ -109,11 +139,8 @@ pub fn estimate_batch_factor() -> &'static str {
   const currentKeyStatus = $derived(
     keyStatuses.find((k) => k.provider === selectedProvider) ?? null,
   );
-  const parsedFileNames = $derived(
-    filesInput
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean),
+  const hasCustomEffort = $derived(
+    selectedEffort !== 'Standard' && !(currentModel?.efforts ?? []).includes(selectedEffort),
   );
   const promptCount = $derived(
     promptsText
@@ -121,12 +148,50 @@ pub fn estimate_batch_factor() -> &'static str {
       .map((p) => p.trim())
       .filter(Boolean).length,
   );
+  const unreadyHint = $derived.by(() => {
+    if (!currentProvider || currentProvider.batch_ready) return '';
+    if (currentProvider.provider === 'openai') {
+      return 'Der OpenAI-Provider ist noch nicht angebunden (folgt mit Issue #4).';
+    }
+    if (currentProvider.provider === 'claude') {
+      return 'Der Claude-Provider ist noch nicht angebunden (folgt mit Issue #5).';
+    }
+    return `${currentProvider.display_name} ist noch nicht angebunden.`;
+  });
+  const canStart = $derived(
+    Boolean(currentProvider?.batch_ready) &&
+      Boolean(currentKeyStatus?.configured) &&
+      fileProblems.length === 0 &&
+      promptCount > 0 &&
+      !starting,
+  );
+  const defaultLabelPlaceholder = $derived.by(() => {
+    const prefix =
+      selectedMode === 'background' && currentProvider?.has_background
+        ? `background-${selectedProvider}`
+        : selectedProvider;
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${prefix}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  });
   const visibleJobs = $derived(storedJobs.length > 0 ? storedJobs : [DEMO_JOB]);
+  const isShowingDemo = $derived(storedJobs.length === 0);
   const selectedJob = $derived(
     visibleJobs.find((j) => j.name === selectedJobName) ?? visibleJobs[0] ?? null,
   );
+  const lastSubmittedProgress = $derived(
+    lastSubmittedName ? jobProgress[lastSubmittedName] : undefined,
+  );
 
-  async function refreshProviderData(provider: ProviderId) {
+  function omitKeys<T>(record: Record<string, T>, ...keys: (string | null | undefined)[]): Record<string, T> {
+    const next = { ...record };
+    for (const key of keys) {
+      if (key) delete next[key];
+    }
+    return next;
+  }
+
+  async function refreshProviderData(provider: ProviderId, validateCurrentFiles = true) {
     const loadedModels = await listModels(provider);
     models = loadedModels;
     const best = loadedModels.find((m) => m.best) ?? loadedModels[0];
@@ -148,7 +213,9 @@ pub fn estimate_batch_factor() -> &'static str {
     } else {
       pricing = null;
     }
-    fileProblems = await validateFiles(provider, parsedFileNames);
+    if (validateCurrentFiles) {
+      fileProblems = await validateFiles(provider, selectedFiles.map(basenameOf));
+    }
   }
 
   async function refreshJobs() {
@@ -161,22 +228,74 @@ pub fn estimate_batch_factor() -> &'static str {
     }
   }
 
-  onMount(async () => {
-    const [info, specs, keys] = await Promise.all([
-      getAppInfo(),
-      listProviders(),
-      getApiKeyStatuses(),
-    ]);
-    appInfo = info;
-    providers = specs;
-    keyStatuses = keys;
-    await refreshProviderData(selectedProvider);
-    await refreshJobs();
+  async function handleJobEvent(event: JobEvent) {
+    if (event.kind === 'progress') {
+      jobProgress = { ...jobProgress, [event.name]: event.step };
+      return;
+    }
+    if (event.kind === 'poll_error') {
+      pollErrors = {
+        ...pollErrors,
+        [event.name]: { errors: event.errors, gave_up: event.gave_up, message: event.message },
+      };
+      return;
+    }
+    if (event.kind === 'updated') {
+      if (event.status !== 'submitting') {
+        jobProgress = omitKeys(jobProgress, event.name, event.previous_name);
+      }
+      pollErrors = omitKeys(pollErrors, event.name, event.previous_name);
+      if (event.previous_name && selectedJobName === event.previous_name) {
+        selectedJobName = event.name;
+      }
+      if (event.previous_name && lastSubmittedName === event.previous_name) {
+        lastSubmittedName = event.name;
+      }
+      await refreshJobs();
+      return;
+    }
+    if (event.kind === 'removed') {
+      jobProgress = omitKeys(jobProgress, event.name);
+      pollErrors = omitKeys(pollErrors, event.name);
+      await refreshJobs();
+    }
+  }
+
+  onMount(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    void (async () => {
+      const [info, specs, keys] = await Promise.all([
+        getAppInfo(),
+        listProviders(),
+        getApiKeyStatuses(),
+      ]);
+      if (disposed) return;
+      appInfo = info;
+      providers = specs;
+      keyStatuses = keys;
+      await refreshProviderData(selectedProvider);
+      await refreshJobs();
+      const stop = await onJobEvent((event) => {
+        void handleJobEvent(event);
+      });
+      if (disposed) {
+        stop();
+      } else {
+        unlisten = stop;
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   async function onProviderChange(provider: ProviderId) {
     selectedProvider = provider;
-    submitHint = '';
+    submitStatus = null;
     await refreshProviderData(provider);
   }
 
@@ -196,13 +315,133 @@ pub fn estimate_batch_factor() -> &'static str {
     }
   }
 
-  async function onValidateFiles() {
-    fileProblems = await validateFiles(selectedProvider, parsedFileNames);
+  async function onFilesChange(next: string[]) {
+    selectedFiles = next;
+    fileProblems = await validateFiles(selectedProvider, next.map(basenameOf));
   }
 
-  function onStartPlaceholder() {
-    submitHint =
-      'Die echten HTTP-Aufrufe gegen Gemini, OpenAI und Claude sowie das laufende Tokio-Polling folgen in Meilenstein M2. Konfiguration, Dateiprüfung und Kostenmodell sind bereits aktiv.';
+  async function onStartJob() {
+    submitStatus = null;
+    starting = true;
+    try {
+      const placeholder = await startJob({
+        provider: selectedProvider,
+        mode: selectedMode,
+        model: selectedModel,
+        label: jobLabel,
+        file_paths: selectedFiles,
+        system: systemPrompt,
+        prompts_text: promptsText,
+        think: selectedEffort,
+        max_out: Number(maxOutputTokens),
+        cache: enablePromptCache,
+        code: enableCodeExecution,
+      });
+      lastSubmittedName = placeholder;
+      selectedJobName = placeholder;
+      jobLabel = '';
+      submitStatus = {
+        kind: 'ok',
+        text: 'Job gestartet. Der Status wird alle 10 Sekunden im Hintergrund geprüft – Tabwechsel unterbrechen nichts.',
+      };
+      await refreshJobs();
+    } catch (err) {
+      submitStatus = { kind: 'err', text: String(err) };
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function applyReusedInputs(reused: ReusedInputs) {
+    selectedProvider = reused.provider;
+    await refreshProviderData(reused.provider, false);
+    selectedMode = reused.mode;
+    if (reused.model && !models.some((m) => m.name === reused.model)) {
+      models = [...models, { name: reused.model, best: false, custom: true, efforts: [] }];
+    }
+    selectedModel = reused.model || selectedModel;
+    pricing = selectedModel ? await getModelPricing(reused.provider, selectedModel) : null;
+    selectedEffort = reused.think || 'Standard';
+    maxOutputTokens = reused.max_out;
+    systemPrompt = reused.system;
+    promptsText = reused.prompts_text;
+    enablePromptCache = reused.cache;
+    enableCodeExecution = reused.code;
+    selectedFiles = reused.file_paths;
+    fileProblems = await validateFiles(reused.provider, reused.file_paths.map(basenameOf));
+    jobLabel = '';
+    submitStatus = { kind: 'ok', text: reused.note };
+    activeTab = 'new';
+  }
+
+  async function onCancelJob(name: string) {
+    jobActionBusy = true;
+    jobActionMessage = null;
+    try {
+      await cancelJob(name);
+      jobActionMessage = {
+        kind: 'warn',
+        text: 'Abbruch angefordert. Der Status wird aktualisiert.',
+      };
+      await refreshJobs();
+    } catch (err) {
+      jobActionMessage = { kind: 'err', text: String(err) };
+    } finally {
+      jobActionBusy = false;
+    }
+  }
+
+  async function onDeleteJob(name: string) {
+    jobActionBusy = true;
+    jobActionMessage = null;
+    try {
+      await deleteJob(name);
+      await refreshJobs();
+    } catch (err) {
+      jobActionMessage = { kind: 'err', text: String(err) };
+    } finally {
+      jobActionBusy = false;
+    }
+  }
+
+  async function onPollJobNow(name: string) {
+    jobActionBusy = true;
+    jobActionMessage = null;
+    try {
+      await pollJobNow(name);
+      pollErrors = omitKeys(pollErrors, name);
+      await refreshJobs();
+    } catch (err) {
+      jobActionMessage = { kind: 'err', text: String(err) };
+    } finally {
+      jobActionBusy = false;
+    }
+  }
+
+  async function onReuseJob(name: string) {
+    jobActionBusy = true;
+    jobActionMessage = null;
+    try {
+      const reused = await reuseJobInputs(name);
+      await applyReusedInputs(reused);
+    } catch (err) {
+      jobActionMessage = { kind: 'err', text: String(err) };
+    } finally {
+      jobActionBusy = false;
+    }
+  }
+
+  async function onContinueJob(name: string, rowKey: string) {
+    jobActionBusy = true;
+    jobActionMessage = null;
+    try {
+      const reused = await continueJobConversation(name, rowKey);
+      await applyReusedInputs(reused);
+    } catch (err) {
+      jobActionMessage = { kind: 'err', text: String(err) };
+    } finally {
+      jobActionBusy = false;
+    }
   }
 
   async function onSaveKey() {
@@ -241,12 +480,6 @@ pub fn estimate_batch_factor() -> &'static str {
       settingsMessage = { kind: 'err', text: String(err) };
     }
   }
-
-  function formatSize(bytes: number | null): string {
-    if (bytes === null) return '';
-    if (bytes < 1024) return `${bytes} B`;
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
 </script>
 
 <div class="app-shell">
@@ -255,7 +488,7 @@ pub fn estimate_batch_factor() -> &'static str {
       <div class="brand-badge">AB</div>
       <div>
         <h1>AI Batch Rusty UI</h1>
-        <span>Ubuntu 26.04 · Wayland · M1</span>
+        <span>Ubuntu 26.04 · Wayland · M2</span>
       </div>
     </div>
 
@@ -294,7 +527,7 @@ pub fn estimate_batch_factor() -> &'static str {
       <select id="model-select" bind:value={selectedModel} onchange={onModelChange}>
         {#each models as item (item.name)}
           <option value={item.name}>
-            {item.name}{item.best ? ' ★' : ''}{item.custom ? ' (prices.toml)' : ''}
+            {item.name}{item.best ? ' ★' : ''}{item.custom ? ' (eigen)' : ''}
           </option>
         {/each}
       </select>
@@ -400,34 +633,13 @@ pub fn estimate_batch_factor() -> &'static str {
             {currentProvider?.batch_window ?? ''}
           </p>
 
-          <div class="field" style="margin-top: 12px;">
-            <label for="files-input">
-              Dateinamen prüfen (ein Name pro Zeile · {currentProvider?.files_hint ?? ''})
-            </label>
-            <textarea
-              id="files-input"
-              rows="3"
-              bind:value={filesInput}
-              oninput={onValidateFiles}
-            ></textarea>
-            <div class="row">
-              <button type="button" class="btn" onclick={onValidateFiles}>
-                Endungen für {currentProvider?.display_name} prüfen
-              </button>
-              <span class="muted">Google Drive Integration geplant für M5.</span>
-            </div>
-            {#if fileProblems.length > 0}
-              <div class="notice err">
-                {#each fileProblems as problem}
-                  <div>{problem}</div>
-                {/each}
-              </div>
-            {:else if parsedFileNames.length > 0}
-              <div class="notice ok">
-                Alle {parsedFileNames.length} Dateityp(en) werden von {currentProvider?.display_name} akzeptiert.
-              </div>
-            {/if}
-          </div>
+          <FilePicker
+            files={selectedFiles}
+            problems={fileProblems}
+            providerName={currentProvider?.display_name ?? selectedProvider}
+            filesHint={currentProvider?.files_hint ?? ''}
+            onChange={onFilesChange}
+          />
 
           <div class="field" style="margin-top: 14px;">
             <label for="system-input">Systemanweisung</label>
@@ -449,6 +661,9 @@ pub fn estimate_batch_factor() -> &'static str {
                 {#each currentModel?.efforts ?? [] as level (level)}
                   <option value={level}>{level}</option>
                 {/each}
+                {#if hasCustomEffort}
+                  <option value={selectedEffort}>{selectedEffort}</option>
+                {/if}
               </select>
             </div>
             <div class="field">
@@ -459,6 +674,16 @@ pub fn estimate_batch_factor() -> &'static str {
               </label>
               <input id="max-out-input" type="number" min="256" step="256" bind:value={maxOutputTokens} />
             </div>
+          </div>
+
+          <div class="field" style="margin-top: 14px;">
+            <label for="job-label-input">Name (optional – Auto-Naming folgt in Issue #14)</label>
+            <input
+              id="job-label-input"
+              type="text"
+              placeholder={defaultLabelPlaceholder}
+              bind:value={jobLabel}
+            />
           </div>
 
           {#if currentProvider?.supports_prompt_cache}
@@ -476,18 +701,31 @@ pub fn estimate_batch_factor() -> &'static str {
           {/if}
 
           <div class="row" style="margin-top: 16px;">
-            <button
-              type="button"
-              class="btn primary"
-              disabled={fileProblems.length > 0 || promptCount === 0}
-              onclick={onStartPlaceholder}
-            >
-              Batch starten (M2-Vorschau)
+            <button type="button" class="btn primary" disabled={!canStart} onclick={onStartJob}>
+              {starting
+                ? 'Startet …'
+                : selectedMode === 'background'
+                  ? 'Im Hintergrund starten'
+                  : 'Batch starten'}
             </button>
+            {#if lastSubmittedName && lastSubmittedProgress}
+              <span class="muted">{lastSubmittedProgress}</span>
+            {/if}
           </div>
 
-          {#if submitHint}
-            <div class="notice warn" style="margin-top: 12px;">{submitHint}</div>
+          {#if unreadyHint}
+            <div class="notice warn" style="margin-top: 12px;">{unreadyHint}</div>
+          {:else if currentProvider && !currentKeyStatus?.configured}
+            <div class="notice warn" style="margin-top: 12px;">
+              Für {currentProvider.display_name} ist kein API-Key hinterlegt. Trage ihn im Tab
+              „Import & Einstellungen“ ein oder setze <code>{currentProvider.env_var_name}</code>.
+            </div>
+          {/if}
+
+          {#if submitStatus}
+            <div class={['notice', submitStatus.kind]} style="margin-top: 12px;">
+              {submitStatus.text}
+            </div>
           {/if}
         </div>
       {:else if activeTab === 'jobs'}
@@ -507,16 +745,22 @@ pub fn estimate_batch_factor() -> &'static str {
                 <button
                   type="button"
                   class={['job-item', { selected: selectedJob?.name === job.name }]}
-                  onclick={() => (selectedJobName = job.name)}
+                  onclick={() => {
+                    selectedJobName = job.name;
+                    jobActionMessage = null;
+                  }}
                 >
                   <strong>{job.label || job.name}</strong>
-                  <span class="muted">{job.model} · {job.status}</span>
+                  <span class="row" style="justify-content: space-between; width: 100%;">
+                    <span class="muted">{job.model}</span>
+                    <span class={['badge', statusTone(job.status)]}>{statusLabel(job.status)}</span>
+                  </span>
                 </button>
               {/each}
             </div>
             {#if storedJobs.length === 0}
               <p class="muted" style="margin-top: 10px;">
-                Noch keine Einträge in SQLite – importiere eine bestehende
+                Noch keine Einträge in SQLite – starte einen Lauf oder importiere eine bestehende
                 <code>batch_jobs.json</code> im Tab „Import & Einstellungen“.
               </p>
             {/if}
@@ -524,48 +768,19 @@ pub fn estimate_batch_factor() -> &'static str {
 
           <div class="card">
             {#if selectedJob}
-              <div class="row" style="justify-content: space-between;">
-                <div>
-                  <h2 style="margin-bottom: 2px;">{selectedJob.label || selectedJob.name}</h2>
-                  <span class="muted">
-                    {selectedJob.provider} · {selectedJob.mode} · {selectedJob.model}
-                    {#if selectedJob.estimated_total_usd}
-                      · ca. {selectedJob.estimated_total_usd} USD
-                    {/if}
-                  </span>
-                </div>
-                <span class="badge ok">{selectedJob.status}</span>
-              </div>
-
-              {#each selectedJob.rows as row (row.key)}
-                <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);">
-                  <p class="muted" style="margin: 0 0 8px;">
-                    <strong>{row.key}</strong> · Prompt: {row.prompt}
-                  </p>
-                  {#if row.text}
-                    <MarkdownView markdown={row.text} />
-                  {:else}
-                    <p class="muted">(Kein Textinhalt in dieser Zeile)</p>
-                  {/if}
-                  <p class="muted" style="margin: 10px 0 0;">
-                    Token: In {row.usage.input} · Cache {row.usage.cached} · Denk {row.usage.thinking}
-                    · Out {row.usage.output} · Tool {row.usage.tool}
-                  </p>
-                  {#if row.files.length > 0}
-                    <div class="artifacts">
-                      {#each row.files as file (file.id)}
-                        <div class="artifact-card">
-                          <span>📎</span>
-                          <span>{file.name || file.id}</span>
-                          {#if file.size !== null}
-                            <span class="muted">({formatSize(file.size)})</span>
-                          {/if}
-                        </div>
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-              {/each}
+              <JobDetail
+                job={selectedJob}
+                isDemo={isShowingDemo}
+                progressStep={jobProgress[selectedJob.name]}
+                pollError={pollErrors[selectedJob.name]}
+                actionBusy={jobActionBusy}
+                actionMessage={jobActionMessage}
+                onCancel={onCancelJob}
+                onDelete={onDeleteJob}
+                onPollNow={onPollJobNow}
+                onReuse={onReuseJob}
+                onContinue={onContinueJob}
+              />
             {/if}
           </div>
         </div>

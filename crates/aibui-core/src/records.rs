@@ -10,6 +10,7 @@ use crate::provider::{ExecutionMode, Provider, provider_spec};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
+    Submitting,
     Running,
     Succeeded,
     Failed,
@@ -21,6 +22,7 @@ pub enum JobStatus {
 }
 
 const DB_STATUS_MAP: &[(&str, JobStatus)] = &[
+    ("submitting", JobStatus::Submitting),
     ("running", JobStatus::Running),
     ("succeeded", JobStatus::Succeeded),
     ("failed", JobStatus::Failed),
@@ -57,16 +59,11 @@ const PROVIDER_STATE_MAP: &[(&str, JobStatus)] = &[
 ];
 
 impl JobStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            JobStatus::Running => "running",
-            JobStatus::Succeeded => "succeeded",
-            JobStatus::Failed => "failed",
-            JobStatus::Cancelled => "cancelled",
-            JobStatus::Expired => "expired",
-            JobStatus::LegacySync => "legacy_sync",
-            JobStatus::Unknown => "unknown",
-        }
+    pub fn as_str(self) -> &'static str {
+        DB_STATUS_MAP
+            .iter()
+            .find(|(_, status)| *status == self)
+            .map_or("unknown", |(key, _)| *key)
     }
 
     pub fn from_db_str(value: &str) -> Self {
@@ -149,6 +146,8 @@ pub struct JobEntry {
     pub label: String,
     pub model: String,
     pub files: Vec<String>,
+    #[serde(default)]
+    pub file_paths: Vec<String>,
     pub prompts: BTreeMap<String, String>,
     pub system: String,
     pub think: String,
