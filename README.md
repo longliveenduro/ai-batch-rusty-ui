@@ -103,6 +103,22 @@ npm run tauri dev                  # Desktop-Fenster im Dev-Modus
 npm run tauri build -- --bundles deb   # Erzeugt das einzelne .deb-Paket
 ```
 
+## Verifikationsstand und Quellen
+
+Die reguläre Testsuite und die CI laufen zu 100 % offline gegen Fakes und einen lokalen TCP-Mock-Server (`cargo test`). Sie bestätigen die Logik, nicht das Verhalten der echten Dienste.
+
+**Gegen die echte Google-Gemini-API geprüft (20.12.2026, via `crates/aibui-core/tests/gemini_live.rs` mit `#[ignore]`, Key aus dem Ubuntu-Schlüsselbund):**
+
+- **Files API:** Resumable Upload einer Textdatei (`3,88 s` → `ACTIVE`, Ablaufzeitpunkt `+48 h`) und SHA-256-Cache-Wiederverwendung unter anderem Dateinamen inkl. Remote-`ACTIVE`-Prüfung (`417,6 ms`, identische File-URI).
+- **Batch API (`gemini-helium`, `code_execution`):** Minimaler Batch (`batches/2oix16cnt9kyz93hk99ctx9ueqpz1mdog6fh`, `JOB_STATE_RUNNING` → `JOB_STATE_SUCCEEDED` nach `174,3 s`), `responsesFile`-Download über `/download/v1beta/files/{id}:download?alt=media`, Parsing von `toolUsePromptTokenCount` (`tool=2773`, `in=283`, `out=133`) sowie lokale Speicherung eines gültigen PNG-Artefakts (`12.445 B`, PNG-Signatur geprüft, kein Base64 in `JobRow`).
+- **Hintergrund-Modus / Interactions API (`gemini-helium`):** Kurze Interaktion (`in_progress` nach `4,1 s` → `completed` nach `10,3 s`, `finish=STOP`, `api_model="gemini-helium"`, `usage=(in=67, out=10)`, Text `"Sechs mal sieben ist 42."`) sowie Abbruch über `POST /v1beta/interactions/{id}/cancel` (`cancelled` nach `671 ms`, `finish=CANCELLED`).
+- **Auto-Naming (`gemini-3.5-flash-lite`, `medium`):** `generate_job_name` (`2,19 s`, Titel `"TCP und UDP einfach erklärt"`) und `choose_job_label` (`generated=true`, ohne Warnung).
+- **Beobachtete Abweichungen im Wire-Format:** keine. Zusätzlich deckt `mask_secrets` in `crates/aibui-core/src/logging.rs` nun auch Gemini-Keys im neueren `AQ.…`-Format ab.
+
+**Weiterhin nur simuliert geprüft:** Long Decode über 65.536 Ausgabe-Token, OpenAI (#4), Claude (#5), Google Drive (#9) und die Kostenschätzung.
+
+Quellen: [Gemini Batch](https://ai.google.dev/gemini-api/docs/batch-api), [Gemini Long Decode](https://ai.google.dev/gemini-api/docs/long-decode), [Gemini Preise](https://aistudio.google.com/docs/pricing), [Gemini Code-Ausführung](https://ai.google.dev/gemini-api/docs/code-execution), [OpenAI Batch](https://developers.openai.com/api/docs/guides/batch), [Claude Batch](https://platform.claude.com/docs/en/build-with-claude/batch-processing), [Claude Code-Ausführung](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool).
+
 ## Weiterführende Dokumentation
 
 - [`docs/architecture.md`](docs/architecture.md) – Vergleich der GUI- & API-Optionen, ADR-001, Ubuntu/Wayland/NVIDIA-Hinweise, Datenmigration, Rust-Kompass für Java-/Scala-Entwickler und Roadmap (M1–M5).

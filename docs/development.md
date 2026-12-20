@@ -67,6 +67,15 @@ npm run tauri build -- --bundles deb
 - **Secrets:** Tests nutzen `InMemorySecretStore`.
 - **Provider & Job-Orchestrierung:** Gegen Fakes der Traits `BatchProvider`, `ProviderFactory`, `JobEventSink` und `LiveChatProvider` statt echter HTTP-Aufrufe (z. B. `tests/gemini_provider.rs`, `tests/job_runner.rs`).
 - **Geheimnisschutz:** API-Keys, Prompts und Dateiinhalte dürfen niemals geloggt oder in Fehlertexten ausgegeben werden.
+- **Opt-in Live-Smoke-Test (Gemini):** [`crates/aibui-core/tests/gemini_live.rs`](../crates/aibui-core/tests/gemini_live.rs) prüft Files API, Batch API (inkl. `code_execution` + PNG-Artefakt), Interactions API (inkl. `/cancel`) und Auto-Naming (`gemini-3.5-flash-lite`) gegen die echte Google-API. Alle vier Tests sind mit `#[ignore]` markiert und laufen in der CI nie mit:
+  ```bash
+  # API-Key aus dem Ubuntu-Schlüsselbund (ai-batch-rusty-ui / gemini-api-key) oder GEMINI_API_KEY
+  cargo test -p aibui-core --test gemini_live -- --ignored --nocapture
+  # Optionales anderes Modell (Standard: gemini-helium) und Timeouts:
+  AIBUI_LIVE_MODEL=gemini-4-hydrogen AIBUI_LIVE_BATCH_TIMEOUT_SECS=1200 \
+    cargo test -p aibui-core --test gemini_live -- --ignored --nocapture
+  ```
+  > **Hinweis (Snap-Umgebungen):** Wird `secret-tool` aus einer Snap-Shell heraus aufgerufen, leitet `libsecret` Einträge ggf. ins XDG-Secret-Portal (`default.keyring`) statt in den D-Bus-Dienst `org.freedesktop.secrets` (`login.keyring`), den `keyring-rs` direkt liest. In diesem Fall `secret-tool` mit `env -u SNAP -u SNAP_NAME -u SNAP_INSTANCE_NAME -u SNAP_COMMON -u SNAP_CONTEXT -u SNAP_COOKIE -u SNAP_DATA -u SNAP_USER_COMMON -u SNAP_USER_DATA` aufrufen (oder den Key über `GEMINI_API_KEY` setzen).
 
 ## 5. Qualitäts- und Komplexitätsgrenzen
 
