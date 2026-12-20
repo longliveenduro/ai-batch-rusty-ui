@@ -65,7 +65,7 @@ npm run tauri build -- --bundles deb
 - **100 % offline & deterministisch:** Keine Tests benötigen Internetzugang, API-Keys oder den laufenden GNOME Keyring.
 - **SQLite:** Tests nutzen `JobStore::open_in_memory()`.
 - **Secrets:** Tests nutzen `InMemorySecretStore`.
-- **Provider (ab M2):** Gegen Fakes der Traits `BatchProvider` und `LiveChatProvider` statt echter HTTP-Aufrufe.
+- **Provider & Job-Orchestrierung:** Gegen Fakes der Traits `BatchProvider`, `ProviderFactory`, `JobEventSink` und `LiveChatProvider` statt echter HTTP-Aufrufe (z. B. `tests/gemini_provider.rs`, `tests/job_runner.rs`).
 - **Geheimnisschutz:** API-Keys, Prompts und Dateiinhalte dürfen niemals geloggt oder in Fehlertexten ausgegeben werden.
 
 ## 5. Qualitäts- und Komplexitätsgrenzen
@@ -77,9 +77,9 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-lines-threshold = 100`
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v2):**
-   - Einzelne Funktion/Methode: höchstens **10** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **5,0** (`MAX_AVERAGE_CC`)
-   - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **5,0** (`MAX_MODULE_AVERAGE_CC`)
+   - Einzelne Funktion/Methode: höchstens **8** (`MAX_BLOCK_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **3,0** (`MAX_AVERAGE_CC`)
+   - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **4,0** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 
 ```bash

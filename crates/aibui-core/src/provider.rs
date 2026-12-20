@@ -152,6 +152,7 @@ pub struct ProviderSpec {
     pub env_var_name: String,
     pub supported_modes: Vec<ExecutionMode>,
     pub has_background: bool,
+    pub batch_ready: bool,
     pub supports_prompt_cache: bool,
     pub supports_code_execution: bool,
     pub code_execution_label: Option<String>,
@@ -182,6 +183,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
                 ExecutionMode::LiveChat,
             ],
             has_background: true,
+            batch_ready: true,
             supports_prompt_cache: false,
             supports_code_execution: true,
             code_execution_label: Some(
@@ -210,6 +212,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             env_var_name: provider.env_var_name().to_string(),
             supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
             has_background: false,
+            batch_ready: false,
             supports_prompt_cache: false,
             supports_code_execution: false,
             code_execution_label: None,
@@ -232,6 +235,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             env_var_name: provider.env_var_name().to_string(),
             supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
             has_background: false,
+            batch_ready: false,
             supports_prompt_cache: true,
             supports_code_execution: true,
             code_execution_label: Some(

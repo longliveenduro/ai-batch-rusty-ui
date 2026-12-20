@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     label TEXT NOT NULL,
     model TEXT NOT NULL,
     files_json TEXT NOT NULL,
+    file_paths_json TEXT,
     prompts_json TEXT NOT NULL,
     system_prompt TEXT NOT NULL,
     think TEXT NOT NULL,
@@ -179,8 +180,9 @@ impl JobStore {
     fn init(conn: Connection) -> Result<Self, CoreError> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA_SQL)?;
+        migrate_jobs_columns(&conn)?;
         conn.execute(
-            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '2')",
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '3')",
             [],
         )?;
         Ok(Self { conn })
@@ -195,68 +197,41 @@ impl JobStore {
         )?;
 
         let tx = self.conn.transaction()?;
-        let files_json =
-            serde_json::to_string(&job.files).map_err(|e| CoreError::Storage(e.to_string()))?;
-        let prompts_json =
-            serde_json::to_string(&job.prompts).map_err(|e| CoreError::Storage(e.to_string()))?;
-        let interactions_json = job
-            .interactions
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-        let error_json = job
-            .error
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO jobs (
-                name, provider, mode, label, model, files_json, prompts_json,
-                system_prompt, think, max_out, cache_enabled, code_enabled,
-                interactions_json, description, created, status, provider_state,
-                api_model, error_json
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                ?8, ?9, ?10, ?11, ?12,
-                ?13, ?14, ?15, ?16, ?17,
-                ?18, ?19
-            )
-            "#,
-            params![
-                job.name,
-                job.provider.display_name(),
-                job.mode.as_legacy_str(),
-                job.label,
-                job.model,
-                files_json,
-                prompts_json,
-                job.system,
-                job.think,
-                job.max_out,
-                job.cache,
-                job.code,
-                interactions_json,
-                job.description,
-                job.created,
-                job.status.as_str(),
-                job.provider_state,
-                job.api_model,
-                error_json,
-            ],
-        )?;
-
-        tx.execute(
-            "DELETE FROM job_rows WHERE job_name = ?1",
-            params![&job.name],
-        )?;
-        insert_job_rows(&tx, job)?;
-
+        write_job(&tx, job)?;
         tx.commit()?;
         Ok(existed)
+    }
+
+    /// Ersetzt einen bestehenden Job (z. B. lokalen Start-Platzhalter) atomar durch einen neuen.
+    pub fn replace_job(&mut self, old_name: &str, job: &JobEntry) -> Result<(), CoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM jobs WHERE name = ?1", params![old_name])?;
+        write_job(&tx, job)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Liefert alle gespeicherten Jobs mit einem bestimmten normalisierten Status.
+    pub fn jobs_with_status(&self, status: JobStatus) -> Result<Vec<JobEntry>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
+                   system_prompt, think, max_out, cache_enabled, code_enabled,
+                   interactions_json, description, created, status, provider_state,
+                   api_model, error_json
+            FROM jobs
+            WHERE status = ?1
+            ORDER BY created DESC, name DESC
+            "#,
+        )?;
+        let mut jobs = Vec::new();
+        let rows = stmt.query_map(params![status.as_str()], read_job_header)?;
+        for job_res in rows {
+            let mut job = job_res?;
+            job.rows = self.load_rows(&job.name)?;
+            jobs.push(job);
+        }
+        Ok(jobs)
     }
 
     /// Listet gespeicherte Jobs (neueste zuerst), optional gefiltert nach Suchbegriff.
@@ -267,7 +242,7 @@ impl JobStore {
             .map(str::to_lowercase);
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT name, provider, mode, label, model, files_json, prompts_json,
+            SELECT name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
                    system_prompt, think, max_out, cache_enabled, code_enabled,
                    interactions_json, description, created, status, provider_state,
                    api_model, error_json
@@ -296,7 +271,7 @@ impl JobStore {
             .conn
             .query_row(
                 r#"
-                SELECT name, provider, mode, label, model, files_json, prompts_json,
+                SELECT name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
                        system_prompt, think, max_out, cache_enabled, code_enabled,
                        interactions_json, description, created, status, provider_state,
                        api_model, error_json
@@ -519,6 +494,88 @@ impl JobStore {
     }
 }
 
+fn migrate_jobs_columns(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(jobs)")?;
+    let mut has_file_paths = false;
+    let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for col in cols {
+        if col? == "file_paths_json" {
+            has_file_paths = true;
+            break;
+        }
+    }
+    if !has_file_paths {
+        conn.execute("ALTER TABLE jobs ADD COLUMN file_paths_json TEXT", [])?;
+    }
+    Ok(())
+}
+
+fn write_job(tx: &rusqlite::Transaction<'_>, job: &JobEntry) -> Result<(), CoreError> {
+    let files_json =
+        serde_json::to_string(&job.files).map_err(|e| CoreError::Storage(e.to_string()))?;
+    let file_paths_json =
+        serde_json::to_string(&job.file_paths).map_err(|e| CoreError::Storage(e.to_string()))?;
+    let prompts_json =
+        serde_json::to_string(&job.prompts).map_err(|e| CoreError::Storage(e.to_string()))?;
+    let interactions_json = job
+        .interactions
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
+    let error_json = job
+        .error
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| CoreError::Storage(e.to_string()))?;
+
+    tx.execute(
+        r#"
+        INSERT OR REPLACE INTO jobs (
+            name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
+            system_prompt, think, max_out, cache_enabled, code_enabled,
+            interactions_json, description, created, status, provider_state,
+            api_model, error_json
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+            ?9, ?10, ?11, ?12, ?13,
+            ?14, ?15, ?16, ?17, ?18,
+            ?19, ?20
+        )
+        "#,
+        params![
+            job.name,
+            job.provider.display_name(),
+            job.mode.as_legacy_str(),
+            job.label,
+            job.model,
+            files_json,
+            file_paths_json,
+            prompts_json,
+            job.system,
+            job.think,
+            job.max_out,
+            job.cache,
+            job.code,
+            interactions_json,
+            job.description,
+            job.created,
+            job.status.as_str(),
+            job.provider_state,
+            job.api_model,
+            error_json,
+        ],
+    )?;
+
+    tx.execute(
+        "DELETE FROM job_rows WHERE job_name = ?1",
+        params![&job.name],
+    )?;
+    insert_job_rows(tx, job)?;
+    Ok(())
+}
+
 fn insert_job_rows(tx: &rusqlite::Transaction<'_>, job: &JobEntry) -> Result<(), CoreError> {
     for row in &job.rows {
         let usage_json =
@@ -638,10 +695,11 @@ fn read_job_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobEntry> {
     let provider_str: String = row.get(1)?;
     let mode_str: String = row.get(2)?;
     let files_json: String = row.get(5)?;
-    let prompts_json: String = row.get(6)?;
-    let interactions_json: Option<String> = row.get(12)?;
-    let status_str: String = row.get(15)?;
-    let error_json: Option<String> = row.get(18)?;
+    let file_paths_json: Option<String> = row.get(6)?;
+    let prompts_json: String = row.get(7)?;
+    let interactions_json: Option<String> = row.get(13)?;
+    let status_str: String = row.get(16)?;
+    let error_json: Option<String> = row.get(19)?;
 
     let provider = Provider::from_name_ci(&provider_str).unwrap_or(Provider::Gemini);
     let mode = match mode_str.as_str() {
@@ -650,6 +708,10 @@ fn read_job_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobEntry> {
         _ => ExecutionMode::Batch,
     };
     let files: Vec<String> = serde_json::from_str(&files_json).unwrap_or_default();
+    let file_paths: Vec<String> = file_paths_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
     let prompts: BTreeMap<String, String> = serde_json::from_str(&prompts_json).unwrap_or_default();
     let interactions: Option<BTreeMap<String, String>> = interactions_json
         .as_deref()
@@ -665,18 +727,19 @@ fn read_job_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobEntry> {
         label: row.get(3)?,
         model: row.get(4)?,
         files,
+        file_paths,
         prompts,
-        system: row.get(7)?,
-        think: row.get(8)?,
-        max_out: row.get(9)?,
-        cache: row.get(10)?,
-        code: row.get(11)?,
+        system: row.get(8)?,
+        think: row.get(9)?,
+        max_out: row.get(10)?,
+        cache: row.get(11)?,
+        code: row.get(12)?,
         interactions,
-        description: row.get(13)?,
-        created: row.get(14)?,
+        description: row.get(14)?,
+        created: row.get(15)?,
         status: JobStatus::from_db_str(&status_str),
-        provider_state: row.get(16)?,
-        api_model: row.get(17)?,
+        provider_state: row.get(17)?,
+        api_model: row.get(18)?,
         error,
         rows: Vec::new(),
     })
@@ -812,8 +875,9 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "2");
-        assert!(store.get_job("batches/v1").unwrap().is_some());
+        assert_eq!(version, "3");
+        let legacy_job = store.get_job("batches/v1").unwrap().unwrap();
+        assert!(legacy_job.file_paths.is_empty());
 
         let now = Utc::now();
         let cached = CachedFile {
@@ -832,5 +896,96 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn upgrades_schema_v2_and_persists_file_paths_and_replace_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v2.sqlite");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO schema_meta (key, value) VALUES ('schema_version', '2');
+                CREATE TABLE jobs (
+                    name TEXT PRIMARY KEY, provider TEXT NOT NULL, mode TEXT NOT NULL,
+                    label TEXT NOT NULL, model TEXT NOT NULL, files_json TEXT NOT NULL,
+                    prompts_json TEXT NOT NULL, system_prompt TEXT NOT NULL, think TEXT NOT NULL,
+                    max_out INTEGER NOT NULL, cache_enabled INTEGER, code_enabled INTEGER,
+                    interactions_json TEXT, description TEXT, created TEXT NOT NULL,
+                    status TEXT NOT NULL, provider_state TEXT, api_model TEXT, error_json TEXT
+                );
+                CREATE TABLE job_rows (
+                    job_name TEXT NOT NULL, row_key TEXT NOT NULL, prompt TEXT NOT NULL,
+                    text TEXT NOT NULL, model TEXT NOT NULL, finish TEXT NOT NULL,
+                    in_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL,
+                    think_tokens INTEGER NOT NULL, out_tokens INTEGER NOT NULL,
+                    tool_tokens INTEGER NOT NULL, usage_json TEXT NOT NULL,
+                    error_json TEXT, secs INTEGER, PRIMARY KEY (job_name, row_key)
+                );
+                CREATE TABLE row_files (
+                    job_name TEXT NOT NULL, row_key TEXT NOT NULL, file_id TEXT NOT NULL,
+                    name TEXT, path TEXT, size INTEGER, error TEXT,
+                    PRIMARY KEY (job_name, row_key, file_id)
+                );
+                INSERT INTO jobs (
+                    name, provider, mode, label, model, files_json, prompts_json,
+                    system_prompt, think, max_out, created, status
+                ) VALUES (
+                    'batches/v2', 'Gemini', 'batch', 'V2', 'gemini-4-carbon', '["a.pdf"]', '{}',
+                    '', 'high', 32768, '2026-12-10T10:00:00', 'running'
+                );
+                "#,
+            )
+            .unwrap();
+        }
+
+        let mut store = JobStore::open(&db_path).unwrap();
+        let old = store.get_job("batches/v2").unwrap().unwrap();
+        assert!(old.file_paths.is_empty());
+
+        let placeholder = JobEntry {
+            name: "lokal/tmp-1".to_string(),
+            provider: Provider::Gemini,
+            mode: ExecutionMode::Batch,
+            label: "Neu".to_string(),
+            model: "gemini-4-carbon".to_string(),
+            files: vec!["bericht.pdf".to_string()],
+            file_paths: vec!["/tmp/bericht.pdf".to_string()],
+            prompts: BTreeMap::from([("prompt-1".to_string(), "Hallo".to_string())]),
+            system: String::new(),
+            think: "Standard".to_string(),
+            max_out: 32_768,
+            cache: None,
+            code: Some(false),
+            interactions: None,
+            description: None,
+            created: "2026-12-20T12:00:00".to_string(),
+            status: JobStatus::Submitting,
+            provider_state: None,
+            api_model: None,
+            error: None,
+            rows: Vec::new(),
+        };
+        assert!(!store.upsert_job(&placeholder).unwrap());
+        assert_eq!(
+            store.jobs_with_status(JobStatus::Submitting).unwrap().len(),
+            1
+        );
+
+        let mut started = placeholder;
+        started.name = "batches/remote-1".to_string();
+        started.status = JobStatus::Running;
+        store.replace_job("lokal/tmp-1", &started).unwrap();
+
+        assert!(store.get_job("lokal/tmp-1").unwrap().is_none());
+        let loaded = store.get_job("batches/remote-1").unwrap().unwrap();
+        assert_eq!(loaded.file_paths, vec!["/tmp/bericht.pdf"]);
+        assert_eq!(
+            store.jobs_with_status(JobStatus::Submitting).unwrap().len(),
+            0
+        );
+        assert_eq!(store.jobs_with_status(JobStatus::Running).unwrap().len(), 2);
     }
 }

@@ -166,6 +166,7 @@ fn parse_entry(value: &Value, idx: usize) -> Result<JobEntry, CoreError> {
         label: opt_string(obj, "label").unwrap_or_default(),
         model: opt_string(obj, "model").unwrap_or_default(),
         files: parse_files_list(obj),
+        file_paths: Vec::new(),
         prompts: parse_string_map(obj, "prompts"),
         system: opt_string(obj, "system").unwrap_or_default(),
         think: opt_string(obj, "think").unwrap_or_default(),

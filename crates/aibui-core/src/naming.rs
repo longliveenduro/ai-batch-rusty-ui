@@ -70,7 +70,7 @@ pub struct LabelChoice {
     pub warning: Option<String>,
 }
 
-fn talk_mark_regex() -> &'static Regex {
+pub(crate) fn talk_mark_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(

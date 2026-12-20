@@ -1,22 +1,30 @@
 //! Tauri-v2-Host und IPC-Commands für AI Batch Rusty UI.
 
+mod jobs;
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use aibui_core::{
-    AppPaths, EFFORTS_AS_OF, ImportReport, JobRow, JobStore, KeyStatus, ModelPricingOverview,
-    PRICES_AS_OF, PriceBook, Provider, ProviderSpec, SecretStore, SystemSecretStore,
-    estimate_run_cost, model_pricing_overview, provider_specs, read_price_file,
-    validate_files_for_provider,
+    AppPaths, ArtifactStore, DefaultProviderFactory, EFFORTS_AS_OF, ImportReport, JobRow,
+    JobRunner, JobStore, KeyStatus, ModelPricingOverview, POLL_INTERVAL, PRICES_AS_OF, PriceBook,
+    Provider, ProviderSpec, SecretStore, SharedJobStoreCache, SystemSecretStore, estimate_run_cost,
+    model_pricing_overview, provider_specs, read_price_file, validate_files_for_provider,
 };
 use chrono::Local;
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
+
+use crate::jobs::{
+    TauriEventSink, cancel_job, continue_job_conversation, delete_job, poll_job_now,
+    reuse_job_inputs, start_job,
+};
 
 /// Gemeinsamer Anwendungszustand im Tauri-Host.
 pub struct AppState {
     pub paths: AppPaths,
-    pub store: Mutex<JobStore>,
+    pub store: Arc<Mutex<JobStore>>,
     pub secrets: SystemSecretStore,
     pub prices: PriceBook,
 }
@@ -50,8 +58,18 @@ pub struct JobEntryDto {
     pub label: String,
     pub model: String,
     pub files: Vec<String>,
+    pub file_paths: Vec<String>,
+    pub prompts: BTreeMap<String, String>,
+    pub system: String,
+    pub think: String,
+    pub max_out: u32,
+    pub cache: Option<bool>,
+    pub code: Option<bool>,
+    pub description: Option<String>,
     pub created: String,
     pub status: aibui_core::JobStatus,
+    pub provider_state: Option<String>,
+    pub error: Option<serde_json::Value>,
     pub estimated_total_usd: Option<String>,
     pub rows: Vec<JobRow>,
 }
@@ -136,8 +154,18 @@ fn list_jobs(
                 label: job.label,
                 model: job.model,
                 files: job.files,
+                file_paths: job.file_paths,
+                prompts: job.prompts,
+                system: job.system,
+                think: job.think,
+                max_out: job.max_out,
+                cache: job.cache,
+                code: job.code,
+                description: job.description,
                 created: job.created,
                 status: job.status,
+                provider_state: job.provider_state,
+                error: job.error,
                 estimated_total_usd,
                 rows: job.rows,
             }
@@ -196,18 +224,42 @@ pub fn run() {
 
     let price_file = read_price_file(&paths.prices_file);
     let prices = PriceBook::from_price_file(price_file);
-    let store =
-        JobStore::open(&paths.db_file).expect("SQLite-Datenbank konnte nicht geöffnet werden");
+    let store = Arc::new(Mutex::new(
+        JobStore::open(&paths.db_file).expect("SQLite-Datenbank konnte nicht geöffnet werden"),
+    ));
+    let data_dir = paths.data_dir.clone();
 
     let app_state = AppState {
         paths,
-        store: Mutex::new(store),
+        store: Arc::clone(&store),
         secrets: SystemSecretStore,
         prices,
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
+        .setup(move |app| {
+            let cache = Arc::new(SharedJobStoreCache::new(Arc::clone(&store)));
+            let factory = Arc::new(DefaultProviderFactory::new(
+                SystemSecretStore,
+                cache,
+                data_dir.clone(),
+            ));
+            let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
+            let runner = Arc::new(JobRunner::new(
+                Arc::clone(&store),
+                factory,
+                sink,
+                ArtifactStore::new(data_dir),
+            ));
+            if let Err(err) = runner.recover_interrupted() {
+                tracing::warn!(error = %err, "Unterbrochene Starts konnten nicht bereinigt werden");
+            }
+            app.manage(Arc::clone(&runner));
+            tauri::async_runtime::spawn(runner.run_polling_loop(POLL_INTERVAL));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             list_providers,
@@ -219,6 +271,12 @@ pub fn run() {
             set_api_key,
             delete_api_key,
             import_legacy_jobs,
+            start_job,
+            cancel_job,
+            delete_job,
+            poll_job_now,
+            reuse_job_inputs,
+            continue_job_conversation,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten von AI Batch Rusty UI");

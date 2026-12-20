@@ -61,7 +61,7 @@ flowchart LR
     subgraph Desktop["Einzelnes .deb-Paket / 1 Prozess (Ubuntu 26.04 Wayland)"]
         UI["Svelte 5 + TypeScript UI\n(marked, highlight.js, DOMPurify\nspäter: Mermaid, KaTeX)"]
         IPC["Tauri v2 IPC\n(typisiert via serde JSON)"]
-        Host["apps/desktop/src-tauri\n(Wayland-Quirk, AppState,\nTokio-Hintergrund-Polling ab M2)"]
+        Host["apps/desktop/src-tauri\n(Wayland-Quirk, AppState,\nJob-Commands & job-event)"]
         Core["crates/aibui-core (100 % Rust)\nprovider | models | pricefile | pricing\nrecords | legacy_import | storage | secrets"]
     end
 
@@ -125,7 +125,7 @@ In Rust 2024 ist `std::env::set_var` aus Threadsicherheitsgründen `unsafe`. Da 
 - **`BatchProvider`:** Vereinheitlicht Upload, Start, Statusabruf und Abbruch für Gemini (Batch & Hintergrund/Long Decode), OpenAI (Batch) und Claude (Message Batches).
 - **`LiveChatProvider`:** Definiert bereits die Schnittstelle für künftige Streaming-Antworten (`send_message_stream`), ohne dass die Batch-Implementierung verkompliziert wird.
 - **Stabiles Prompt-Prefix:** Jeder Provider baut Anfragen strikt in der Reihenfolge `[Systemanweisung] [Dateien in fester Reihenfolge] [Prompt]`, um implizites und explizites Prompt-Caching zu maximieren.
-- **Kein Tab-Wechsel-Abbruch:** Anders als in Streamlit laufen Starts und Polling-Schleifen ab M2 als entkoppelte `tokio`-Tasks im Tauri-Host; UI-Updates erfolgen über Tauri-Events.
+- **Kein Tab-Wechsel-Abbruch:** Anders als in Streamlit laufen Starts und Polling-Schleifen über den GUI-freien `JobRunner` in `crates/aibui-core/src/jobs/` als entkoppelte `tokio`-Tasks im Tauri-Host; UI-Updates erfolgen über Tauri-Events (`job-event`).
 - **Netzwerk-Robustheit:** Ab M2 feste Phasen-Timeouts (`connect`, `read`, `overall`) sowie optionales IPv4-first-Connect-Verhalten für `.googleapis.com`, `.openai.com` und `.anthropic.com` (wie in `ai-batch-ui`).
 
 ### Datenkompatibilität & Migration
@@ -173,7 +173,7 @@ Wer von Java oder Scala kommt, findet fast alle Kernkonzepte in `aibui-core` dir
 | Meilenstein | Umfang | Status |
 |---|---|---|
 | **M1: Architektur & Grundgerüst** | ADR-001, Cargo-Workspace, `aibui-core` (Modelle, Preise, `prices.toml`, Validierung, SQLite, Legacy-Import, Keyring, Provider-Traits), Tauri-v2- + Svelte-5-Shell, CI | **Dieser PR** |
-| **M2: Echte Batch-Provider & Tokio-Polling** | `reqwest`-Implementierungen für Gemini (Batch & Hintergrund/Long Decode), OpenAI Batch, Claude Message Batches; IPv4-first & Timeouts; Datei-Hash-Cache; Hintergrund-Polling per Tauri-Events | Offen |
+| **M2: Echte Batch-Provider & Tokio-Polling** | HTTP-Schicht & Datei-Hash-Cache (#2), Gemini-Provider (#3) sowie `JobRunner`, Tokio-Polling, `job-event`, XDG-Dateidialog & Verlaufsaktionen (#6) umgesetzt; OpenAI (#4), Claude (#5), Gemini-Live-Verifikation (#13) und Auto-Naming-UI (#14) offen | In Arbeit |
 | **M3: Rich-UI & Artefakte** | Mermaid-Diagramme, KaTeX-Mathematik, Inline-Bildanzeige (Gemini Code-Execution), PDF-Vorschau, Download & Öffnen generierter Office-Dateien (`xdg-open`), Markdown-Export | Offen |
 | **M4: Live-/Streaming-Chat** | Implementierung von `LiveChatProvider` mit SSE-Streaming, Multi-Turn-Verlauf und „Aus Batch-Antwort Live-Chat starten“ | Offen |
 | **M5: Google Drive & Releases** | OAuth-Drive-Picker für PDFs/Docs, signierte/reproduzierbare `.deb`-Artefakte per GitHub Releases | Offen |

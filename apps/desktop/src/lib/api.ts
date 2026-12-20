@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { JobStatus } from './status';
 
 export type ProviderId = 'gemini' | 'openai' | 'claude';
 export type ExecutionMode = 'batch' | 'background' | 'live_chat';
@@ -22,6 +24,7 @@ export interface ProviderSpec {
   env_var_name: string;
   supported_modes: ExecutionMode[];
   has_background: boolean;
+  batch_ready: boolean;
   supports_prompt_cache: boolean;
   supports_code_execution: boolean;
   code_execution_label: string | null;
@@ -97,11 +100,56 @@ export interface JobEntry {
   label: string;
   model: string;
   files: string[];
+  file_paths: string[];
+  prompts: Record<string, string>;
+  system: string;
+  think: string;
+  max_out: number;
+  cache: boolean | null;
+  code: boolean | null;
+  description: string | null;
   created: string;
-  status: string;
+  status: JobStatus;
+  provider_state: string | null;
+  error: unknown;
   estimated_total_usd: string | null;
   rows: JobRow[];
 }
+
+export interface StartJobRequest {
+  provider: ProviderId;
+  mode: ExecutionMode;
+  model: string;
+  label: string;
+  file_paths: string[];
+  system: string;
+  prompts_text: string;
+  think: string;
+  max_out: number;
+  cache: boolean;
+  code: boolean;
+}
+
+export interface ReusedInputs {
+  provider: ProviderId;
+  mode: ExecutionMode;
+  model: string;
+  think: string;
+  system: string;
+  prompts_text: string;
+  max_out: number;
+  cache: boolean;
+  code: boolean;
+  file_paths: string[];
+  missing_files: string[];
+  note: string;
+}
+
+export type JobEvent =
+  | { kind: 'progress'; name: string; step: string }
+  | { kind: 'updated'; name: string; previous_name: string | null; status: JobStatus }
+  | { kind: 'poll_error'; name: string; errors: number; gave_up: boolean; message: string }
+  | { kind: 'removed'; name: string };
 
 export interface ImportReport {
   imported: number;
@@ -120,6 +168,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     env_var_name: 'GEMINI_API_KEY',
     supported_modes: ['batch', 'background', 'live_chat'],
     has_background: true,
+    batch_ready: true,
     supports_prompt_cache: false,
     supports_code_execution: true,
     code_execution_label: 'Bilder erzeugen lassen (Code-Ausführung / Matplotlib)',
@@ -135,6 +184,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     env_var_name: 'OPENAI_API_KEY',
     supported_modes: ['batch', 'live_chat'],
     has_background: false,
+    batch_ready: false,
     supports_prompt_cache: false,
     supports_code_execution: false,
     code_execution_label: null,
@@ -150,6 +200,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     env_var_name: 'ANTHROPIC_API_KEY',
     supported_modes: ['batch', 'live_chat'],
     has_background: false,
+    batch_ready: false,
     supports_prompt_cache: true,
     supports_code_execution: true,
     code_execution_label: 'Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)',
@@ -270,4 +321,51 @@ export async function deleteApiKey(provider: ProviderId): Promise<void> {
 export async function importLegacyJobs(path: string): Promise<ImportReport> {
   if (isTauri) return invoke<ImportReport>('import_legacy_jobs', { path });
   throw new Error('Datei-Import ist nur in der Desktop-App verfügbar.');
+}
+
+export async function startJob(request: StartJobRequest): Promise<string> {
+  if (isTauri) return invoke<string>('start_job', { request });
+  throw new Error('Job-Start ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function cancelJob(name: string): Promise<void> {
+  if (isTauri) return invoke<void>('cancel_job', { name });
+  throw new Error('Job-Abbruch ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function deleteJob(name: string): Promise<boolean> {
+  if (isTauri) return invoke<boolean>('delete_job', { name });
+  throw new Error('Job-Löschen ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function pollJobNow(name: string): Promise<void> {
+  if (isTauri) return invoke<void>('poll_job_now', { name });
+  throw new Error('Statusabfrage ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function reuseJobInputs(name: string): Promise<ReusedInputs> {
+  if (isTauri) return invoke<ReusedInputs>('reuse_job_inputs', { name });
+  throw new Error('Eingaben übernehmen ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function continueJobConversation(name: string, rowKey: string): Promise<ReusedInputs> {
+  if (isTauri) return invoke<ReusedInputs>('continue_job_conversation', { name, rowKey });
+  throw new Error('Gespräch fortsetzen ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function pickFiles(): Promise<string[]> {
+  if (!isTauri) {
+    throw new Error('Dateiauswahl ist nur in der installierten Desktop-App verfügbar.');
+  }
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({ multiple: true, directory: false });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function onJobEvent(callback: (event: JobEvent) => void): Promise<UnlistenFn> {
+  if (!isTauri) {
+    return () => {};
+  }
+  return listen<JobEvent>('job-event', (event) => callback(event.payload));
 }
