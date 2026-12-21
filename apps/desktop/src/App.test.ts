@@ -2,12 +2,29 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
+import type { JobEntry } from './lib/api';
 import {
   defaultKeyStatuses,
   makeJobEntry,
   makeReusedInputs,
   setupTauriMocks,
 } from './test/tauriMock';
+
+function matchesSearch(job: JobEntry, query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed) return true;
+  const haystack = [
+    job.label,
+    job.name,
+    job.model,
+    job.description ?? '',
+    ...job.files,
+    ...Object.values(job.prompts),
+  ]
+    .join('\n')
+    .toLowerCase();
+  return trimmed.split(/\s+/).every((word) => haystack.includes(word.toLowerCase()));
+}
 
 describe('App – Start-Validierung & Start-Fluss', () => {
   it('sperrt den Start-Button für unfertige Anbieter (#4/#5) und fehlenden Key', async () => {
@@ -312,5 +329,488 @@ describe('App – Verlaufsaktionen & Eingabenübernahme', () => {
       cmd: 'continue_job_conversation',
       args: { name: 'batches/talk-1', rowKey: 'prompt-1' },
     });
+  });
+});
+
+describe('App – Seitenleiste Auto-Naming & Cross-Provider-Hinweis', () => {
+  it('zeigt Defaults mit Gemini-Key und den fehlenden-Key-Hinweis ohne Gemini-Key', async () => {
+    const user = userEvent.setup();
+    setupTauriMocks({ keyStatuses: defaultKeyStatuses({ gemini: true }) });
+    const first = render(App);
+
+    await screen.findByRole('button', { name: 'Batch starten' });
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.'),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' })).toBeChecked();
+    expect(screen.getByLabelText('Modell für die Namen')).toHaveValue('gemini-3.5-flash-lite');
+    expect(screen.getByLabelText('Denktiefe für die Namen')).toHaveValue('medium');
+    expect(screen.getByLabelText('Name (optional)')).toHaveAttribute(
+      'placeholder',
+      'automatisch aus dem Prompt',
+    );
+    first.unmount();
+
+    setupTauriMocks({ keyStatuses: defaultKeyStatuses({ gemini: false, openai: true }) });
+    render(App);
+    await screen.findByRole('button', { name: 'Batch starten' });
+    expect(
+      await screen.findByText('Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Name (optional)')).toHaveAttribute(
+      'placeholder',
+      expect.stringMatching(/^gemini-\d{8}-\d{4}$/),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'OpenAI' }));
+    expect(await screen.findByText(/Issue #4/)).toBeInTheDocument();
+    expect(screen.queryByText(/geht dafür an Google/)).not.toBeInTheDocument();
+  });
+
+  it('zeigt den Cross-Provider-Hinweis nur bei leerem Namen, aktivem Auto-Naming und Gemini-Key', async () => {
+    const user = userEvent.setup();
+    setupTauriMocks({ keyStatuses: defaultKeyStatuses({ gemini: true }) });
+    render(App);
+
+    await screen.findByRole('button', { name: 'Batch starten' });
+    await waitFor(() => {
+      expect(screen.getByLabelText('Name (optional)')).toHaveAttribute(
+        'placeholder',
+        'automatisch aus dem Prompt',
+      );
+    });
+    expect(screen.queryByText(/geht dafür an Google/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'OpenAI' }));
+    expect(
+      await screen.findByText(/Auszug der Prompts.*geht dafür an Google/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Claude' }));
+    expect(
+      await screen.findByText(/Auszug der Prompts.*geht dafür an Google.*Claude-Lauf/),
+    ).toBeInTheDocument();
+
+    const labelInput = screen.getByLabelText('Name (optional)');
+    await user.type(labelInput, 'Eigener Titel');
+    expect(screen.queryByText(/geht dafür an Google/)).not.toBeInTheDocument();
+
+    await user.clear(labelInput);
+    expect(screen.getByText(/Auszug der Prompts.*geht dafür an Google/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' }));
+    expect(screen.queryByText(/geht dafür an Google/)).not.toBeInTheDocument();
+  });
+
+  it('persistiert Naming-Einstellungen über Anbieterwechsel/Remount und sendet sie in start_job', async () => {
+    const user = userEvent.setup();
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true }),
+      onInvoke(cmd) {
+        if (cmd === 'start_job') return 'lokal/n1';
+        return undefined;
+      },
+    });
+    const first = render(App);
+
+    const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await waitFor(() => expect(startBtn).toBeEnabled());
+
+    // Defaults im start_job-Payload
+    await user.click(startBtn);
+    await waitFor(() => {
+      const firstStart = tauri.calls.find((c) => c.cmd === 'start_job');
+      expect(firstStart?.args?.request).toMatchObject({
+        auto_name: true,
+        name_model: 'gemini-3.5-flash-lite',
+        name_think: 'medium',
+      });
+    });
+
+    const autoCheckbox = screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' });
+    const nameModelInput = screen.getByLabelText('Modell für die Namen');
+    const nameThinkSelect = screen.getByLabelText('Denktiefe für die Namen');
+
+    await user.click(autoCheckbox);
+    await user.clear(nameModelInput);
+    await user.type(nameModelInput, 'gemini-custom-namer');
+    await user.selectOptions(nameThinkSelect, 'low');
+
+    await user.click(screen.getByRole('button', { name: 'OpenAI' }));
+    await user.click(screen.getByRole('button', { name: 'Claude' }));
+    await user.click(screen.getByRole('button', { name: 'Gemini' }));
+    expect(autoCheckbox).not.toBeChecked();
+    expect(nameModelInput).toHaveValue('gemini-custom-namer');
+    expect(nameThinkSelect).toHaveValue('low');
+
+    await waitFor(() => expect(startBtn).toBeEnabled());
+    await user.click(startBtn);
+    await waitFor(() => {
+      const startCalls = tauri.calls.filter((c) => c.cmd === 'start_job');
+      expect(startCalls).toHaveLength(2);
+      expect(startCalls[1].args?.request).toMatchObject({
+        auto_name: false,
+        name_model: 'gemini-custom-namer',
+        name_think: 'low',
+      });
+    });
+
+    // Remount ohne localStorage.clear()
+    first.unmount();
+    render(App);
+    await screen.findByRole('button', { name: 'Batch starten' });
+    expect(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' })).not.toBeChecked();
+    expect(screen.getByLabelText('Modell für die Namen')).toHaveValue('gemini-custom-namer');
+    expect(screen.getByLabelText('Denktiefe für die Namen')).toHaveValue('low');
+  });
+});
+
+describe('App – job-event (label_chosen)', () => {
+  it('zeigt Bestätigung bei erzeugtem Titel, Warnung bei Fehler ohne Startabbruch und ignoriert fremde Events', async () => {
+    const user = userEvent.setup();
+    let seq = 0;
+    const tauri = setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'start_job') {
+          seq += 1;
+          return `lokal/p${seq}`;
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await waitFor(() => expect(startBtn).toBeEnabled());
+
+    // Erster Start: Titel erzeugt
+    await user.click(startBtn);
+    await waitFor(() => expect(tauri.listenerCount('job-event')).toBe(1));
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'batches/r1',
+      previous_name: 'lokal/p1',
+      label: 'Kernaussagen & Risiken',
+      generated: true,
+      warning: null,
+    });
+    const okNotice = await screen.findByText(
+      'Job gestartet. Name aus dem Prompt erzeugt: „Kernaussagen & Risiken“. Im Tab „Jobs & Ergebnisse“ lässt er sich ändern.',
+    );
+    expect(okNotice).toHaveClass('notice', 'ok');
+
+    // Fremdes label_chosen-Event darf submitStatus nicht überschreiben
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'batches/fremd',
+      previous_name: null,
+      label: 'Fremder Lauf',
+      generated: true,
+      warning: null,
+    });
+    expect(screen.queryByText(/Fremder Lauf/)).not.toBeInTheDocument();
+    expect(okNotice).toBeInTheDocument();
+
+    // Zweiter Start: Naming-Fehler liefert Warnung ohne Startabbruch
+    await user.click(startBtn);
+    await waitFor(() => {
+      expect(tauri.calls.filter((c) => c.cmd === 'start_job')).toHaveLength(2);
+    });
+    const fallbackJob = makeJobEntry({
+      name: 'batches/r2',
+      label: 'gemini-20261221-1200',
+      status: 'running',
+      rows: [],
+    });
+    tauri.setJobs([fallbackJob]);
+    tauri.emitJobEvent({
+      kind: 'updated',
+      name: 'batches/r2',
+      previous_name: 'lokal/p2',
+      status: 'running',
+    });
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'batches/r2',
+      previous_name: 'lokal/p2',
+      label: 'gemini-20261221-1200',
+      generated: false,
+      warning: 'Der Name ließ sich nicht aus dem Prompt erzeugen (429 Quota).',
+    });
+
+    const warnNotice = await screen.findByText(
+      /Der Name ließ sich nicht aus dem Prompt erzeugen \(429 Quota\)\. Der Eintrag heißt „gemini-20261221-1200“\./,
+    );
+    expect(warnNotice).toHaveClass('notice', 'warn');
+
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    expect(await screen.findByRole('heading', { name: 'gemini-20261221-1200' })).toBeInTheDocument();
+  });
+});
+
+describe('App – Verlauf bearbeiten (Inline-Editor & nachträgliches Auto-Naming)', () => {
+  it('speichert Titel/Beschreibung, behält alten Titel bei Leerwert, entfernt Beschreibung und zeigt Fehler', async () => {
+    const user = userEvent.setup();
+    let jobs: JobEntry[] = [
+      makeJobEntry({
+        name: 'batches/edit-1',
+        label: 'Ursprungstitel',
+        description: null,
+      }),
+    ];
+    let failUpdate = false;
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true }),
+      onInvoke(cmd, args) {
+        if (cmd === 'list_jobs') {
+          return jobs.filter((j) => matchesSearch(j, String(args?.search ?? '')));
+        }
+        if (cmd === 'update_job_details') {
+          if (failUpdate) throw new Error('Speichern fehlgeschlagen');
+          const labelArg = String(args?.label ?? '').trim();
+          const descArg = String(args?.description ?? '').trim();
+          jobs = jobs.map((j) =>
+            j.name === args?.name
+              ? {
+                  ...j,
+                  label: labelArg || j.label,
+                  description: descArg || null,
+                }
+              : j,
+          );
+          return jobs.find((j) => j.name === args?.name);
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Name und Beschreibung' }));
+
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Neuer Titel');
+    await user.type(screen.getByLabelText('Beschreibung (optional)'), 'Wichtige Notiz');
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    expect(await screen.findByText('Name und Beschreibung gespeichert.')).toHaveClass(
+      'notice',
+      'ok',
+    );
+    expect(screen.getByRole('heading', { name: 'Neuer Titel' })).toBeInTheDocument();
+    expect(screen.getByText('Wichtige Notiz')).toBeInTheDocument();
+    expect(tauri.calls).toContainEqual({
+      cmd: 'update_job_details',
+      args: { name: 'batches/edit-1', label: 'Neuer Titel', description: 'Wichtige Notiz' },
+    });
+
+    // Leerer Titel behält alten Wert, geleerte Beschreibung wird entfernt
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), '   ');
+    await user.clear(screen.getByLabelText('Beschreibung (optional)'));
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Wichtige Notiz')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Neuer Titel' })).toBeInTheDocument();
+
+    // Fehlerpfad
+    failUpdate = true;
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Kaputter Versuch');
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByText(/Speichern fehlgeschlagen/)).toHaveClass('notice', 'err');
+    expect(screen.getByRole('heading', { name: 'Neuer Titel' })).toBeInTheDocument();
+  });
+
+  it('deaktiviert „Name aus dem Prompt erzeugen“ ohne Gemini-Key und behandelt Fehler/Erfolg mit Sidebar-Einstellungen', async () => {
+    const user = userEvent.setup();
+    setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: false }),
+      jobs: [makeJobEntry({ name: 'batches/gen-1', label: 'Alter Titel' })],
+    });
+    const withoutKey = render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Name und Beschreibung' }));
+    expect(screen.getByRole('button', { name: 'Name aus dem Prompt erzeugen' })).toBeDisabled();
+    withoutKey.unmount();
+
+    let jobs: JobEntry[] = [
+      makeJobEntry({
+        name: 'batches/gen-1',
+        label: 'Alter Titel',
+        description: 'Erhaltene Notiz',
+      }),
+    ];
+    let failGenerate = true;
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true }),
+      onInvoke(cmd, args) {
+        if (cmd === 'list_jobs') {
+          return jobs.filter((j) => matchesSearch(j, String(args?.search ?? '')));
+        }
+        if (cmd === 'generate_job_label') {
+          if (failGenerate) throw new Error('429 Quota');
+          jobs = jobs.map((j) =>
+            j.name === args?.name ? { ...j, label: 'Automatischer Titel' } : j,
+          );
+          return jobs.find((j) => j.name === args?.name);
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    const nameModelInput = await screen.findByLabelText('Modell für die Namen');
+    await user.clear(nameModelInput);
+    await user.type(nameModelInput, 'gemini-custom-namer');
+    await user.selectOptions(screen.getByLabelText('Denktiefe für die Namen'), 'low');
+
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Name und Beschreibung' }));
+
+    const generateBtn = screen.getByRole('button', { name: 'Name aus dem Prompt erzeugen' });
+    await user.click(generateBtn);
+    expect(await screen.findByText(/429 Quota/)).toHaveClass('notice', 'warn');
+    expect(screen.getByRole('heading', { name: 'Alter Titel' })).toBeInTheDocument();
+
+    failGenerate = false;
+    await user.click(generateBtn);
+    expect(
+      await screen.findByText('Name aus dem Prompt erzeugt: „Automatischer Titel“.'),
+    ).toHaveClass('notice', 'ok');
+    expect(screen.getByRole('heading', { name: 'Automatischer Titel' })).toBeInTheDocument();
+    expect(screen.getByText('Erhaltene Notiz')).toBeInTheDocument();
+    expect(tauri.calls).toContainEqual({
+      cmd: 'generate_job_label',
+      args: { name: 'batches/gen-1', nameModel: 'gemini-custom-namer', nameThink: 'low' },
+    });
+  });
+});
+
+describe('App – Verlaufssuche', () => {
+  it('zeigt Trefferzähler, Leer-Zustand ohne Demo-Job und hält umbenannte/neue Einträge sichtbar', async () => {
+    const user = userEvent.setup();
+    let jobs: JobEntry[] = [
+      makeJobEntry({
+        name: 'batches/alpha',
+        label: 'Alpha Analyse',
+        prompts: { 'prompt-1': 'Risiken bewerten' },
+      }),
+      makeJobEntry({
+        name: 'batches/beta',
+        label: 'Beta Bericht',
+        description: 'Quartalszahlen',
+      }),
+    ];
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true }),
+      onInvoke(cmd, args) {
+        if (cmd === 'list_jobs') {
+          return jobs.filter((j) => matchesSearch(j, String(args?.search ?? '')));
+        }
+        if (cmd === 'update_job_details') {
+          jobs = jobs.map((j) =>
+            j.name === args?.name ? { ...j, label: String(args?.label ?? '').trim() || j.label } : j,
+          );
+          return jobs.find((j) => j.name === args?.name);
+        }
+        if (cmd === 'generate_job_label') {
+          jobs = jobs.map((j) => (j.name === args?.name ? { ...j, label: 'Delta Titel' } : j));
+          return jobs.find((j) => j.name === args?.name);
+        }
+        if (cmd === 'start_job') {
+          const placeholder = makeJobEntry({
+            name: 'lokal/p-search',
+            label: 'Startlauf',
+            status: 'submitting',
+            rows: [],
+          });
+          jobs = [placeholder, ...jobs];
+          return placeholder.name;
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    const searchInput = await screen.findByPlaceholderText(/Suchen \(Name, Beschreibung/i);
+    expect(await screen.findByRole('heading', { name: 'Alpha Analyse' })).toBeInTheDocument();
+
+    // Prompt-Suche mit Trefferzähler
+    await user.type(searchInput, 'Risiken');
+    expect(await screen.findByText('Treffer: 1 von 2 Einträgen.')).toBeInTheDocument();
+    expect(tauri.calls).toContainEqual({ cmd: 'list_jobs', args: { search: 'Risiken' } });
+    expect(screen.getByRole('button', { name: /Alpha Analyse/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Beta Bericht/ })).not.toBeInTheDocument();
+
+    // Leer-Zustand ohne Demo-Job
+    await user.clear(searchInput);
+    await user.type(searchInput, 'unauffindbar');
+    expect(await screen.findByText('Treffer: 0 von 2 Einträgen.')).toBeInTheDocument();
+    expect(screen.getAllByText(/Kein Eintrag passt zu „unauffindbar“\./).length).toBeGreaterThan(0);
+    expect(
+      screen.queryByText('Vorschau: Rich-Markdown & Artefakt-Karten'),
+    ).not.toBeInTheDocument();
+
+    // Suche zurücksetzen
+    await user.click(screen.getByRole('button', { name: 'Suche zurücksetzen' }));
+    expect(searchInput).toHaveValue('');
+    expect(tauri.calls).toContainEqual({ cmd: 'list_jobs', args: { search: '' } });
+    expect(await screen.findByRole('button', { name: /Beta Bericht/ })).toBeInTheDocument();
+    expect(screen.queryByText(/^Treffer:/)).not.toBeInTheDocument();
+
+    // Umbenannter Eintrag bleibt trotz aktiver Suche sichtbar (ID batches/alpha enthält „Analyse“ nicht)
+    await user.type(searchInput, 'Analyse');
+    expect(await screen.findByText('Treffer: 1 von 2 Einträgen.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Name und Beschreibung' }));
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Gamma Ergebnis');
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+    await waitFor(() => {
+      expect(searchInput).toHaveValue('');
+    });
+    expect(screen.getByRole('heading', { name: 'Gamma Ergebnis' })).toBeInTheDocument();
+
+    // Auch nach generate_job_label bleibt der Eintrag trotz aktiver Suche sichtbar
+    await user.type(searchInput, 'Gamma');
+    expect(await screen.findByText('Treffer: 1 von 2 Einträgen.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Name aus dem Prompt erzeugen' }));
+    await waitFor(() => {
+      expect(searchInput).toHaveValue('');
+    });
+    expect(screen.getByRole('heading', { name: 'Delta Titel' })).toBeInTheDocument();
+
+    // Neuer Eintrag (Platzhalter -> running) bleibt trotz aktiver Suche sichtbar & selektiert
+    await user.click(screen.getByRole('button', { name: 'Neue Anfrage' }));
+    const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await waitFor(() => expect(startBtn).toBeEnabled());
+    await user.click(startBtn);
+
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    const jobsSearch = await screen.findByPlaceholderText(/Suchen \(Name, Beschreibung/i);
+    await user.type(jobsSearch, 'Unpassend');
+    expect(await screen.findByText('Treffer: 0 von 3 Einträgen.')).toBeInTheDocument();
+
+    jobs = jobs.map((j) =>
+      j.name === 'lokal/p-search'
+        ? { ...j, name: 'batches/new-1', label: 'Neuer Job', status: 'running' }
+        : j,
+    );
+    tauri.emitJobEvent({
+      kind: 'updated',
+      name: 'batches/new-1',
+      previous_name: 'lokal/p-search',
+      status: 'running',
+    });
+    await waitFor(() => {
+      expect(jobsSearch).toHaveValue('');
+    });
+    expect(await screen.findByRole('heading', { name: 'Neuer Job' })).toBeInTheDocument();
   });
 });

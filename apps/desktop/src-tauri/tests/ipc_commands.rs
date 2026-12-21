@@ -9,13 +9,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aibui_core::{
-    AppPaths, ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest,
-    CoreError, ExecutionMode, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
-    PriceBook, Provider, ProviderFactory, ReusedInputs, StartJobRequest, SystemSecretStore,
-    TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile,
+    AppPaths, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult, BatchProvider,
+    BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, ExecutionMode, JobEntry,
+    JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice, PriceBook, Provider,
+    ProviderFactory, ReusedInputs, StartJobRequest, SystemSecretStore, TALK_BEGIN, TALK_NEW,
+    TokenUsage, UploadedFile, choose_label,
 };
 use aibui_desktop_lib::{AppState, JOB_EVENT_NAME, TauriEventSink, register_commands};
 use async_trait::async_trait;
+use chrono::Local;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::test::{INVOKE_KEY, MockRuntime, mock_builder, mock_context, noop_assets};
@@ -87,9 +89,58 @@ impl BatchProvider for FakeBatchProvider {
     }
 }
 
+#[derive(Default)]
+struct FakeNamerState {
+    results: VecDeque<Result<String, CoreError>>,
+    calls: Vec<(Vec<String>, AutoNameConfig)>,
+}
+
+struct FakeNamer {
+    state: Arc<Mutex<FakeNamerState>>,
+}
+
+#[async_trait]
+impl JobNamer for FakeNamer {
+    async fn choose_job_label(
+        &self,
+        typed: &str,
+        provider: Provider,
+        mode: ExecutionMode,
+        prompts: &[String],
+        auto_enabled: bool,
+        config: &AutoNameConfig,
+    ) -> LabelChoice {
+        let generator = || self.generate_job_name(prompts, config);
+        choose_label(
+            typed,
+            provider,
+            mode,
+            Local::now(),
+            auto_enabled,
+            Some(generator),
+        )
+        .await
+    }
+
+    async fn generate_job_name(
+        &self,
+        prompts: &[String],
+        config: &AutoNameConfig,
+    ) -> Result<String, CoreError> {
+        let mut guard = self.state.lock().unwrap();
+        guard.calls.push((prompts.to_vec(), config.clone()));
+        guard
+            .results
+            .pop_front()
+            .unwrap_or_else(|| Ok("Erzeugter Titel".to_string()))
+    }
+}
+
 struct FakeFactory {
     provider: Arc<FakeBatchProvider>,
     fail_with: Mutex<Option<String>>,
+    namer: Mutex<Option<Arc<dyn JobNamer>>>,
+    namer_error: Mutex<Option<String>>,
 }
 
 impl ProviderFactory for FakeFactory {
@@ -106,7 +157,13 @@ impl ProviderFactory for FakeFactory {
     }
 
     fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
-        Ok(None)
+        if let Some(msg) = self.namer_error.lock().unwrap().clone() {
+            return Err(CoreError::Provider {
+                provider: "Gemini".to_string(),
+                message: msg,
+            });
+        }
+        Ok(self.namer.lock().unwrap().clone())
     }
 }
 
@@ -144,6 +201,8 @@ impl Harness {
         let factory = Arc::new(FakeFactory {
             provider,
             fail_with: Mutex::new(None),
+            namer: Mutex::new(None),
+            namer_error: Mutex::new(None),
         });
         let artifacts = ArtifactStore::new(data_dir);
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -627,4 +686,356 @@ fn cancel_job_and_poll_job_now_cover_success_and_error_paths() {
             .any(|ev| matches!(ev, JobEvent::PollError { name, .. } if name == "batches/run-3"))
     });
     assert!(saw_poll_error, "erwartetes JobEvent::PollError fehlt");
+}
+
+fn install_namer(h: &Harness) -> Arc<Mutex<FakeNamerState>> {
+    let state = Arc::new(Mutex::new(FakeNamerState::default()));
+    let namer = Arc::new(FakeNamer {
+        state: Arc::clone(&state),
+    });
+    *h.factory.namer.lock().unwrap() = Some(namer);
+    state
+}
+
+fn job_label_in_store(h: &Harness, name: &str) -> String {
+    h.store
+        .lock()
+        .unwrap()
+        .get_job(name)
+        .unwrap()
+        .unwrap()
+        .label
+}
+
+#[test]
+fn update_job_details_updates_label_file_stem_description_and_rejects_invalid() {
+    let h = Harness::new();
+    let job = sample_job(
+        "batches/edit-1",
+        JobStatus::Succeeded,
+        vec![sample_row("prompt-1", "Erste Frage", "Bestehende Antwort")],
+    );
+    h.insert_job(&job);
+
+    let updated: Value = h
+        .invoke(
+            "update_job_details",
+            json!({
+                "name": "batches/edit-1",
+                "label": "  Wie geht  \"A/B\": Test? ",
+                "description": "  Notiz  ",
+            }),
+        )
+        .expect("update_job_details sollte gelingen");
+    assert_eq!(updated["label"], "Wie geht \"A/B\": Test?");
+    assert_eq!(updated["file_stem"], "Wie geht -A-B- Test");
+    assert_eq!(updated["description"], "Notiz");
+    assert!(h.wait_until(Duration::from_secs(2), || {
+        h.events.lock().unwrap().iter().any(|ev| {
+            matches!(
+                ev,
+                JobEvent::Updated {
+                    name,
+                    previous_name: None,
+                    status: JobStatus::Succeeded,
+                } if name == "batches/edit-1"
+            )
+        })
+    }));
+
+    // Leerer Titel behält den bisherigen Wert, leere Beschreibung entfernt sie.
+    let cleared: Value = h
+        .invoke(
+            "update_job_details",
+            json!({
+                "name": "batches/edit-1",
+                "label": "   ",
+                "description": " \n ",
+            }),
+        )
+        .expect("leere Beschreibung sollte gespeichert werden");
+    assert_eq!(cleared["label"], "Wie geht \"A/B\": Test?");
+    assert_eq!(cleared["file_stem"], "Wie geht -A-B- Test");
+    assert!(cleared["description"].is_null());
+
+    let stored = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job("batches/edit-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.description, None);
+    assert_eq!(stored.rows.len(), 1);
+    assert_eq!(stored.rows[0].text, "Bestehende Antwort");
+
+    let missing_err = h
+        .invoke::<Value>(
+            "update_job_details",
+            json!({ "name": "batches/unbekannt", "label": "Neu", "description": "" }),
+        )
+        .unwrap_err();
+    assert!(missing_err.contains("nicht gefunden"));
+
+    let submitting = sample_job("lokal/sub-1", JobStatus::Submitting, Vec::new());
+    h.insert_job(&submitting);
+    let sub_err = h
+        .invoke::<Value>(
+            "update_job_details",
+            json!({ "name": "lokal/sub-1", "label": "Blockiert", "description": "" }),
+        )
+        .unwrap_err();
+    assert!(sub_err.contains("Start läuft noch"));
+    assert_eq!(job_label_in_store(&h, "lokal/sub-1"), "Beispieljob");
+}
+
+#[test]
+fn generate_job_label_updates_only_label_with_config_and_default_fallback() {
+    let h = Harness::new();
+    let mut job = sample_job("batches/gen-1", JobStatus::Succeeded, Vec::new());
+    job.label = "Alter Titel".to_string();
+    job.description = Some("Wichtige Notiz".to_string());
+    job.prompts = BTreeMap::from([
+        ("prompt-1".to_string(), "Erste Frage".to_string()),
+        ("prompt-2".to_string(), "Zweite Frage".to_string()),
+    ]);
+    h.insert_job(&job);
+
+    let namer_state = install_namer(&h);
+    namer_state
+        .lock()
+        .unwrap()
+        .results
+        .push_back(Ok("„Architektur-Entwurf: A/B“.".to_string()));
+    let generated: Value = h
+        .invoke(
+            "generate_job_label",
+            json!({
+                "name": "batches/gen-1",
+                "nameModel": "gemini-3.5-flash-lite",
+                "nameThink": "low",
+            }),
+        )
+        .expect("generate_job_label sollte gelingen");
+    assert_eq!(generated["label"], "Architektur-Entwurf: A/B");
+    assert_eq!(generated["file_stem"], "Architektur-Entwurf- A-B");
+    assert_eq!(generated["description"], "Wichtige Notiz");
+
+    let (prompts, cfg) = namer_state.lock().unwrap().calls[0].clone();
+    assert_eq!(prompts, vec!["Erste Frage", "Zweite Frage"]);
+    assert_eq!(cfg.model, "gemini-3.5-flash-lite");
+    assert_eq!(cfg.thinking_level, "low");
+    assert!(h.wait_until(Duration::from_secs(2), || {
+        h.events.lock().unwrap().iter().any(|ev| {
+            matches!(ev, JobEvent::Updated { name, previous_name: None, .. } if name == "batches/gen-1")
+        })
+    }));
+
+    // Leere Werte fallen auf die Defaults zurück.
+    namer_state
+        .lock()
+        .unwrap()
+        .results
+        .push_back(Ok("Default Konfig".to_string()));
+    let fallback_cfg: Value = h
+        .invoke(
+            "generate_job_label",
+            json!({ "name": "batches/gen-1", "nameModel": "  ", "nameThink": "" }),
+        )
+        .expect("Fallback auf Defaults sollte gelingen");
+    assert_eq!(fallback_cfg["label"], "Default Konfig");
+    let (_, default_cfg) = namer_state.lock().unwrap().calls[1].clone();
+    assert_eq!(default_cfg.model, DEFAULT_NAME_MODEL);
+    assert_eq!(default_cfg.thinking_level, DEFAULT_NAME_THINK);
+}
+
+#[test]
+fn generate_job_label_keeps_existing_label_on_errors() {
+    let h = Harness::new();
+    let mut job = sample_job("batches/gen-err", JobStatus::Succeeded, Vec::new());
+    job.label = "Alter Titel".to_string();
+    h.insert_job(&job);
+
+    let invoke_gen = |name: &str| {
+        h.invoke::<Value>(
+            "generate_job_label",
+            json!({ "name": name, "nameModel": "", "nameThink": "" }),
+        )
+    };
+
+    // Ohne Gemini-Key wird nichts überschrieben.
+    let no_key_err = invoke_gen("batches/gen-err").unwrap_err();
+    assert!(no_key_err.contains("Gemini API-Key"));
+    assert_eq!(job_label_in_store(&h, "batches/gen-err"), "Alter Titel");
+
+    let namer_state = install_namer(&h);
+    namer_state
+        .lock()
+        .unwrap()
+        .results
+        .push_back(Err(CoreError::Provider {
+            provider: "Gemini".to_string(),
+            message: "429 Quota".to_string(),
+        }));
+    assert!(
+        invoke_gen("batches/gen-err")
+            .unwrap_err()
+            .contains("429 Quota")
+    );
+    assert_eq!(job_label_in_store(&h, "batches/gen-err"), "Alter Titel");
+
+    namer_state
+        .lock()
+        .unwrap()
+        .results
+        .push_back(Ok("   ".to_string()));
+    assert!(
+        invoke_gen("batches/gen-err")
+            .unwrap_err()
+            .contains("keinen Namen")
+    );
+    assert_eq!(job_label_in_store(&h, "batches/gen-err"), "Alter Titel");
+
+    let mut no_prompts = sample_job("batches/no-prompts", JobStatus::Succeeded, Vec::new());
+    no_prompts.prompts.clear();
+    h.insert_job(&no_prompts);
+    assert!(invoke_gen("batches/no-prompts").is_err());
+
+    let submitting = sample_job("lokal/gen-sub", JobStatus::Submitting, Vec::new());
+    h.insert_job(&submitting);
+    assert!(invoke_gen("lokal/gen-sub").is_err());
+    assert!(invoke_gen("batches/unbekannt").is_err());
+}
+
+#[test]
+fn start_job_auto_naming_emits_label_chosen_for_success_and_fallback() {
+    let h = Harness::new();
+    let namer_state = install_namer(&h);
+    namer_state
+        .lock()
+        .unwrap()
+        .results
+        .push_back(Ok("Kurzer Titel".to_string()));
+
+    let mut req = base_start_request();
+    req.label = String::new();
+    req.auto_name = true;
+    req.name_model = "gemini-3.5-flash-lite".to_string();
+    req.name_think = "low".to_string();
+
+    let placeholder_ok = h
+        .invoke::<String>("start_job", json!({ "request": req }))
+        .expect("start_job mit Auto-Naming sollte gelingen");
+    assert!(h.wait_until(Duration::from_secs(5), || {
+        h.events.lock().unwrap().iter().any(|ev| {
+            matches!(
+                ev,
+                JobEvent::LabelChosen {
+                    name,
+                    previous_name: Some(prev),
+                    label,
+                    generated: true,
+                    warning: None,
+                } if name == "batches/fake-1" && prev == &placeholder_ok && label == "Kurzer Titel"
+            )
+        })
+    }));
+    assert_eq!(job_label_in_store(&h, "batches/fake-1"), "Kurzer Titel");
+
+    // Zweiter Lauf: Fehler beim Auto-Naming bricht den Start nicht ab.
+    assert_eq!(
+        h.invoke::<bool>("delete_job", json!({ "name": "batches/fake-1" })),
+        Ok(true)
+    );
+    h.events.lock().unwrap().clear();
+    namer_state
+        .lock()
+        .unwrap()
+        .results
+        .push_back(Err(CoreError::Http("429 Quota".to_string())));
+
+    let placeholder_warn = h
+        .invoke::<String>("start_job", json!({ "request": req }))
+        .expect("start_job sollte trotz Naming-Fehler starten");
+    assert!(h.wait_until(Duration::from_secs(5), || {
+        h.events.lock().unwrap().iter().any(|ev| {
+            matches!(
+                ev,
+                JobEvent::LabelChosen {
+                    name,
+                    previous_name: Some(prev),
+                    label,
+                    generated: false,
+                    warning: Some(w),
+                } if name == "batches/fake-1"
+                    && prev == &placeholder_warn
+                    && label.starts_with("gemini-")
+                    && w.contains("429 Quota")
+            )
+        })
+    }));
+    let started = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job("batches/fake-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.status, JobStatus::Running);
+    assert!(started.label.starts_with("gemini-"));
+}
+
+#[test]
+fn list_jobs_supports_multi_word_and_prompt_search_and_returns_file_stem() {
+    let h = Harness::new();
+
+    let mut s1 = sample_job("batches/s1", JobStatus::Succeeded, Vec::new());
+    s1.label = "Analyse: Q1/2026".to_string();
+    s1.description = Some("Quartalsbericht".to_string());
+    s1.model = "gemini-4-carbon".to_string();
+    s1.files = vec!["bilanz.pdf".to_string()];
+    s1.prompts = BTreeMap::from([("prompt-1".to_string(), "Fasse Risiken zusammen".to_string())]);
+    h.insert_job(&s1);
+
+    let mut s2 = sample_job("batches/s2", JobStatus::Succeeded, Vec::new());
+    s2.label = "Übersetzung EN".to_string();
+    s2.description = Some("Handbuch".to_string());
+    s2.model = "gemini-4-neon".to_string();
+    s2.files = vec!["manual.docx".to_string()];
+    s2.prompts = BTreeMap::from([("prompt-1".to_string(), "Übersetze Kapitel drei".to_string())]);
+    h.insert_job(&s2);
+
+    let mut s3 = sample_job("batches/s3", JobStatus::Succeeded, Vec::new());
+    s3.label = "Code-Review".to_string();
+    s3.description = None;
+    s3.model = "gemini-4-carbon".to_string();
+    s3.files = vec!["main.rs".to_string()];
+    s3.prompts = BTreeMap::from([("prompt-1".to_string(), "Prüfe Nebenläufigkeit".to_string())]);
+    h.insert_job(&s3);
+
+    let all: Vec<Value> = h
+        .invoke("list_jobs", json!({ "search": null }))
+        .expect("list_jobs ohne Suche");
+    assert_eq!(all.len(), 3);
+    assert!(
+        all.iter()
+            .all(|j| { j["file_stem"].as_str().is_some_and(|stem| !stem.is_empty()) })
+    );
+    let s1_dto = all.iter().find(|j| j["name"] == "batches/s1").unwrap();
+    assert_eq!(s1_dto["file_stem"], "Analyse- Q1-2026");
+
+    let cases = [
+        ("BILANZ risiken", vec!["batches/s1"]),
+        ("gemini-4-neon handbuch", vec!["batches/s2"]),
+        ("nebenläufigkeit", vec!["batches/s3"]),
+        ("s2 übersetzung", vec!["batches/s2"]),
+        ("bilanz handbuch", vec![]),
+    ];
+    for (query, expected) in cases {
+        let found: Vec<Value> = h
+            .invoke("list_jobs", json!({ "search": query }))
+            .expect("list_jobs mit Suche");
+        let names: Vec<&str> = found.iter().filter_map(|j| j["name"].as_str()).collect();
+        assert_eq!(names, expected, "Suche nach „{query}“");
+    }
 }
