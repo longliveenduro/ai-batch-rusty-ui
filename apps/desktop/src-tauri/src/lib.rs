@@ -18,9 +18,10 @@ use chrono::Local;
 use serde::Serialize;
 use tauri::{Manager, State};
 
+pub use crate::jobs::{JOB_EVENT_NAME, TauriEventSink};
 use crate::jobs::{
-    TauriEventSink, cancel_job, continue_job_conversation, delete_job, generate_job_label,
-    poll_job_now, reuse_job_inputs, start_job, update_job_details,
+    cancel_job, continue_job_conversation, delete_job, generate_job_label, poll_job_now,
+    reuse_job_inputs, start_job, update_job_details,
 };
 
 /// Gemeinsamer Anwendungszustand im Tauri-Host.
@@ -293,6 +294,30 @@ fn import_legacy_jobs(path: String, state: State<'_, AppState>) -> Result<Import
         .map_err(|err| err.to_string())
 }
 
+/// Registriert alle IPC-Commands des Desktop-Hosts (gemeinsam für App-Start und `tauri::test`).
+pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    builder.invoke_handler(tauri::generate_handler![
+        app_info,
+        list_providers,
+        list_models,
+        model_pricing,
+        validate_files,
+        list_jobs,
+        get_api_key_statuses,
+        set_api_key,
+        delete_api_key,
+        import_legacy_jobs,
+        start_job,
+        cancel_job,
+        delete_job,
+        poll_job_now,
+        reuse_job_inputs,
+        continue_job_conversation,
+        update_job_details,
+        generate_job_label,
+    ])
+}
+
 /// Startet die Tauri-v2-Desktop-Anwendung.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -316,52 +341,34 @@ pub fn run() {
         prices,
     };
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(app_state)
-        .setup(move |app| {
-            let cache = Arc::new(SharedJobStoreCache::new(Arc::clone(&store)));
-            let factory = Arc::new(DefaultProviderFactory::new(
-                SystemSecretStore,
-                cache,
-                data_dir.clone(),
-            ));
-            let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
-            let runner = Arc::new(JobRunner::new(
-                Arc::clone(&store),
-                factory,
-                sink,
-                ArtifactStore::new(data_dir),
-            ));
-            if let Err(err) = runner.recover_interrupted() {
-                tracing::warn!(error = %err, "Unterbrochene Starts konnten nicht bereinigt werden");
-            }
-            app.manage(Arc::clone(&runner));
-            tauri::async_runtime::spawn(runner.run_polling_loop(POLL_INTERVAL));
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            app_info,
-            list_providers,
-            list_models,
-            model_pricing,
-            validate_files,
-            list_jobs,
-            get_api_key_statuses,
-            set_api_key,
-            delete_api_key,
-            import_legacy_jobs,
-            start_job,
-            cancel_job,
-            delete_job,
-            poll_job_now,
-            reuse_job_inputs,
-            continue_job_conversation,
-            update_job_details,
-            generate_job_label,
-        ])
-        .run(tauri::generate_context!())
-        .expect("Fehler beim Starten von AI Batch Rusty UI");
+    register_commands(
+        tauri::Builder::default()
+            .plugin(tauri_plugin_dialog::init())
+            .manage(app_state)
+            .setup(move |app| {
+                let cache = Arc::new(SharedJobStoreCache::new(Arc::clone(&store)));
+                let factory = Arc::new(DefaultProviderFactory::new(
+                    SystemSecretStore,
+                    cache,
+                    data_dir.clone(),
+                ));
+                let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
+                let runner = Arc::new(JobRunner::new(
+                    Arc::clone(&store),
+                    factory,
+                    sink,
+                    ArtifactStore::new(data_dir),
+                ));
+                if let Err(err) = runner.recover_interrupted() {
+                    tracing::warn!(error = %err, "Unterbrochene Starts konnten nicht bereinigt werden");
+                }
+                app.manage(Arc::clone(&runner));
+                tauri::async_runtime::spawn(runner.run_polling_loop(POLL_INTERVAL));
+                Ok(())
+            }),
+    )
+    .run(tauri::generate_context!())
+    .expect("Fehler beim Starten von AI Batch Rusty UI");
 }
 
 #[cfg(test)]

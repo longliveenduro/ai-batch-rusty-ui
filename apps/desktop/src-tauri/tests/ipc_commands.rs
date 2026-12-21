@@ -1,0 +1,630 @@
+//! Offline-IPC-Tests gegen die echten Tauri-Commands mittels `tauri::test`.
+//!
+//! Alle Tests laufen vollständig offline mit `JobStore::open_in_memory()`,
+//! `ArtifactStore` in einem temporären Verzeichnis und Fake-Provider-Implementierungen.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use aibui_core::{
+    AppPaths, ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest,
+    CoreError, ExecutionMode, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
+    PriceBook, Provider, ProviderFactory, ReusedInputs, StartJobRequest, SystemSecretStore,
+    TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile,
+};
+use aibui_desktop_lib::{AppState, JOB_EVENT_NAME, TauriEventSink, register_commands};
+use async_trait::async_trait;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tauri::test::{INVOKE_KEY, MockRuntime, mock_builder, mock_context, noop_assets};
+use tauri::{App, Listener, Manager, WebviewWindow, WebviewWindowBuilder};
+use tempfile::TempDir;
+
+#[derive(Default)]
+struct FakeProviderState {
+    poll_results: VecDeque<Result<BatchPollResult, CoreError>>,
+    cancelled: Vec<String>,
+    poll_calls: usize,
+}
+
+struct FakeBatchProvider {
+    state: Arc<Mutex<FakeProviderState>>,
+}
+
+#[async_trait]
+impl BatchProvider for FakeBatchProvider {
+    fn provider(&self) -> Provider {
+        Provider::Gemini
+    }
+
+    async fn upload_file(
+        &self,
+        filename: &str,
+        _bytes: &[u8],
+        mime_type: &str,
+    ) -> Result<UploadedFile, CoreError> {
+        Ok(UploadedFile {
+            id: format!("files/{filename}"),
+            original_name: filename.to_string(),
+            mime_type: mime_type.to_string(),
+            sha256: "deadbeef".to_string(),
+        })
+    }
+
+    async fn start_batch(&self, request: BatchStartRequest) -> Result<BatchJobHandle, CoreError> {
+        let prompts = request
+            .prompts
+            .iter()
+            .enumerate()
+            .map(|(idx, prompt)| (format!("prompt-{}", idx + 1), prompt.clone()))
+            .collect();
+        Ok(BatchJobHandle::batch("batches/fake-1", prompts))
+    }
+
+    async fn poll_batch(&self, _handle: &BatchJobHandle) -> Result<BatchPollResult, CoreError> {
+        let mut guard = self.state.lock().unwrap();
+        guard.poll_calls += 1;
+        guard.poll_results.pop_front().unwrap_or_else(|| {
+            Ok(BatchPollResult {
+                status: JobStatus::Running,
+                provider_state: "JOB_STATE_RUNNING".to_string(),
+                rows: None,
+                error: None,
+                api_model: None,
+            })
+        })
+    }
+
+    async fn cancel_batch(&self, handle: &BatchJobHandle) -> Result<(), CoreError> {
+        self.state
+            .lock()
+            .unwrap()
+            .cancelled
+            .push(handle.job_name.clone());
+        Ok(())
+    }
+}
+
+struct FakeFactory {
+    provider: Arc<FakeBatchProvider>,
+    fail_with: Mutex<Option<String>>,
+}
+
+impl ProviderFactory for FakeFactory {
+    fn create(&self, provider: Provider) -> Result<Arc<dyn BatchProvider>, CoreError> {
+        if provider == Provider::OpenAi {
+            return Err(CoreError::Validation(
+                "Der OpenAI-Provider ist noch nicht angebunden (folgt mit Issue #4).".to_string(),
+            ));
+        }
+        if let Some(msg) = self.fail_with.lock().unwrap().clone() {
+            return Err(CoreError::Validation(msg));
+        }
+        Ok(Arc::clone(&self.provider) as Arc<dyn BatchProvider>)
+    }
+
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        Ok(None)
+    }
+}
+
+struct Harness {
+    _tmp: TempDir,
+    _app: App<MockRuntime>,
+    webview: WebviewWindow<MockRuntime>,
+    store: Arc<Mutex<JobStore>>,
+    provider_state: Arc<Mutex<FakeProviderState>>,
+    factory: Arc<FakeFactory>,
+    artifacts: ArtifactStore,
+    events: Arc<Mutex<Vec<JobEvent>>>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().expect("Temporärverzeichnis erstellen");
+        let config_dir = tmp.path().join("conf");
+        let data_dir = tmp.path().join("data");
+        let paths = AppPaths {
+            prices_file: config_dir.join("prices.toml"),
+            db_file: data_dir.join("ai-batch-rusty-ui.sqlite"),
+            artifacts_dir: data_dir.join("artifacts"),
+            logs_dir: data_dir.join("logs"),
+            config_dir,
+            data_dir: data_dir.clone(),
+        };
+        let store = Arc::new(Mutex::new(
+            JobStore::open_in_memory().expect("In-Memory-SQLite öffnen"),
+        ));
+        let provider_state = Arc::new(Mutex::new(FakeProviderState::default()));
+        let provider = Arc::new(FakeBatchProvider {
+            state: Arc::clone(&provider_state),
+        });
+        let factory = Arc::new(FakeFactory {
+            provider,
+            fail_with: Mutex::new(None),
+        });
+        let artifacts = ArtifactStore::new(data_dir);
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        let app_state = AppState {
+            paths,
+            store: Arc::clone(&store),
+            secrets: SystemSecretStore,
+            prices: PriceBook::built_in(),
+        };
+
+        let store_for_setup = Arc::clone(&store);
+        let factory_for_setup = Arc::clone(&factory);
+        let artifacts_for_setup = artifacts.clone();
+        let events_for_listener = Arc::clone(&events);
+
+        let app = register_commands(mock_builder().manage(app_state))
+            .build(mock_context(noop_assets()))
+            .expect("Mock-Tauri-App erstellen");
+
+        let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
+        let runner = Arc::new(JobRunner::new(
+            store_for_setup,
+            factory_for_setup,
+            sink,
+            artifacts_for_setup,
+        ));
+        assert!(app.manage(runner), "JobRunner sollte verwaltet werden");
+        app.listen(JOB_EVENT_NAME, move |event| {
+            if let Ok(parsed) = serde_json::from_str::<JobEvent>(event.payload()) {
+                events_for_listener.lock().unwrap().push(parsed);
+            }
+        });
+
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("Mock-Webview erstellen");
+
+        Self {
+            _tmp: tmp,
+            _app: app,
+            webview,
+            store,
+            provider_state,
+            factory,
+            artifacts,
+            events,
+        }
+    }
+
+    fn invoke_raw(&self, cmd: &str, body: Value) -> Result<Value, Value> {
+        let url = if cfg!(any(windows, target_os = "android")) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        }
+        .parse()
+        .expect("gültige Test-URL");
+
+        tauri::test::get_ipc_response(
+            &self.webview,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url,
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|resp| resp.deserialize::<Value>().expect("JSON-Antwort"))
+    }
+
+    fn invoke<T: DeserializeOwned>(&self, cmd: &str, body: Value) -> Result<T, String> {
+        match self.invoke_raw(cmd, body) {
+            Ok(val) => Ok(serde_json::from_value(val).expect("Antwort deserialisieren")),
+            Err(err) => Err(err
+                .as_str()
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| err.to_string())),
+        }
+    }
+
+    fn insert_job(&self, entry: &JobEntry) {
+        self.store
+            .lock()
+            .unwrap()
+            .upsert_job(entry)
+            .expect("Test-Job einfügen");
+    }
+
+    fn wait_until<F: Fn() -> bool>(&self, timeout: Duration, predicate: F) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if predicate() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        predicate()
+    }
+}
+
+fn base_start_request() -> StartJobRequest {
+    StartJobRequest {
+        provider: Provider::Gemini,
+        mode: ExecutionMode::Batch,
+        model: "gemini-4-carbon".to_string(),
+        label: "IPC-Testlauf".to_string(),
+        file_paths: Vec::new(),
+        system: "Antworte knapp.".to_string(),
+        prompts_text: "Was ist Rust?".to_string(),
+        think: "medium".to_string(),
+        max_out: 32_768,
+        cache: false,
+        code: false,
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
+    }
+}
+
+fn sample_job(name: &str, status: JobStatus, rows: Vec<JobRow>) -> JobEntry {
+    JobEntry {
+        name: name.to_string(),
+        provider: Provider::Gemini,
+        mode: ExecutionMode::Batch,
+        label: "Beispieljob".to_string(),
+        model: "gemini-4-carbon".to_string(),
+        files: vec!["bericht.pdf".to_string()],
+        file_paths: Vec::new(),
+        prompts: BTreeMap::from([("prompt-1".to_string(), "Erste Frage".to_string())]),
+        system: "Systemregel".to_string(),
+        think: "high".to_string(),
+        max_out: 32_768,
+        cache: None,
+        code: Some(true),
+        interactions: None,
+        description: None,
+        created: "2026-12-20T18:00:00".to_string(),
+        status,
+        provider_state: None,
+        api_model: None,
+        error: None,
+        rows,
+    }
+}
+
+fn sample_row(key: &str, prompt: &str, text: &str) -> JobRow {
+    JobRow {
+        key: key.to_string(),
+        prompt: prompt.to_string(),
+        text: text.to_string(),
+        model: "gemini-4-carbon".to_string(),
+        finish: "STOP".to_string(),
+        usage: TokenUsage {
+            input: 100,
+            cached: 0,
+            thinking: 0,
+            output: 25,
+            tool: 0,
+            raw: Value::Null,
+        },
+        error: None,
+        secs: Some(3),
+        files: Vec::new(),
+    }
+}
+
+#[test]
+fn start_job_rejects_invalid_requests_without_persisting() {
+    let h = Harness::new();
+
+    let mut openai = base_start_request();
+    openai.provider = Provider::OpenAi;
+    let err = h
+        .invoke::<String>("start_job", json!({ "request": openai }))
+        .unwrap_err();
+    assert!(err.contains("#4"), "unerwarteter Fehler: {err}");
+
+    let mut empty_prompt = base_start_request();
+    empty_prompt.prompts_text = "   \n---\n   ".to_string();
+    assert!(
+        h.invoke::<String>("start_job", json!({ "request": empty_prompt }))
+            .is_err()
+    );
+
+    let mut bad_max = base_start_request();
+    bad_max.max_out = 0;
+    assert!(
+        h.invoke::<String>("start_job", json!({ "request": bad_max }))
+            .is_err()
+    );
+
+    let mut missing_file = base_start_request();
+    missing_file.file_paths = vec!["/gibts/nicht/datei.pdf".to_string()];
+    assert!(
+        h.invoke::<String>("start_job", json!({ "request": missing_file }))
+            .is_err()
+    );
+
+    *h.factory.fail_with.lock().unwrap() = Some("Kein API-Key vorhanden.".to_string());
+    let key_err = h
+        .invoke::<String>("start_job", json!({ "request": base_start_request() }))
+        .unwrap_err();
+    assert!(
+        key_err.contains("API-Key"),
+        "unerwarteter Fehler: {key_err}"
+    );
+
+    assert!(h.store.lock().unwrap().list_jobs(None).unwrap().is_empty());
+}
+
+#[test]
+fn start_job_replaces_placeholder_and_emits_updated_event() {
+    let h = Harness::new();
+
+    let placeholder = h
+        .invoke::<String>("start_job", json!({ "request": base_start_request() }))
+        .expect("start_job sollte gelingen");
+    assert!(placeholder.starts_with("lokal/"));
+
+    let replaced = h.wait_until(Duration::from_secs(5), || {
+        h.store
+            .lock()
+            .unwrap()
+            .get_job("batches/fake-1")
+            .unwrap()
+            .is_some()
+    });
+    assert!(
+        replaced,
+        "Platzhalter wurde nicht durch batches/fake-1 ersetzt"
+    );
+    assert!(
+        h.store
+            .lock()
+            .unwrap()
+            .get_job(&placeholder)
+            .unwrap()
+            .is_none()
+    );
+
+    let saw_updated_event = h.wait_until(Duration::from_secs(2), || {
+        h.events.lock().unwrap().iter().any(|ev| {
+            matches!(
+                ev,
+                JobEvent::Updated {
+                    name,
+                    previous_name: Some(prev),
+                    status: JobStatus::Running,
+                } if name == "batches/fake-1" && prev == &placeholder
+            )
+        })
+    });
+    assert!(saw_updated_event, "erwartetes JobEvent::Updated fehlt");
+}
+
+#[test]
+fn delete_job_removes_entry_and_artifacts_and_guards_submitting() {
+    let h = Harness::new();
+
+    let deletable = sample_job("batches/del-1", JobStatus::Succeeded, Vec::new());
+    h.insert_job(&deletable);
+    let artifact_dir = h
+        .artifacts
+        .artifact_folder("batches/del-1", "prompt-1", "f1");
+    fs::create_dir_all(&artifact_dir).unwrap();
+    fs::write(artifact_dir.join("bild.png"), b"png").unwrap();
+
+    assert_eq!(
+        h.invoke::<bool>("delete_job", json!({ "name": "batches/del-1" })),
+        Ok(true)
+    );
+    assert!(
+        h.store
+            .lock()
+            .unwrap()
+            .get_job("batches/del-1")
+            .unwrap()
+            .is_none()
+    );
+    assert!(!artifact_dir.exists());
+
+    let saw_removed = h.wait_until(Duration::from_secs(2), || {
+        h.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, JobEvent::Removed { name } if name == "batches/del-1"))
+    });
+    assert!(saw_removed, "erwartetes JobEvent::Removed fehlt");
+
+    assert_eq!(
+        h.invoke::<bool>("delete_job", json!({ "name": "batches/unbekannt" })),
+        Ok(false)
+    );
+
+    let submitting = sample_job("lokal/busy", JobStatus::Submitting, Vec::new());
+    h.insert_job(&submitting);
+    assert!(
+        h.invoke::<bool>("delete_job", json!({ "name": "lokal/busy" }))
+            .is_err()
+    );
+    assert!(
+        h.store
+            .lock()
+            .unwrap()
+            .get_job("lokal/busy")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn reuse_job_inputs_separates_existing_and_missing_files() {
+    let h = Harness::new();
+    let existing = h._tmp.path().join("vorhanden.pdf");
+    fs::write(&existing, b"pdf").unwrap();
+    let missing = h._tmp.path().join("fehlt.pdf");
+
+    let mut job = sample_job("batches/reuse-1", JobStatus::Succeeded, Vec::new());
+    job.file_paths = vec![
+        existing.display().to_string(),
+        missing.display().to_string(),
+    ];
+    h.insert_job(&job);
+
+    let reused = h
+        .invoke::<ReusedInputs>("reuse_job_inputs", json!({ "name": "batches/reuse-1" }))
+        .expect("reuse_job_inputs sollte gelingen");
+    assert_eq!(reused.file_paths, vec![existing.display().to_string()]);
+    assert_eq!(reused.missing_files, vec![missing.display().to_string()]);
+    assert_eq!(reused.provider, Provider::Gemini);
+    assert_eq!(reused.system, "Systemregel");
+    assert!(!reused.note.is_empty());
+
+    assert!(
+        h.invoke::<ReusedInputs>("reuse_job_inputs", json!({ "name": "batches/missing" }))
+            .is_err()
+    );
+}
+
+#[test]
+fn continue_job_conversation_handles_answered_and_invalid_rows() {
+    let h = Harness::new();
+    let rows = vec![
+        sample_row("prompt-1", "Erste Frage", "Erste Antwort"),
+        sample_row("prompt-2", "Ohne Antwort", "   "),
+    ];
+    let job = sample_job("batches/talk-1", JobStatus::Succeeded, rows);
+    h.insert_job(&job);
+
+    let reused = h
+        .invoke::<ReusedInputs>(
+            "continue_job_conversation",
+            json!({ "name": "batches/talk-1", "rowKey": "prompt-1" }),
+        )
+        .expect("continue_job_conversation sollte gelingen");
+    assert!(reused.prompts_text.contains(TALK_BEGIN));
+    assert!(reused.prompts_text.contains("Erste Antwort"));
+    assert!(reused.prompts_text.contains(TALK_NEW));
+
+    assert!(
+        h.invoke::<ReusedInputs>(
+            "continue_job_conversation",
+            json!({ "name": "batches/talk-1", "rowKey": "prompt-2" }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<ReusedInputs>(
+            "continue_job_conversation",
+            json!({ "name": "batches/talk-1", "rowKey": "prompt-99" }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<ReusedInputs>(
+            "continue_job_conversation",
+            json!({ "name": "batches/unbekannt", "rowKey": "prompt-1" }),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn cancel_job_and_poll_job_now_cover_success_and_error_paths() {
+    let h = Harness::new();
+
+    let running = sample_job("batches/run-1", JobStatus::Running, Vec::new());
+    h.insert_job(&running);
+    h.provider_state
+        .lock()
+        .unwrap()
+        .poll_results
+        .push_back(Ok(BatchPollResult {
+            status: JobStatus::Succeeded,
+            provider_state: "JOB_STATE_SUCCEEDED".to_string(),
+            rows: Some(vec![sample_row("prompt-1", "Erste Frage", "Fertig")]),
+            error: None,
+            api_model: None,
+        }));
+
+    h.invoke::<()>("cancel_job", json!({ "name": "batches/run-1" }))
+        .expect("cancel_job sollte gelingen");
+    assert_eq!(
+        h.provider_state.lock().unwrap().cancelled,
+        vec!["batches/run-1".to_string()]
+    );
+    let updated = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job("batches/run-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.status, JobStatus::Succeeded);
+
+    // Nicht laufender Job kann nicht abgebrochen werden
+    assert!(
+        h.invoke::<()>("cancel_job", json!({ "name": "batches/run-1" }))
+            .is_err()
+    );
+    assert!(
+        h.invoke::<()>("cancel_job", json!({ "name": "batches/unbekannt" }))
+            .is_err()
+    );
+
+    // Manuelles Nachpollen auf einem neuen laufenden Job
+    let running_two = sample_job("batches/run-2", JobStatus::Running, Vec::new());
+    h.insert_job(&running_two);
+    h.provider_state
+        .lock()
+        .unwrap()
+        .poll_results
+        .push_back(Ok(BatchPollResult {
+            status: JobStatus::Succeeded,
+            provider_state: "JOB_STATE_SUCCEEDED".to_string(),
+            rows: Some(vec![sample_row("prompt-1", "Frage", "Antwort")]),
+            error: None,
+            api_model: None,
+        }));
+
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/run-2" }))
+        .expect("poll_job_now sollte gelingen");
+    let polled = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job("batches/run-2")
+        .unwrap()
+        .unwrap();
+    assert_eq!(polled.status, JobStatus::Succeeded);
+    assert_eq!(h.provider_state.lock().unwrap().poll_calls, 2);
+
+    // Unbekannter Job ist ein sicherer No-Op (Race-Schutz bei Löschung).
+    assert_eq!(
+        h.invoke::<()>("poll_job_now", json!({ "name": "batches/unbekannt" })),
+        Ok(())
+    );
+    assert_eq!(h.provider_state.lock().unwrap().poll_calls, 2);
+
+    // Fehlerpfad beim manuellen Nachpollen eines laufenden Jobs (z. B. fehlender Key).
+    let running_three = sample_job("batches/run-3", JobStatus::Running, Vec::new());
+    h.insert_job(&running_three);
+    *h.factory.fail_with.lock().unwrap() = Some("API-Key fehlt".to_string());
+    let poll_err = h
+        .invoke::<()>("poll_job_now", json!({ "name": "batches/run-3" }))
+        .unwrap_err();
+    assert!(
+        poll_err.contains("API-Key fehlt"),
+        "unerwarteter Fehler: {poll_err}"
+    );
+    let saw_poll_error = h.wait_until(Duration::from_secs(2), || {
+        h.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, JobEvent::PollError { name, .. } if name == "batches/run-3"))
+    });
+    assert!(saw_poll_error, "erwartetes JobEvent::PollError fehlt");
+}

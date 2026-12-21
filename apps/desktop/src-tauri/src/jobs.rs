@@ -15,15 +15,15 @@ use crate::{AppState, JobEntryDto, job_to_dto};
 pub const JOB_EVENT_NAME: &str = "job-event";
 
 /// Leitet [`JobEvent`]-Meldungen an alle Listener im Svelte-WebView weiter.
-pub struct TauriEventSink(AppHandle);
+pub struct TauriEventSink<R: tauri::Runtime = tauri::Wry>(AppHandle<R>);
 
-impl TauriEventSink {
-    pub fn new(app: AppHandle) -> Self {
+impl<R: tauri::Runtime> TauriEventSink<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
         Self(app)
     }
 }
 
-impl JobEventSink for TauriEventSink {
+impl<R: tauri::Runtime> JobEventSink for TauriEventSink<R> {
     fn emit(&self, event: JobEvent) {
         if let Err(err) = self.0.emit(JOB_EVENT_NAME, event) {
             tracing::warn!(error = %err, "Tauri-Event konnte nicht zugestellt werden");
