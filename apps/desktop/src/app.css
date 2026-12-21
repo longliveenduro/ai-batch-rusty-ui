@@ -371,6 +371,41 @@ textarea {
   font-size: 13px;
 }
 
+.sidebar-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sidebar-details summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 700;
+  list-style-position: inside;
+}
+
+.sidebar-details:not([open]) {
+  gap: 0;
+}
+
+.job-description {
+  margin: 2px 0 4px;
+  font-size: 13px;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.details-editor {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .jobs-layout {
   display: grid;
   grid-template-columns: 280px 1fr;

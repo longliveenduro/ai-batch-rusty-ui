@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::jobs::start::max_output_cap;
 use crate::provider::{ExecutionMode, Provider, provider_spec};
-use crate::records::{JobEntry, JobStatus, prompt_key_number};
+use crate::records::{JobEntry, JobStatus, ordered_prompts};
 use crate::talk::{TALK_NEW, conversation_text, history_turns};
 
 /// Untergrenze für `max_out` beim Zurückladen ins Formular.
@@ -34,13 +34,7 @@ pub struct ReusedInputs {
 }
 
 fn sorted_prompts_text(entry: &JobEntry) -> String {
-    let mut items: Vec<_> = entry.prompts.iter().collect();
-    items.sort_by_key(|(key, _)| prompt_key_number(key));
-    items
-        .into_iter()
-        .map(|(_, text)| text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n---\n")
+    ordered_prompts(&entry.prompts).join("\n---\n")
 }
 
 fn partition_files(entry: &JobEntry, exists: impl Fn(&Path) -> bool) -> (Vec<String>, Vec<String>) {

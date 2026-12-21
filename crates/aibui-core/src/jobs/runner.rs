@@ -13,15 +13,19 @@ use serde_json::json;
 use crate::CoreError;
 use crate::artifacts::ArtifactStore;
 use crate::jobs::events::{JobEvent, JobEventSink};
-use crate::jobs::factory::ProviderFactory;
+use crate::jobs::factory::{JobNamer, ProviderFactory};
 use crate::jobs::policy::{MAX_POLL_ERRORS, PollAction, poll_outcome};
 use crate::jobs::start::{PreparedStart, StartJobRequest, placeholder_entry, prepare_start};
 use crate::logging::mask_secrets;
+use crate::naming::{
+    AutoNameConfig, LabelChoice, clean_name, naming_source, normalize_description_input,
+    normalize_label_input, resolve_auto_name_config,
+};
 use crate::provider::{
     BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, Provider, UploadedFile,
     classify_file,
 };
-use crate::records::{JobEntry, JobStatus, keyed_prompts, sort_rows};
+use crate::records::{JobEntry, JobStatus, keyed_prompts, ordered_prompts, sort_rows};
 use crate::storage::JobStore;
 
 const INTERRUPTED_MESSAGE: &str = "Der Start wurde durch das Beenden der App unterbrochen. „Eingaben übernehmen“ holt die Eingaben zurück.";
@@ -108,6 +112,64 @@ impl JobRunner {
             })?
     }
 
+    async fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        let factory = Arc::clone(&self.factory);
+        tokio::task::spawn_blocking(move || factory.create_namer())
+            .await
+            .map_err(|err| CoreError::Provider {
+                provider: "Gemini".to_string(),
+                message: format!(
+                    "Hintergrundaufgabe beim Erzeugen des Namensgenerators abgebrochen: {err}"
+                ),
+            })?
+    }
+
+    async fn resolve_start_label(
+        &self,
+        placeholder: &str,
+        prepared: &PreparedStart,
+    ) -> LabelChoice {
+        let fallback = prepared.label.clone();
+        if prepared.label_was_typed || !prepared.auto_name {
+            return LabelChoice {
+                label: fallback,
+                generated: false,
+                warning: None,
+            };
+        }
+        match self.create_namer().await {
+            Ok(None) => LabelChoice {
+                label: fallback,
+                generated: false,
+                warning: None,
+            },
+            Err(err) => {
+                let reason = mask_secrets(&err.to_string());
+                tracing::warn!(fallback = %fallback, error = %reason, "Auto-Naming-Client nicht verfügbar");
+                LabelChoice {
+                    label: fallback,
+                    generated: false,
+                    warning: Some(format!(
+                        "Der Name ließ sich nicht aus dem Prompt erzeugen ({reason})."
+                    )),
+                }
+            }
+            Ok(Some(namer)) => {
+                self.emit_progress(placeholder, "Erzeuge den Namen …");
+                namer
+                    .choose_job_label(
+                        "",
+                        prepared.provider,
+                        prepared.mode,
+                        &prepared.prompts,
+                        true,
+                        &prepared.name_config,
+                    )
+                    .await
+            }
+        }
+    }
+
     fn emit_progress(&self, name: &str, step: &str) {
         self.events.emit(JobEvent::Progress {
             name: name.to_string(),
@@ -184,8 +246,8 @@ impl JobRunner {
             )
             .await
         {
-            Ok(final_entry) => {
-                if let Err(err) = self.finish_submit(&placeholder, final_entry) {
+            Ok((final_entry, label_choice)) => {
+                if let Err(err) = self.finish_submit(&placeholder, final_entry, label_choice) {
                     self.mark_submit_failed(&placeholder, "Speichern in SQLite", &err);
                 }
             }
@@ -199,14 +261,15 @@ impl JobRunner {
         prepared: &PreparedStart,
         provider: &dyn BatchProvider,
         step: &mut String,
-    ) -> Result<JobEntry, CoreError> {
+    ) -> Result<(JobEntry, LabelChoice), CoreError> {
         let uploaded = self
             .upload_all_files(placeholder, prepared, provider, step)
             .await?;
+        let label_choice = self.resolve_start_label(placeholder, prepared).await;
         *step = "Starte".to_string();
         self.emit_progress(placeholder, "Starte …");
         let start_req = BatchStartRequest {
-            label: prepared.label.clone(),
+            label: label_choice.label.clone(),
             model: prepared.model.clone(),
             mode: prepared.mode,
             system: prepared.system.clone(),
@@ -220,6 +283,7 @@ impl JobRunner {
         let handle = provider.start_batch(start_req).await?;
         let mut entry = placeholder_entry(prepared);
         entry.name = handle.job_name;
+        entry.label = label_choice.label.clone();
         entry.interactions = handle.interactions;
         entry.prompts = if handle.prompts.is_empty() {
             keyed_prompts(&prepared.prompts)
@@ -227,7 +291,7 @@ impl JobRunner {
             handle.prompts
         };
         entry.status = JobStatus::Running;
-        Ok(entry)
+        Ok((entry, label_choice))
     }
 
     async fn upload_all_files(
@@ -257,19 +321,35 @@ impl JobRunner {
         Ok(uploaded)
     }
 
-    fn finish_submit(&self, placeholder: &str, mut final_entry: JobEntry) -> Result<(), CoreError> {
+    fn finish_submit(
+        &self,
+        placeholder: &str,
+        mut final_entry: JobEntry,
+        label_choice: LabelChoice,
+    ) -> Result<(), CoreError> {
         let mut store = self.lock_store()?;
         if let Some(existing) = store.get_job(placeholder)? {
             final_entry.created = existing.created;
+            final_entry.description = existing.description;
         }
         store.replace_job(placeholder, &final_entry)?;
         drop(store);
         tracing::info!(job = %final_entry.name, provider = final_entry.provider.display_name(), "Job gestartet");
+        let final_name = final_entry.name.clone();
         self.events.emit(JobEvent::Updated {
-            name: final_entry.name,
+            name: final_name.clone(),
             previous_name: Some(placeholder.to_string()),
             status: JobStatus::Running,
         });
+        if label_choice.generated || label_choice.warning.is_some() {
+            self.events.emit(JobEvent::LabelChosen {
+                name: final_name,
+                previous_name: Some(placeholder.to_string()),
+                label: label_choice.label,
+                generated: label_choice.generated,
+                warning: label_choice.warning,
+            });
+        }
         Ok(())
     }
 
@@ -479,5 +559,130 @@ impl JobRunner {
             });
         }
         Ok(deleted)
+    }
+
+    fn load_editable_job(&self, name: &str) -> Result<JobEntry, CoreError> {
+        let entry = self
+            .lock_store()?
+            .get_job(name)?
+            .ok_or_else(|| CoreError::Validation(format!("Job „{name}“ wurde nicht gefunden.")))?;
+        if entry.status == JobStatus::Submitting {
+            return Err(CoreError::Validation(
+                "Der Start läuft noch – Name und Beschreibung lassen sich gleich danach bearbeiten."
+                    .to_string(),
+            ));
+        }
+        Ok(entry)
+    }
+
+    /// Aktualisiert Titel und Beschreibung eines gespeicherten Jobs (leerer Titel behält den alten Wert).
+    pub fn update_job_details(
+        &self,
+        name: &str,
+        label: &str,
+        description: &str,
+    ) -> Result<JobEntry, CoreError> {
+        let mut entry = self.load_editable_job(name)?;
+        let clean_label = normalize_label_input(label);
+        let final_label = if clean_label.is_empty() {
+            entry.label.clone()
+        } else {
+            clean_label
+        };
+        let final_description = normalize_description_input(description);
+        let store = self.lock_store()?;
+        if !store.update_job_details(name, &final_label, final_description.as_deref())? {
+            return Err(CoreError::Validation(format!(
+                "Job „{name}“ wurde nicht gefunden."
+            )));
+        }
+        drop(store);
+        entry.label = final_label;
+        entry.description = final_description;
+        self.events.emit(JobEvent::Updated {
+            name: entry.name.clone(),
+            previous_name: None,
+            status: entry.status,
+        });
+        Ok(entry)
+    }
+
+    async fn require_namer(&self) -> Result<Arc<dyn JobNamer>, CoreError> {
+        match self.create_namer().await {
+            Ok(Some(namer)) => Ok(namer),
+            Ok(None) => Err(CoreError::Validation(
+                "Für das Erzeugen fehlt der Gemini API-Key (Tab „Import & Einstellungen“)."
+                    .to_string(),
+            )),
+            Err(err) => {
+                let reason = mask_secrets(&err.to_string());
+                tracing::warn!(error = %reason, "Auto-Naming-Client nicht verfügbar");
+                Err(CoreError::Provider {
+                    provider: "Gemini".to_string(),
+                    message: format!("Der Name ließ sich nicht aus dem Prompt erzeugen: {reason}"),
+                })
+            }
+        }
+    }
+
+    async fn request_generated_title(
+        &self,
+        prompts: &[String],
+        config: &AutoNameConfig,
+    ) -> Result<String, CoreError> {
+        if naming_source(prompts).is_empty() {
+            return Err(CoreError::Validation(
+                "Für diesen Eintrag liegt kein Prompt-Text zum Benennen vor.".to_string(),
+            ));
+        }
+        let namer = self.require_namer().await?;
+        let raw = namer
+            .generate_job_name(prompts, config)
+            .await
+            .map_err(|err| {
+                let reason = mask_secrets(&err.to_string());
+                tracing::warn!(error = %reason, "Nachträgliches Auto-Naming fehlgeschlagen");
+                CoreError::Provider {
+                    provider: "Gemini".to_string(),
+                    message: format!("Der Name ließ sich nicht aus dem Prompt erzeugen: {reason}"),
+                }
+            })?;
+        let cleaned = clean_name(&raw);
+        if cleaned.is_empty() {
+            return Err(CoreError::Provider {
+                provider: "Gemini".to_string(),
+                message: "Der Name ließ sich nicht aus dem Prompt erzeugen: Das Modell hat keinen Namen geliefert.".to_string(),
+            });
+        }
+        Ok(cleaned)
+    }
+
+    /// Erzeugt nachträglich einen Titel aus den Prompts eines Eintrags und speichert nur den Titel.
+    pub async fn generate_job_label(
+        &self,
+        name: &str,
+        name_model: &str,
+        name_think: &str,
+    ) -> Result<JobEntry, CoreError> {
+        let entry = self.load_editable_job(name)?;
+        let prompts = ordered_prompts(&entry.prompts);
+        let config = resolve_auto_name_config(name_model, name_think);
+        let title = self.request_generated_title(&prompts, &config).await?;
+        let store = self.lock_store()?;
+        if !store.update_job_label(name, &title)? {
+            return Err(CoreError::Validation(format!(
+                "Job „{name}“ wurde nicht gefunden."
+            )));
+        }
+        let updated = store
+            .get_job(name)?
+            .ok_or_else(|| CoreError::Validation(format!("Job „{name}“ wurde nicht gefunden.")))?;
+        drop(store);
+        self.events.emit(JobEvent::Updated {
+            name: updated.name.clone(),
+            previous_name: None,
+            status: updated.status,
+        });
+        Ok(updated)
     }
 }

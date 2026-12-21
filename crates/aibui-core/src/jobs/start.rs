@@ -9,7 +9,9 @@ use uuid::Uuid;
 
 use crate::CoreError;
 use crate::jobs::factory::unready_provider_message;
-use crate::naming::default_label;
+use crate::naming::{
+    AutoNameConfig, default_label, normalize_label_input, resolve_auto_name_config,
+};
 use crate::provider::{
     ExecutionMode, Provider, ProviderSpec, provider_spec, validate_files_for_provider,
 };
@@ -30,6 +32,12 @@ pub struct StartJobRequest {
     pub max_out: u32,
     pub cache: bool,
     pub code: bool,
+    #[serde(default)]
+    pub auto_name: bool,
+    #[serde(default)]
+    pub name_model: String,
+    #[serde(default)]
+    pub name_think: String,
 }
 
 /// Geprüfte und normalisierte Startdaten für Upload und Submission.
@@ -39,6 +47,9 @@ pub struct PreparedStart {
     pub mode: ExecutionMode,
     pub model: String,
     pub label: String,
+    pub label_was_typed: bool,
+    pub auto_name: bool,
+    pub name_config: AutoNameConfig,
     pub files: Vec<String>,
     pub file_paths: Vec<String>,
     pub system: String,
@@ -137,12 +148,12 @@ fn prepare_files(
     Ok((names, paths))
 }
 
-fn resolve_label(typed: &str, provider: Provider, mode: ExecutionMode) -> String {
-    let cleaned = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+fn resolve_label(typed: &str, provider: Provider, mode: ExecutionMode) -> (String, bool) {
+    let cleaned = normalize_label_input(typed);
     if cleaned.is_empty() {
-        default_label(provider, mode, Local::now())
+        (default_label(provider, mode, Local::now()), false)
     } else {
-        cleaned
+        (cleaned, true)
     }
 }
 
@@ -173,11 +184,17 @@ pub fn prepare_start(req: StartJobRequest) -> Result<PreparedStart, CoreError> {
         req.think.trim().to_string()
     };
 
+    let (label, label_was_typed) = resolve_label(&req.label, req.provider, req.mode);
+    let name_config = resolve_auto_name_config(&req.name_model, &req.name_think);
+
     Ok(PreparedStart {
         provider: req.provider,
         mode: req.mode,
         model,
-        label: resolve_label(&req.label, req.provider, req.mode),
+        label,
+        label_was_typed,
+        auto_name: req.auto_name,
+        name_config,
         files,
         file_paths,
         system: req.system.trim().to_string(),
@@ -234,6 +251,9 @@ mod tests {
             max_out: 32_768,
             cache: true,
             code: true,
+            auto_name: false,
+            name_model: String::new(),
+            name_think: String::new(),
         }
     }
 
@@ -299,5 +319,27 @@ mod tests {
         let mut req = base_req();
         req.file_paths = vec![zip.display().to_string()];
         assert!(prepare_start(req).unwrap_err().to_string().contains(".zip"));
+    }
+
+    #[test]
+    fn tracks_typed_label_and_applies_auto_name_defaults() {
+        let mut typed = base_req();
+        typed.auto_name = true;
+        let prepared_typed = prepare_start(typed).unwrap();
+        assert!(prepared_typed.label_was_typed);
+        assert!(prepared_typed.auto_name);
+        assert_eq!(prepared_typed.name_config.model, "gemini-3.5-flash-lite");
+        assert_eq!(prepared_typed.name_config.thinking_level, "medium");
+
+        let mut empty = base_req();
+        empty.label = "   ".to_string();
+        empty.auto_name = true;
+        empty.name_model = "  gemini-3.8-flash ".to_string();
+        empty.name_think = "low".to_string();
+        let prepared_empty = prepare_start(empty).unwrap();
+        assert!(!prepared_empty.label_was_typed);
+        assert!(prepared_empty.label.starts_with("gemini-"));
+        assert_eq!(prepared_empty.name_config.model, "gemini-3.8-flash");
+        assert_eq!(prepared_empty.name_config.thinking_level, "low");
     }
 }

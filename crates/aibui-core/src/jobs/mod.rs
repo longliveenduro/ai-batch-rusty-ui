@@ -13,7 +13,8 @@ pub mod start;
 
 pub use events::{JobEvent, JobEventSink, NoopEventSink};
 pub use factory::{
-    DefaultProviderFactory, ProviderFactory, missing_key_message, unready_provider_message,
+    DefaultProviderFactory, JobNamer, ProviderFactory, missing_key_message,
+    unready_provider_message,
 };
 pub use policy::{
     MAX_POLL_ERRORS, POLL_INTERVAL, PollAction, PollOutcome, is_fatal_poll_error, poll_outcome,

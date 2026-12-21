@@ -2,9 +2,9 @@
 //! analog `ai-batch-ui/tests/test_complexity.py` mit `syn` v2 (volle Rust-2024-Unterstützung).
 //!
 //! Grenzwerte:
-//! - Einzelne Funktion/Methode: höchstens 8 (`MAX_BLOCK_CC`).
-//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 3,0 (`MAX_AVERAGE_CC`).
-//! - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens 4,0 (`MAX_MODULE_AVERAGE_CC`).
+//! - Einzelne Funktion/Methode: höchstens 7 (`MAX_BLOCK_CC`).
+//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 2,5 (`MAX_AVERAGE_CC`).
+//! - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens 3,6 (`MAX_MODULE_AVERAGE_CC`).
 //!
 //! Hinweise zur Zählweise:
 //! - `#[cfg(test)]`-Module und Testfunktionen werden ausgeschlossen.
@@ -23,9 +23,9 @@ use syn::{
     Type,
 };
 
-const MAX_BLOCK_CC: usize = 8;
-const MAX_AVERAGE_CC: f64 = 3.0;
-const MAX_MODULE_AVERAGE_CC: f64 = 4.0;
+const MAX_BLOCK_CC: usize = 7;
+const MAX_AVERAGE_CC: f64 = 2.5;
+const MAX_MODULE_AVERAGE_CC: f64 = 3.6;
 
 #[derive(Debug, Clone)]
 struct FunctionMetric {

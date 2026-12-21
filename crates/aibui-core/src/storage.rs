@@ -236,10 +236,7 @@ impl JobStore {
 
     /// Listet gespeicherte Jobs (neueste zuerst), optional gefiltert nach Suchbegriff.
     pub fn list_jobs(&self, search: Option<&str>) -> Result<Vec<JobEntry>, CoreError> {
-        let needle_lower = search
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase);
+        let query = search.unwrap_or_default().trim();
         let mut stmt = self.conn.prepare(
             r#"
             SELECT name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
@@ -255,15 +252,36 @@ impl JobStore {
         let rows = stmt.query_map([], read_job_header)?;
         for job_res in rows {
             let mut job = job_res?;
-            if let Some(ref needle) = needle_lower
-                && !job_matches_query(&job, needle)
-            {
+            if !query.is_empty() && !job_matches_query(&job, query) {
                 continue;
             }
             job.rows = self.load_rows(&job.name)?;
             jobs.push(job);
         }
         Ok(jobs)
+    }
+
+    /// Aktualisiert gezielt Titel und Beschreibung eines Jobs (ohne Zeilen/Status zu berühren).
+    pub fn update_job_details(
+        &self,
+        name: &str,
+        label: &str,
+        description: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let updated = self.conn.execute(
+            "UPDATE jobs SET label = ?1, description = ?2 WHERE name = ?3",
+            params![label, description, name],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// Aktualisiert gezielt nur den Titel eines Jobs (Beschreibung, Zeilen und Status bleiben unverändert).
+    pub fn update_job_label(&self, name: &str, label: &str) -> Result<bool, CoreError> {
+        let updated = self.conn.execute(
+            "UPDATE jobs SET label = ?1 WHERE name = ?2",
+            params![label, name],
+        )?;
+        Ok(updated > 0)
     }
 
     pub fn get_job(&self, name: &str) -> Result<Option<JobEntry>, CoreError> {
@@ -635,13 +653,24 @@ fn insert_row_files(
     Ok(())
 }
 
-fn job_matches_query(job: &JobEntry, needle_lower: &str) -> bool {
+fn job_search_text(job: &JobEntry) -> String {
     let fields = [job.label.as_str(), job.name.as_str(), job.model.as_str()];
     fields
         .into_iter()
         .chain(job.description.as_deref())
         .chain(job.files.iter().map(String::as_str))
-        .any(|text| text.to_lowercase().contains(needle_lower))
+        .chain(job.prompts.values().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase()
+}
+
+/// Prüft, ob alle Suchwörter (Reihenfolge sowie Groß-/Kleinschreibung egal) im Job vorkommen.
+pub fn job_matches_query(job: &JobEntry, query: &str) -> bool {
+    let haystack = job_search_text(job);
+    query
+        .split_whitespace()
+        .all(|word| haystack.contains(&word.to_lowercase()))
 }
 
 fn format_utc(dt: DateTime<Utc>) -> String {
@@ -987,5 +1016,161 @@ mod tests {
             0
         );
         assert_eq!(store.jobs_with_status(JobStatus::Running).unwrap().len(), 2);
+    }
+
+    fn make_search_job(
+        name: &str,
+        label: &str,
+        description: Option<&str>,
+        files: Vec<&str>,
+        prompt: &str,
+        created: &str,
+    ) -> JobEntry {
+        JobEntry {
+            name: name.to_string(),
+            provider: Provider::Gemini,
+            mode: ExecutionMode::Batch,
+            label: label.to_string(),
+            model: "gemini-4-carbon".to_string(),
+            files: files.into_iter().map(str::to_string).collect(),
+            file_paths: Vec::new(),
+            prompts: BTreeMap::from([("prompt-1".to_string(), prompt.to_string())]),
+            system: String::new(),
+            think: "Standard".to_string(),
+            max_out: 32_768,
+            cache: None,
+            code: None,
+            interactions: None,
+            description: description.map(str::to_string),
+            created: created.to_string(),
+            status: JobStatus::Succeeded,
+            provider_state: None,
+            api_model: None,
+            error: None,
+            rows: vec![JobRow {
+                key: "prompt-1".to_string(),
+                prompt: prompt.to_string(),
+                text: "Antwort bleibt erhalten".to_string(),
+                model: "gemini-4-carbon".to_string(),
+                finish: "STOP".to_string(),
+                usage: TokenUsage::default(),
+                error: None,
+                secs: None,
+                files: Vec::new(),
+            }],
+        }
+    }
+
+    fn seed_search_store() -> JobStore {
+        let mut store = JobStore::open_in_memory().unwrap();
+        let jobs = [
+            make_search_job(
+                "batches/aaa111",
+                "Zusammenfassung Kapitel 3",
+                Some("Für Frau Müller"),
+                vec!["Lehrbuch.pdf"],
+                "Fasse zusammen",
+                "2026-11-03T10:00:00",
+            ),
+            make_search_job(
+                "batches/bbb222",
+                "gemini-20261102-1200",
+                None,
+                Vec::new(),
+                "Übersetze den Text ins Englische",
+                "2026-11-02T12:00:00",
+            ),
+            make_search_job(
+                "batches/ccc333",
+                "Tabellen prüfen",
+                None,
+                vec!["Zahlen.pdf", "Anhang.pdf"],
+                "Prüfe die Tabellen",
+                "2026-11-01T09:00:00",
+            ),
+        ];
+        for job in &jobs {
+            store.upsert_job(job).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn searches_multiword_across_fields_and_legacy_entries() {
+        let store = seed_search_store();
+        let labels = |q: Option<&str>| -> Vec<String> {
+            store
+                .list_jobs(q)
+                .unwrap()
+                .into_iter()
+                .map(|j| j.label)
+                .collect()
+        };
+
+        assert_eq!(labels(Some("kapitel")), vec!["Zusammenfassung Kapitel 3"]);
+        assert_eq!(labels(Some("MÜLLER")), vec!["Zusammenfassung Kapitel 3"]);
+        assert_eq!(labels(Some("englische")), vec!["gemini-20261102-1200"]);
+        assert_eq!(labels(Some("anhang")), vec!["Tabellen prüfen"]);
+        assert_eq!(labels(Some("bbb222")), vec!["gemini-20261102-1200"]);
+        assert_eq!(labels(Some("gemini-4-carbon")).len(), 3);
+        assert_eq!(
+            labels(Some("frau kapitel")),
+            vec!["Zusammenfassung Kapitel 3"]
+        );
+        assert!(labels(Some("kapitel englische")).is_empty());
+        assert_eq!(labels(Some("")).len(), 3);
+        assert_eq!(labels(Some("   ")).len(), 3);
+
+        let mut legacy = make_search_job(
+            "batches/legacy",
+            "Alt",
+            None,
+            Vec::new(),
+            "",
+            "2026-10-01T08:00:00",
+        );
+        legacy.prompts.clear();
+        assert!(job_matches_query(&legacy, "alt"));
+        assert!(!job_matches_query(&legacy, "neu"));
+    }
+
+    #[test]
+    fn updates_job_details_and_label_selectively() {
+        let store = seed_search_store();
+
+        assert!(
+            store
+                .update_job_details("batches/aaa111", "Neuer Titel", Some("Neue Notiz"))
+                .unwrap()
+        );
+        assert!(!store.update_job_details("gibts-nicht", "X", None).unwrap());
+        let updated = store.get_job("batches/aaa111").unwrap().unwrap();
+        assert_eq!(updated.label, "Neuer Titel");
+        assert_eq!(updated.description.as_deref(), Some("Neue Notiz"));
+        assert_eq!(updated.prompts["prompt-1"], "Fasse zusammen");
+        assert_eq!(updated.rows[0].text, "Antwort bleibt erhalten");
+
+        assert!(
+            store
+                .update_job_label("batches/aaa111", "Nur neuer Titel")
+                .unwrap()
+        );
+        let relabeled = store.get_job("batches/aaa111").unwrap().unwrap();
+        assert_eq!(relabeled.label, "Nur neuer Titel");
+        assert_eq!(relabeled.description.as_deref(), Some("Neue Notiz"));
+
+        assert!(
+            store
+                .update_job_details("batches/aaa111", "Nur neuer Titel", None)
+                .unwrap()
+        );
+        assert!(
+            store
+                .get_job("batches/aaa111")
+                .unwrap()
+                .unwrap()
+                .description
+                .is_none()
+        );
     }
 }

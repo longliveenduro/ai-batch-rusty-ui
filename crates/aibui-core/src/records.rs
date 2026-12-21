@@ -199,6 +199,13 @@ pub fn sort_rows(rows: &mut [JobRow]) {
     rows.sort_by_key(|row| prompt_key_number(&row.key));
 }
 
+/// Liefert die Prompt-Texte einer Map in numerischer Reihenfolge (`prompt-1`, `prompt-2`, …).
+pub fn ordered_prompts(prompts: &BTreeMap<String, String>) -> Vec<String> {
+    let mut items: Vec<_> = prompts.iter().collect();
+    items.sort_by_key(|(key, _)| prompt_key_number(key));
+    items.into_iter().map(|(_, text)| text.clone()).collect()
+}
+
 fn format_thousands_de(value: u32) -> String {
     let digits = value.to_string();
     let len = digits.len();
@@ -301,6 +308,16 @@ mod tests {
             keys,
             vec!["sonderfall", "prompt-1", "prompt-2", "prompt-10"]
         );
+    }
+
+    #[test]
+    fn ordered_prompts_sorts_numerically() {
+        let prompts = BTreeMap::from([
+            ("prompt-10".to_string(), "Zehn".to_string()),
+            ("prompt-2".to_string(), "Zwei".to_string()),
+            ("prompt-1".to_string(), "Eins".to_string()),
+        ]);
+        assert_eq!(ordered_prompts(&prompts), vec!["Eins", "Zwei", "Zehn"]);
     }
 
     #[test]

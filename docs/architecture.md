@@ -173,7 +173,7 @@ Wer von Java oder Scala kommt, findet fast alle Kernkonzepte in `aibui-core` dir
 | Meilenstein | Umfang | Status |
 |---|---|---|
 | **M1: Architektur & Grundgerüst** | ADR-001, Cargo-Workspace, `aibui-core` (Modelle, Preise, `prices.toml`, Validierung, SQLite, Legacy-Import, Keyring, Provider-Traits), Tauri-v2- + Svelte-5-Shell, CI | **Dieser PR** |
-| **M2: Echte Batch-Provider & Tokio-Polling** | HTTP-Schicht & Datei-Hash-Cache (#2), Gemini-Provider (#3) sowie `JobRunner`, Tokio-Polling, `job-event`, XDG-Dateidialog & Verlaufsaktionen (#6) umgesetzt; OpenAI (#4), Claude (#5), Gemini-Live-Verifikation (#13) und Auto-Naming-UI (#14) offen | In Arbeit |
-| **M3: Rich-UI & Artefakte** | Mermaid-Diagramme, KaTeX-Mathematik, Inline-Bildanzeige (Gemini Code-Execution), PDF-Vorschau, Download & Öffnen generierter Office-Dateien (`xdg-open`), Markdown-Export | Offen |
+| **M2: Echte Batch-Provider & Tokio-Polling** | HTTP-Schicht & Datei-Hash-Cache (#2), Gemini-Provider (#3), `JobRunner`, Tokio-Polling, `job-event`, XDG-Dateidialog & Verlaufsaktionen (#6), Gemini-Live-Verifikation (#13) sowie Auto-Naming-UI, Titel-/Beschreibungsbearbeitung & erweiterte Suche (#14) umgesetzt; OpenAI (#4) und Claude (#5) offen | In Arbeit |
+| **M3: Rich-UI & Artefakte** | Mermaid-Diagramme, KaTeX-Mathematik, Inline-Bildanzeige (Gemini Code-Execution), PDF-Vorschau, Download & Öffnen generierter Office-Dateien (`xdg-open`), Markdown-Export (nutzt vorbereitetes `JobEntryDto::file_stem` aus #14) | Offen |
 | **M4: Live-/Streaming-Chat** | Implementierung von `LiveChatProvider` mit SSE-Streaming, Multi-Turn-Verlauf und „Aus Batch-Antwort Live-Chat starten“ | Offen |
 | **M5: Google Drive & Releases** | OAuth-Drive-Picker für PDFs/Docs, signierte/reproduzierbare `.deb`-Artefakte per GitHub Releases | Offen |

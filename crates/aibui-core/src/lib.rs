@@ -47,11 +47,11 @@ pub use http::{
     is_connect_timeout_error, is_ipv4_first_host, is_timeout_error, order_ipv4_first,
 };
 pub use jobs::{
-    DefaultProviderFactory, JobEvent, JobEventSink, JobRunner, MAX_POLL_ERRORS, MIN_OUTPUT_TOKENS,
-    NoopEventSink, POLL_INTERVAL, PollAction, PollOutcome, PreparedStart, ProviderFactory,
-    ReusedInputs, StartJobRequest, StartedJob, continue_conversation, is_fatal_poll_error,
-    missing_key_message, placeholder_entry, poll_outcome, prepare_start, reuse_inputs,
-    unready_provider_message,
+    DefaultProviderFactory, JobEvent, JobEventSink, JobNamer, JobRunner, MAX_POLL_ERRORS,
+    MIN_OUTPUT_TOKENS, NoopEventSink, POLL_INTERVAL, PollAction, PollOutcome, PreparedStart,
+    ProviderFactory, ReusedInputs, StartJobRequest, StartedJob, continue_conversation,
+    is_fatal_poll_error, missing_key_message, placeholder_entry, poll_outcome, prepare_start,
+    reuse_inputs, unready_provider_message,
 };
 pub use legacy_import::{parse_legacy_batch_jobs, read_legacy_batch_jobs};
 pub use logging::{
@@ -66,7 +66,8 @@ pub use naming::{
     AutoNameConfig, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, LabelChoice, NAME_INSTRUCTION,
     NAME_MAX_CHARS, NAME_MAX_OUTPUT_TOKENS, NAME_SOURCE_CHARS, NAME_SOURCE_PROMPTS,
     NAME_THINK_LEVELS, choose_label, clean_name, default_label, file_stem, label_kind,
-    naming_source, parse_conversation,
+    naming_source, normalize_description_input, normalize_label_input, parse_conversation,
+    resolve_auto_name_config,
 };
 pub use pricefile::{PriceFileResult, parse_price_toml, read_price_file};
 pub use pricing::{
@@ -81,10 +82,10 @@ pub use provider::{
 };
 pub use records::{
     FinishNotice, JobEntry, JobRow, JobStatus, RowFile, TokenUsage, finish_notice, keyed_prompts,
-    prompt_key, prompt_key_number, sort_rows,
+    ordered_prompts, prompt_key, prompt_key_number, sort_rows,
 };
 pub use secrets::{InMemorySecretStore, KeySource, KeyStatus, SecretStore, SystemSecretStore};
-pub use storage::{AppPaths, ImportReport, JobStore};
+pub use storage::{AppPaths, ImportReport, JobStore, job_matches_query};
 pub use talk::{
     TALK_BEGIN, TALK_END, TALK_INTRO, TALK_NEW, conversation_text, history_turns, split_prompts,
     talk_mine, talk_safe, talk_yours, unfinished_conversations,

@@ -7,18 +7,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use aibui_core::{
-    AppPaths, ArtifactStore, DefaultProviderFactory, EFFORTS_AS_OF, ImportReport, JobRow,
-    JobRunner, JobStore, KeyStatus, ModelPricingOverview, POLL_INTERVAL, PRICES_AS_OF, PriceBook,
-    Provider, ProviderSpec, SecretStore, SharedJobStoreCache, SystemSecretStore, estimate_run_cost,
-    model_pricing_overview, provider_specs, read_price_file, validate_files_for_provider,
+    AppPaths, ArtifactStore, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, DefaultProviderFactory,
+    EFFORTS_AS_OF, ImportReport, JobEntry, JobRow, JobRunner, JobStore, KeyStatus,
+    ModelPricingOverview, NAME_SOURCE_CHARS, NAME_THINK_LEVELS, POLL_INTERVAL, PRICES_AS_OF,
+    PriceBook, Provider, ProviderSpec, SecretStore, SharedJobStoreCache, SystemSecretStore,
+    estimate_run_cost, file_stem, model_pricing_overview, provider_specs, read_price_file,
+    validate_files_for_provider,
 };
 use chrono::Local;
 use serde::Serialize;
 use tauri::{Manager, State};
 
 use crate::jobs::{
-    TauriEventSink, cancel_job, continue_job_conversation, delete_job, poll_job_now,
-    reuse_job_inputs, start_job,
+    TauriEventSink, cancel_job, continue_job_conversation, delete_job, generate_job_label,
+    poll_job_now, reuse_job_inputs, start_job, update_job_details,
 };
 
 /// Gemeinsamer Anwendungszustand im Tauri-Host.
@@ -39,6 +41,10 @@ pub struct AppInfoDto {
     pub prices_as_of: String,
     pub efforts_as_of: String,
     pub price_problems: Vec<String>,
+    pub default_name_model: &'static str,
+    pub default_name_think: &'static str,
+    pub name_think_levels: Vec<&'static str>,
+    pub name_source_chars: usize,
     pub runtime_mode: &'static str,
 }
 
@@ -56,6 +62,7 @@ pub struct JobEntryDto {
     pub provider: Provider,
     pub mode: aibui_core::ExecutionMode,
     pub label: String,
+    pub file_stem: String,
     pub model: String,
     pub files: Vec<String>,
     pub file_paths: Vec<String>,
@@ -89,6 +96,10 @@ fn app_info(state: State<'_, AppState>) -> AppInfoDto {
         prices_as_of: format_date_tuple(PRICES_AS_OF),
         efforts_as_of: format_date_tuple(EFFORTS_AS_OF),
         price_problems: state.prices.problems.clone(),
+        default_name_model: DEFAULT_NAME_MODEL,
+        default_name_think: DEFAULT_NAME_THINK,
+        name_think_levels: NAME_THINK_LEVELS.to_vec(),
+        name_source_chars: NAME_SOURCE_CHARS,
         runtime_mode: "tauri",
     }
 }
@@ -129,6 +140,35 @@ fn validate_files(provider: Provider, filenames: Vec<String>) -> Vec<String> {
     validate_files_for_provider(provider, &filenames)
 }
 
+pub(crate) fn job_to_dto(prices: &PriceBook, job: JobEntry) -> JobEntryDto {
+    let estimated_total_usd =
+        estimate_run_cost(prices, &job).map(|est| est.total_usd.round_dp(4).to_string());
+    let stem = file_stem(&job.label);
+    JobEntryDto {
+        name: job.name,
+        provider: job.provider,
+        mode: job.mode,
+        label: job.label,
+        file_stem: stem,
+        model: job.model,
+        files: job.files,
+        file_paths: job.file_paths,
+        prompts: job.prompts,
+        system: job.system,
+        think: job.think,
+        max_out: job.max_out,
+        cache: job.cache,
+        code: job.code,
+        description: job.description,
+        created: job.created,
+        status: job.status,
+        provider_state: job.provider_state,
+        error: job.error,
+        estimated_total_usd,
+        rows: job.rows,
+    }
+}
+
 #[tauri::command]
 fn list_jobs(
     search: Option<String>,
@@ -144,32 +184,7 @@ fn list_jobs(
 
     Ok(jobs
         .into_iter()
-        .map(|job| {
-            let estimated_total_usd = estimate_run_cost(&state.prices, &job)
-                .map(|est| est.total_usd.round_dp(4).to_string());
-            JobEntryDto {
-                name: job.name,
-                provider: job.provider,
-                mode: job.mode,
-                label: job.label,
-                model: job.model,
-                files: job.files,
-                file_paths: job.file_paths,
-                prompts: job.prompts,
-                system: job.system,
-                think: job.think,
-                max_out: job.max_out,
-                cache: job.cache,
-                code: job.code,
-                description: job.description,
-                created: job.created,
-                status: job.status,
-                provider_state: job.provider_state,
-                error: job.error,
-                estimated_total_usd,
-                rows: job.rows,
-            }
-        })
+        .map(|job| job_to_dto(&state.prices, job))
         .collect())
 }
 
@@ -277,6 +292,8 @@ pub fn run() {
             poll_job_now,
             reuse_job_inputs,
             continue_job_conversation,
+            update_job_details,
+            generate_job_label,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten von AI Batch Rusty UI");

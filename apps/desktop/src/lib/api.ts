@@ -15,6 +15,10 @@ export interface AppInfo {
   prices_as_of: string;
   efforts_as_of: string;
   price_problems: string[];
+  default_name_model: string;
+  default_name_think: string;
+  name_think_levels: string[];
+  name_source_chars: number;
   runtime_mode: 'tauri' | 'browser_mock';
 }
 
@@ -98,6 +102,8 @@ export interface JobEntry {
   provider: ProviderId;
   mode: ExecutionMode;
   label: string;
+  /** Dateisystemsicherer Stamm aus `aibui_core::file_stem` (vorgesehen für M3-Exporte in #7). */
+  file_stem: string;
   model: string;
   files: string[];
   file_paths: string[];
@@ -128,6 +134,9 @@ export interface StartJobRequest {
   max_out: number;
   cache: boolean;
   code: boolean;
+  auto_name: boolean;
+  name_model: string;
+  name_think: string;
 }
 
 export interface ReusedInputs {
@@ -149,6 +158,14 @@ export type JobEvent =
   | { kind: 'progress'; name: string; step: string }
   | { kind: 'updated'; name: string; previous_name: string | null; status: JobStatus }
   | { kind: 'poll_error'; name: string; errors: number; gave_up: boolean; message: string }
+  | {
+      kind: 'label_chosen';
+      name: string;
+      previous_name: string | null;
+      label: string;
+      generated: boolean;
+      warning: string | null;
+    }
   | { kind: 'removed'; name: string };
 
 export interface ImportReport {
@@ -245,6 +262,10 @@ export async function getAppInfo(): Promise<AppInfo> {
     prices_as_of: '18.12.2026',
     efforts_as_of: '18.12.2026',
     price_problems: [],
+    default_name_model: 'gemini-3.5-flash-lite',
+    default_name_think: 'medium',
+    name_think_levels: ['minimal', 'low', 'medium', 'high'],
+    name_source_chars: 1500,
     runtime_mode: 'browser_mock',
   };
 }
@@ -351,6 +372,24 @@ export async function reuseJobInputs(name: string): Promise<ReusedInputs> {
 export async function continueJobConversation(name: string, rowKey: string): Promise<ReusedInputs> {
   if (isTauri) return invoke<ReusedInputs>('continue_job_conversation', { name, rowKey });
   throw new Error('Gespräch fortsetzen ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function updateJobDetails(
+  name: string,
+  label: string,
+  description: string,
+): Promise<JobEntry> {
+  if (isTauri) return invoke<JobEntry>('update_job_details', { name, label, description });
+  throw new Error('Bearbeiten ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function generateJobLabel(
+  name: string,
+  nameModel: string,
+  nameThink: string,
+): Promise<JobEntry> {
+  if (isTauri) return invoke<JobEntry>('generate_job_label', { name, nameModel, nameThink });
+  throw new Error('Auto-Naming ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function pickFiles(): Promise<string[]> {
