@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import type { JobRow } from './api';
 import JobDetail from './JobDetail.svelte';
 import { makeJobEntry } from '../test/tauriMock';
 
@@ -298,5 +299,365 @@ describe('JobDetail – Titel- & Beschreibungsbearbeitung', () => {
 
     await rerender(baseProps({ geminiKeyConfigured: true, actionBusy: true, onGenerateLabel }));
     expect(generateBtn).toBeDisabled();
+  });
+});
+
+function makeRow(overrides: Partial<JobRow> = {}): JobRow {
+  return {
+    key: 'prompt-1',
+    prompt: 'Beispielfrage',
+    text: 'Beispielantwort',
+    model: 'gemini-4-carbon',
+    finish: 'STOP',
+    finish_notice: null,
+    usage: { input: 100, cached: 0, thinking: 0, output: 20, tool: 0 },
+    error: null,
+    secs: null,
+    files: [],
+    ...overrides,
+  };
+}
+
+describe('JobDetail – Zeilenfehler, finish_notice, Kostenvergleich & Metadaten', () => {
+  it('zeigt Zeilenfehler als Objekt/String inkl. Teiltext oder Dateien und den Leer-Fall', () => {
+    const job = makeJobEntry({
+      prompts: {
+        'prompt-1': 'Frage 1',
+        'prompt-2': 'Frage 2',
+        'prompt-3': 'Frage 3',
+        'prompt-4': 'Frage 4',
+      },
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          prompt: 'Frage 1',
+          text: '',
+          error: { message: 'Interaktion 404' },
+        }),
+        makeRow({
+          key: 'prompt-2',
+          prompt: 'Frage 2',
+          text: 'Bereits empfangener Teiltext',
+          error: 'Zeitüberschreitung beim Nachladen',
+        }),
+        makeRow({
+          key: 'prompt-3',
+          prompt: 'Frage 3',
+          text: '',
+          error: { code: 500, detail: 'Partial' },
+          files: [
+            { id: 'f-1', name: 'chart.png', path: null, size: 1536, error: null },
+            { id: 'f-2', name: null, path: null, size: null, error: null },
+          ],
+        }),
+        makeRow({
+          key: 'prompt-4',
+          prompt: 'Frage 4',
+          text: '',
+          error: null,
+          files: [],
+        }),
+      ],
+    });
+
+    const { container } = render(JobDetail, baseProps({ job }));
+
+    const objErr = screen.getByText('Interaktion 404').closest('.notice');
+    expect(objErr).toHaveClass('err');
+    expect(screen.getByText('Bereits empfangener Teiltext')).toBeInTheDocument();
+    const strErr = screen.getByText('Zeitüberschreitung beim Nachladen').closest('.notice');
+    expect(strErr).toHaveClass('err');
+    const jsonErr = screen.getByText('{"code":500,"detail":"Partial"}').closest('.notice');
+    expect(jsonErr).toHaveClass('err');
+
+    // Artefakt-Karten erscheinen auch bei Fehlerzeilen ohne Text (mit und ohne Größe).
+    expect(screen.getByText('chart.png')).toBeInTheDocument();
+    expect(screen.getByText('(1.5 KB)')).toBeInTheDocument();
+    expect(screen.getByText('f-2')).toBeInTheDocument();
+    expect(container.querySelectorAll('.artifact-card')).toHaveLength(2);
+
+    // Nur die fehlerfreie, leere Zeile ohne Dateien zeigt den Leer-Hinweis.
+    expect(screen.getAllByText('(Kein Textinhalt in dieser Zeile)')).toHaveLength(1);
+
+    const continueButtons = screen.getAllByRole('button', { name: 'Gespräch fortsetzen' });
+    expect(continueButtons[0]).toBeDisabled();
+    expect(continueButtons[1]).toBeEnabled();
+    expect(continueButtons[2]).toBeDisabled();
+    expect(continueButtons[3]).toBeDisabled();
+  });
+
+  it('zeigt finish_notice für MAX_TOKENS mit Hintergrund-Hinweis sowie SAFETY/FAILED ohne Hinweis', () => {
+    const job = makeJobEntry({
+      prompts: {
+        'prompt-1': 'F1',
+        'prompt-2': 'F2',
+        'prompt-3': 'F3',
+        'prompt-4': 'F4',
+      },
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          finish: 'MAX_TOKENS',
+          finish_notice: {
+            warning: 'Abgeschnitten: Denk- und Ausgabe-Token haben das Limit erreicht.',
+            hint: 'Ein Gemini-Batch ist auf 32.768 Ausgabe-Token begrenzt. Mehr geht im Modus „Hintergrund“.',
+          },
+        }),
+        makeRow({
+          key: 'prompt-2',
+          finish: 'SAFETY',
+          finish_notice: {
+            warning: 'Die Antwort endete mit dem Grund „SAFETY“ und ist möglicherweise unvollständig.',
+            hint: null,
+          },
+        }),
+        makeRow({
+          key: 'prompt-3',
+          finish: 'FAILED',
+          finish_notice: {
+            warning: 'Die Antwort endete mit dem Grund „FAILED“ und ist möglicherweise unvollständig.',
+            hint: null,
+          },
+        }),
+        makeRow({
+          key: 'prompt-4',
+          finish: 'STOP',
+          finish_notice: null,
+        }),
+      ],
+    });
+
+    const { container } = render(JobDetail, baseProps({ job }));
+    const warnNotices = Array.from(container.querySelectorAll<HTMLElement>('.notice.warn'));
+    expect(warnNotices).toHaveLength(3);
+
+    expect(
+      within(warnNotices[0]).getByText(/Abgeschnitten: Denk- und Ausgabe-Token/),
+    ).toBeInTheDocument();
+    expect(within(warnNotices[0]).getByText(/32\.768 Ausgabe-Token begrenzt/)).toBeInTheDocument();
+
+    expect(within(warnNotices[1]).getByText(/Grund „SAFETY“/)).toBeInTheDocument();
+    expect(warnNotices[1].querySelector('p.muted')).toBeNull();
+
+    expect(within(warnNotices[2]).getByText(/Grund „FAILED“/)).toBeInTheDocument();
+    expect(warnNotices[2].querySelector('p.muted')).toBeNull();
+  });
+
+  it('zeigt Laufzeit (inkl. 0 s) und Zeilenkosten und lässt beide bei 0 Token / null weg', () => {
+    const job = makeJobEntry({
+      prompts: {
+        'prompt-1': 'F1',
+        'prompt-2': 'F2',
+        'prompt-3': 'F3',
+      },
+      rows_usd: {
+        'prompt-1': '0.0124',
+        'prompt-2': '0.000030',
+      },
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          usage: { input: 1200, cached: 300, thinking: 50, output: 80, tool: 10 },
+          secs: 12,
+        }),
+        makeRow({
+          key: 'prompt-2',
+          usage: { input: 10, cached: 0, thinking: 0, output: 1, tool: 0 },
+          secs: 0,
+        }),
+        makeRow({
+          key: 'prompt-3',
+          usage: { input: 0, cached: 0, thinking: 0, output: 0, tool: 0 },
+          secs: null,
+        }),
+      ],
+    });
+
+    render(JobDetail, baseProps({ job }));
+
+    const tokenLines = screen.getAllByText(/^Token: In /);
+    expect(tokenLines[0].textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Token: In 1.200 · Cache 300 · Denk 50 · Out 80 · Tool 10 · ca. 0,0124 USD · Dauer 12 s',
+    );
+    expect(tokenLines[1].textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Token: In 10 · Cache 0 · Denk 0 · Out 1 · Tool 0 · ca. < 0,0001 USD · Dauer 0 s',
+    );
+    expect(tokenLines[2].textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Token: In 0 · Cache 0 · Denk 0 · Out 0 · Tool 0',
+    );
+    expect(tokenLines[2].textContent).not.toContain('USD');
+    expect(tokenLines[2].textContent).not.toContain('Dauer');
+  });
+
+  it('rendert Gesamtkosten-Zusammenfassung für Batch, Teilfortschritt/Hintergrund, legacy_sync, fehlenden Preis und leere Zeilen', async () => {
+    const batchJob = makeJobEntry({
+      provider: 'gemini',
+      mode: 'batch',
+      status: 'succeeded',
+      model: 'gemini-4-carbon',
+      prompts: { 'prompt-1': 'F1', 'prompt-2': 'F2' },
+      estimated_total_usd: '12',
+      rows_usd: { 'prompt-1': '8', 'prompt-2': '4' },
+      comparison_label: 'Im Hintergrund-Modus',
+      comparison_usd: '24.00006',
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          usage: { input: 1000, cached: 500, thinking: 0, output: 100, tool: 250 },
+        }),
+        makeRow({
+          key: 'prompt-2',
+          usage: { input: 500, cached: 0, thinking: 0, output: 50, tool: 0 },
+        }),
+      ],
+    });
+    const { container, rerender } = render(JobDetail, baseProps({ job: batchJob }));
+
+    expect(screen.getByText(/Gemini · Batch · gemini-4-carbon · ca\. 12,00 USD/)).toBeInTheDocument();
+    const summaryText = () =>
+      container.querySelector('.job-summary')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    expect(summaryText()).toContain(
+      'Geschätzte Kosten: 12,00 USD als Batch. Im Hintergrund-Modus wären es bei gleichen Token 24,0001 USD.',
+    );
+    expect(summaryText()).toContain(
+      'Eingabe-Token gesamt: 1.500, davon aus dem Cache: 500 (33 %), dazu Werkzeug-Eingabe: 250',
+    );
+
+    // Teilfortschritt (1 von 3) im Hintergrund-Modus mit Batch-Vergleich ohne Werkzeug-Token
+    const partialBgJob = makeJobEntry({
+      provider: 'gemini',
+      mode: 'background',
+      status: 'running',
+      model: 'gemini-4-carbon',
+      prompts: { 'prompt-1': 'F1', 'prompt-2': 'F2', 'prompt-3': 'F3' },
+      estimated_total_usd: '1',
+      rows_usd: { 'prompt-1': '1' },
+      comparison_label: 'Als Batch',
+      comparison_usd: '0.50',
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          usage: { input: 200, cached: 100, thinking: 0, output: 50, tool: 0 },
+        }),
+      ],
+    });
+    await rerender(baseProps({ job: partialBgJob }));
+    expect(summaryText()).toContain(
+      'Geschätzte Kosten der bisher fertigen Prompts (1 von 3): 1,00 USD im Hintergrund-Modus (Standardpreis). Als Batch wären es bei gleichen Token 0,50 USD.',
+    );
+    expect(summaryText()).not.toContain('Werkzeug-Eingabe');
+    expect(container.querySelector('.job-meta')?.textContent?.replace(/\s+/g, ' ')).toContain(
+      '(1 von 3 fertig)',
+    );
+
+    // legacy_sync ohne Vergleich und mit input === 0
+    const legacyJob = makeJobEntry({
+      mode: 'batch',
+      status: 'legacy_sync',
+      estimated_total_usd: '0.25',
+      comparison_label: null,
+      comparison_usd: null,
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          usage: { input: 0, cached: 0, thinking: 0, output: 10, tool: 0 },
+        }),
+      ],
+    });
+    await rerender(baseProps({ job: legacyJob }));
+    expect(screen.getByText(/Gemini · Alt \(synchron\) · gemini-4-carbon/)).toBeInTheDocument();
+    expect(summaryText()).toContain(
+      'Geschätzte Kosten: 0,25 USD zum Standardpreis (älterer synchroner Lauf).',
+    );
+    expect(summaryText()).not.toContain('wären es bei gleichen Token');
+    expect(summaryText()).not.toContain('%');
+
+    // Unbekannter Modellpreis (benannt + leerer Modellname als Fallback)
+    await rerender(
+      baseProps({
+        job: makeJobEntry({
+          model: 'mein-sondermodell',
+          estimated_total_usd: null,
+          rows_usd: {},
+          comparison_label: null,
+          comparison_usd: null,
+        }),
+      }),
+    );
+    expect(screen.queryByText(/ca\..*USD/)).not.toBeInTheDocument();
+    expect(summaryText()).toContain(
+      'Kosten: Für „mein-sondermodell“ ist kein Preis hinterlegt – sie lassen sich nicht schätzen.',
+    );
+
+    await rerender(
+      baseProps({
+        job: makeJobEntry({
+          model: '',
+          estimated_total_usd: null,
+          rows_usd: {},
+        }),
+      }),
+    );
+    expect(summaryText()).toContain(
+      'Kosten: Für „unbekannt“ ist kein Preis hinterlegt – sie lassen sich nicht schätzen.',
+    );
+
+    // Keine Zeilen -> keine Zusammenfassung
+    await rerender(baseProps({ job: makeJobEntry({ rows: [] }) }));
+    expect(container.querySelector('.job-summary')).toBeNull();
+  });
+
+  it('rendert die Metadaten-Leiste mit allen Werten, Singular/Plural, Badges und Fallbacks', async () => {
+    const fullJob = makeJobEntry({
+      provider: 'claude',
+      label: 'Analysebericht',
+      created: '2026-12-19T19:30:00',
+      prompts: { 'prompt-1': 'Einzige Frage' },
+      think: 'high',
+      max_out: 32768,
+      files: ['bericht.pdf', 'daten.csv'],
+      cache: true,
+      code: true,
+    });
+    const { container, rerender } = render(JobDetail, baseProps({ job: fullJob }));
+
+    const metaText = () =>
+      container.querySelector('.job-meta')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    expect(metaText()).toContain('Gestartet: 19.12.2026, 19:30');
+    expect(metaText()).toContain('Prompts: 1 Prompt');
+    expect(metaText()).not.toContain('1 Prompts');
+    expect(metaText()).toContain('Denktiefe: high');
+    expect(metaText()).toContain('Max. Ausgabe: 32.768 Token');
+    expect(metaText()).toContain('Dateien: bericht.pdf, daten.csv');
+    expect(screen.getByText('Prompt-Cache (1 Std.)')).toBeInTheDocument();
+    expect(screen.getByText('Code-Ausführung')).toBeInTheDocument();
+
+    const fallbackJob = makeJobEntry({
+      name: 'batches/fallback-id',
+      label: '',
+      created: '',
+      prompts: { 'prompt-1': 'F1', 'prompt-2': 'F2', 'prompt-3': 'F3' },
+      think: '   ',
+      max_out: 0,
+      files: [],
+      cache: false,
+      code: null,
+      rows: [
+        makeRow({ key: 'prompt-1' }),
+        makeRow({ key: 'prompt-2' }),
+        makeRow({ key: 'prompt-3' }),
+      ],
+    });
+    await rerender(baseProps({ job: fallbackJob }));
+
+    expect(screen.getByRole('heading', { name: 'batches/fallback-id' })).toBeInTheDocument();
+    expect(metaText()).toContain('Gestartet: unbekannt');
+    expect(metaText()).toContain('Prompts: 3 Prompts');
+    expect(metaText()).not.toContain('fertig)');
+    expect(metaText()).toContain('Denktiefe: unbekannt');
+    expect(metaText()).toContain('Max. Ausgabe: unbekannt');
+    expect(metaText()).toContain('Dateien: keine');
+    expect(screen.queryByText('Prompt-Cache (1 Std.)')).not.toBeInTheDocument();
+    expect(screen.queryByText('Code-Ausführung')).not.toBeInTheDocument();
   });
 });
