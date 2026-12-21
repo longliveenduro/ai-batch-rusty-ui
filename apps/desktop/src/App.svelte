@@ -86,6 +86,9 @@ pub fn estimate_batch_factor() -> &'static str {
     provider_state: 'JOB_STATE_SUCCEEDED',
     error: null,
     estimated_total_usd: '0.0124',
+    rows_usd: { 'prompt-1': '0.0124' },
+    comparison_label: 'Im Hintergrund-Modus',
+    comparison_usd: '0.0248',
     rows: [
       {
         key: 'prompt-1',
@@ -93,7 +96,10 @@ pub fn estimate_batch_factor() -> &'static str {
         text: DEMO_MARKDOWN,
         model: 'gemini-4-carbon',
         finish: 'STOP',
+        finish_notice: null,
         usage: { input: 1450, cached: 800, thinking: 120, output: 340, tool: 0 },
+        error: null,
+        secs: null,
         files: [
           { id: 'demo-img', name: 'diagramm.png (Demo)', path: null, size: 42_120, error: null },
           { id: 'demo-xlsx', name: 'auswertung.xlsx (Demo)', path: null, size: 18_432, error: null },

@@ -3,7 +3,7 @@
 //!
 //! Grenzwerte:
 //! - Einzelne Funktion/Methode: höchstens 7 (`MAX_BLOCK_CC`).
-//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 2,5 (`MAX_AVERAGE_CC`).
+//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 2,3 (`MAX_AVERAGE_CC`).
 //! - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens 3,6 (`MAX_MODULE_AVERAGE_CC`).
 //!
 //! Hinweise zur Zählweise:
@@ -24,7 +24,7 @@ use syn::{
 };
 
 const MAX_BLOCK_CC: usize = 7;
-const MAX_AVERAGE_CC: f64 = 2.5;
+const MAX_AVERAGE_CC: f64 = 2.3;
 const MAX_MODULE_AVERAGE_CC: f64 = 3.6;
 
 #[derive(Debug, Clone)]

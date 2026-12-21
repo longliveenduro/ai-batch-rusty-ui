@@ -1,6 +1,17 @@
 <script lang="ts">
   import MarkdownView from './MarkdownView.svelte';
   import type { JobEntry } from './api';
+  import {
+    costModePhrase,
+    formatCreated,
+    formatDuration,
+    formatInteger,
+    formatSize,
+    formatUsd,
+    modeLabel,
+    providerLabel,
+    summarizeRowTokens,
+  } from './format';
   import { formatJobError, statusLabel, statusTone } from './status';
 
   export interface PollErrorInfo {
@@ -49,6 +60,21 @@
   let syncedLabel = $state('');
   let syncedDescription = $state('');
 
+  const promptCount = $derived(Object.keys(job.prompts).length);
+  const tokenTotals = $derived(summarizeRowTokens(job.rows));
+  const formattedTotalUsd = $derived(formatUsd(job.estimated_total_usd));
+  const formattedComparisonUsd = $derived(formatUsd(job.comparison_usd));
+  const hasPartialRows = $derived(
+    promptCount > 0 && job.rows.length > 0 && job.rows.length < promptCount,
+  );
+  const rowViews = $derived(
+    job.rows.map((row) => ({
+      row,
+      errorText: formatJobError(row.error),
+      costText: formatUsd(job.rows_usd[row.key]),
+    })),
+  );
+
   $effect(() => {
     const nextDescription = job.description ?? '';
     if (job.name !== lastJobName) {
@@ -83,12 +109,6 @@
     }
     onUpdateDetails(job.name, submittedLabel, submittedDescription);
   }
-
-  function formatSize(bytes: number | null): string {
-    if (bytes === null) return '';
-    if (bytes < 1024) return `${bytes} B`;
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
 </script>
 
 <div class="row" style="justify-content: space-between; align-items: flex-start;">
@@ -98,13 +118,45 @@
       <p class="job-description">{job.description}</p>
     {/if}
     <span class="muted">
-      {job.provider} · {job.mode} · {job.model}
-      {#if job.estimated_total_usd}
-        · ca. {job.estimated_total_usd} USD
+      {providerLabel(job.provider)} · {modeLabel(job.mode, job.status)} · {job.model}
+      {#if formattedTotalUsd}
+        · ca. {formattedTotalUsd} USD
       {/if}
     </span>
   </div>
   <span class={['badge', statusTone(job.status)]}>{statusLabel(job.status)}</span>
+</div>
+
+<div class="job-meta">
+  <span class="job-meta-item">
+    <span class="job-meta-label">Gestartet:</span>
+    {formatCreated(job.created)}
+  </span>
+  <span class="job-meta-item">
+    <span class="job-meta-label">Prompts:</span>
+    {promptCount === 1 ? '1 Prompt' : `${formatInteger(promptCount)} Prompts`}
+    {#if hasPartialRows}
+      ({formatInteger(job.rows.length)} von {formatInteger(promptCount)} fertig)
+    {/if}
+  </span>
+  <span class="job-meta-item">
+    <span class="job-meta-label">Denktiefe:</span>
+    {job.think.trim() || 'unbekannt'}
+  </span>
+  <span class="job-meta-item">
+    <span class="job-meta-label">Max. Ausgabe:</span>
+    {job.max_out > 0 ? `${formatInteger(job.max_out)} Token` : 'unbekannt'}
+  </span>
+  <span class="job-meta-item">
+    <span class="job-meta-label">Dateien:</span>
+    {job.files.length > 0 ? job.files.join(', ') : 'keine'}
+  </span>
+  {#if job.cache}
+    <span class="badge">Prompt-Cache (1 Std.)</span>
+  {/if}
+  {#if job.code}
+    <span class="badge">Code-Ausführung</span>
+  {/if}
 </div>
 
 {#if !isDemo}
@@ -240,32 +292,52 @@
   </p>
 {/if}
 
-{#each job.rows as row (row.key)}
+{#if job.rows.length > 0}
+  <div class="job-summary">
+    {#if formattedTotalUsd}
+      <div>
+        {#if hasPartialRows}
+          Geschätzte Kosten der bisher fertigen Prompts ({formatInteger(job.rows.length)} von
+          {formatInteger(promptCount)}):
+        {:else}
+          Geschätzte Kosten:
+        {/if}
+        <strong>{formattedTotalUsd} USD</strong>
+        {costModePhrase(job.mode, job.status)}.
+        {#if job.comparison_label && formattedComparisonUsd}
+          {job.comparison_label} wären es bei gleichen Token {formattedComparisonUsd} USD.
+        {/if}
+      </div>
+    {:else}
+      <div class="muted">
+        Kosten: Für „{job.model || 'unbekannt'}“ ist kein Preis hinterlegt – sie lassen sich nicht
+        schätzen.
+      </div>
+    {/if}
+    <div class="muted" style="margin-top: 4px;">
+      Eingabe-Token gesamt: {formatInteger(tokenTotals.input)}, davon aus dem Cache:
+      {formatInteger(tokenTotals.cached)}{#if tokenTotals.cachePercent !== null}
+        ({tokenTotals.cachePercent} %)
+      {/if}{#if tokenTotals.tool > 0}, dazu Werkzeug-Eingabe: {formatInteger(tokenTotals.tool)}{/if}
+    </div>
+  </div>
+{/if}
+
+{#each rowViews as { row, errorText, costText } (row.key)}
   <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);">
     <p class="muted" style="margin: 0 0 8px;">
       <strong>{row.key}</strong> · Prompt: {row.prompt}
     </p>
     {#if row.text}
       <MarkdownView markdown={row.text} />
-    {:else}
+    {/if}
+    {#if errorText}
+      <div class="notice err" style="margin-top: 8px;">
+        {errorText}
+      </div>
+    {:else if !row.text && row.files.length === 0}
       <p class="muted">(Kein Textinhalt in dieser Zeile)</p>
     {/if}
-    <div class="row" style="justify-content: space-between; margin-top: 10px;">
-      <p class="muted" style="margin: 0;">
-        Token: In {row.usage.input} · Cache {row.usage.cached} · Denk {row.usage.thinking}
-        · Out {row.usage.output} · Tool {row.usage.tool}
-      </p>
-      {#if !isDemo}
-        <button
-          type="button"
-          class="btn"
-          disabled={actionBusy || !row.text.trim()}
-          onclick={() => onContinue(job.name, row.key)}
-        >
-          Gespräch fortsetzen
-        </button>
-      {/if}
-    </div>
     {#if row.files.length > 0}
       <div class="artifacts">
         {#each row.files as file (file.id)}
@@ -279,5 +351,34 @@
         {/each}
       </div>
     {/if}
+    {#if row.finish_notice}
+      <div class="notice warn" style="margin-top: 10px;">
+        <div>{row.finish_notice.warning}</div>
+        {#if row.finish_notice.hint}
+          <p class="muted" style="margin: 6px 0 0;">{row.finish_notice.hint}</p>
+        {/if}
+      </div>
+    {/if}
+    <div class="row" style="justify-content: space-between; margin-top: 10px;">
+      <p class="muted" style="margin: 0;">
+        Token: In {formatInteger(row.usage.input)} · Cache {formatInteger(row.usage.cached)} · Denk
+        {formatInteger(row.usage.thinking)} · Out {formatInteger(row.usage.output)} · Tool
+        {formatInteger(row.usage.tool)}{#if costText}
+          · ca. {costText} USD
+        {/if}{#if row.secs !== null}
+          · Dauer {formatDuration(row.secs)}
+        {/if}
+      </p>
+      {#if !isDemo}
+        <button
+          type="button"
+          class="btn"
+          disabled={actionBusy || !row.text.trim()}
+          onclick={() => onContinue(job.name, row.key)}
+        >
+          Gespräch fortsetzen
+        </button>
+      {/if}
+    </div>
   </div>
 {/each}
