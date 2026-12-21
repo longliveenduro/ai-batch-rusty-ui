@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  STANDARD_EFFORT,
   buildLabelChosenNotice,
   countPrompts,
+  defaultEffortForModel,
   defaultMaxOutputTokens,
   matchesSubmittedJob,
   omitKeys,
   resolveSelectedJobName,
   unreadyProviderHint,
 } from './jobState';
-import { defaultProviders, makeJobEntry } from '../test/tauriMock';
+import { defaultModels, defaultProviders, makeJobEntry } from '../test/tauriMock';
 
 describe('jobState', () => {
   it('entfernt benannte Schlüssel ohne das Ausgangsobjekt zu verändern', () => {
@@ -104,5 +106,13 @@ describe('jobState', () => {
     expect(unreadyProviderHint({ ...claude, provider: 'custom' as never, display_name: 'Acme' })).toBe(
       'Acme ist noch nicht angebunden.',
     );
+  });
+
+  it('bestimmt die Standard-Denktiefe je Modell', () => {
+    const geminiModels = defaultModels().gemini;
+    expect(defaultEffortForModel(geminiModels, 'gemini-4-carbon')).toBe('high');
+    expect(defaultEffortForModel(geminiModels, 'gemini-4-neon')).toBe(STANDARD_EFFORT);
+    expect(defaultEffortForModel(geminiModels, 'unbekanntes-modell')).toBe(STANDARD_EFFORT);
+    expect(defaultEffortForModel([], 'gemini-4-carbon')).toBe(STANDARD_EFFORT);
   });
 });

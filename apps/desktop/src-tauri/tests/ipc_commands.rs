@@ -1284,3 +1284,28 @@ fn list_jobs_omits_costs_for_unknown_model_empty_rows_and_openai_comparison() {
         json!([null, null, null])
     );
 }
+
+#[test]
+fn list_models_exposes_default_effort_only_for_gemini_4_carbon() {
+    let h = Harness::new();
+
+    for provider in ["gemini", "openai", "claude"] {
+        let models: Vec<Value> = h
+            .invoke("list_models", json!({ "provider": provider }))
+            .expect("list_models sollte gelingen");
+        assert!(!models.is_empty(), "Modelle für {provider} erwartet");
+
+        for model in models {
+            let name = model["name"].as_str().unwrap();
+            let expected = if name == "gemini-4-carbon" {
+                json!("high")
+            } else {
+                Value::Null
+            };
+            assert_eq!(
+                model["default_effort"], expected,
+                "Unerwartetes default_effort für {provider}/{name}"
+            );
+        }
+    }
+}

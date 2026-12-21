@@ -45,7 +45,13 @@ function makeProps(overrides: FormOverrides = {}) {
     currentModel:
       overrides.currentModel !== undefined
         ? overrides.currentModel
-        : { name: 'gemini-4-carbon', best: true, custom: false, efforts: ['low', 'medium', 'high'] },
+        : {
+            name: 'gemini-4-carbon',
+            best: true,
+            custom: false,
+            efforts: ['low', 'medium', 'high'],
+            default_effort: 'high',
+          },
     currentKeyStatus:
       overrides.currentKeyStatus !== undefined
         ? overrides.currentKeyStatus
@@ -116,10 +122,91 @@ describe('NewJobForm', () => {
     expect(screen.getByText(/Limit: 1048576/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Im Hintergrund starten' })).toBeDisabled();
     expect(screen.getByText('Upload 1/2')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Trage mindestens einen Prompt ein, um zu starten.'),
+    ).not.toBeInTheDocument();
     expect(screen.getByText('Job läuft.')).toHaveClass('notice', 'ok');
 
     await rerender(makeProps({ starting: true }));
     expect(screen.getByRole('button', { name: 'Startet …' })).toBeDisabled();
+    expect(
+      screen.queryByText('Trage mindestens einen Prompt ein, um zu starten.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('beschriftet Systemanweisung als optional mit Platzhaltern und blendet Prompt-Hinweis bei anderen Sperren aus', async () => {
+    const { rerender } = render(NewJobForm, makeProps({ systemPrompt: '', promptsText: '' }));
+
+    const systemInput = screen.getByLabelText('Systemanweisung (optional)');
+    const promptsInput = screen.getByLabelText(/Prompts/i);
+    expect(systemInput).toHaveValue('');
+    expect(systemInput).toHaveAttribute('placeholder', expect.stringContaining('Optional'));
+    expect(promptsInput).toHaveValue('');
+    expect(promptsInput).toHaveAttribute('placeholder', expect.stringContaining('Prompt eingeben'));
+    expect(screen.getByRole('button', { name: 'Batch starten' })).toBeDisabled();
+    expect(screen.getByText('Trage mindestens einen Prompt ein, um zu starten.')).toBeInTheDocument();
+
+    await rerender(
+      makeProps({
+        systemPrompt: '',
+        promptsText: '',
+        fileProblems: ['„bad.zip“: Dateityp nicht unterstützt.'],
+      }),
+    );
+    expect(screen.getByRole('button', { name: 'Batch starten' })).toBeDisabled();
+    expect(
+      screen.queryByText('Trage mindestens einen Prompt ein, um zu starten.'),
+    ).not.toBeInTheDocument();
+
+    await rerender(
+      makeProps({
+        systemPrompt: '',
+        promptsText: '',
+        currentKeyStatus: {
+          provider: 'gemini',
+          display_name: 'Gemini',
+          env_var_name: 'GEMINI_API_KEY',
+          configured: false,
+          source: null,
+        },
+      }),
+    );
+    expect(
+      screen.queryByText('Trage mindestens einen Prompt ein, um zu starten.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('sperrt Start bei unvollständiger Gesprächsfortsetzung und gibt nach Eingabe wieder frei', async () => {
+    const user = userEvent.setup();
+    const unfinishedPrompt = [
+      'Einleitung',
+      '',
+      '[Bisheriger Gesprächsverlauf]',
+      '',
+      '[Runde 1: Mein Prompt]',
+      'Erste Frage',
+      '',
+      '[Runde 1: Deine Antwort dazu]',
+      'Erste Antwort',
+      '',
+      '[Ende des bisherigen Gesprächsverlaufs]',
+      '',
+      '[Mein neuer Prompt]',
+      '',
+    ].join('\n');
+
+    render(NewJobForm, makeProps({ promptsText: unfinishedPrompt }));
+
+    const startBtn = screen.getByRole('button', { name: 'Batch starten' });
+    expect(startBtn).toBeDisabled();
+    expect(
+      screen.getByText(/Unter „\[Mein neuer Prompt\]“ fehlt noch dein neuer Prompt \(Prompt 1\)\./),
+    ).toHaveClass('notice', 'warn');
+
+    const promptsInput = screen.getByLabelText(/Prompts/i);
+    await user.type(promptsInput, 'Weiterführende Frage');
+    expect(startBtn).toBeEnabled();
+    expect(screen.queryByText(/fehlt noch dein neuer Prompt/)).not.toBeInTheDocument();
   });
 
   it('zeigt Claude-Cache-Checkbox, Cross-Provider-Hinweis und unreadyHint', async () => {

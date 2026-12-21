@@ -70,8 +70,14 @@ describe('Sidebar', () => {
     const onModeChange = vi.fn();
     const onModelChange = vi.fn();
     const models: ModelItem[] = [
-      { name: 'gemini-4-carbon', best: true, custom: false, efforts: ['low', 'high'] },
-      { name: 'gemini-custom', best: false, custom: true, efforts: [] },
+      {
+        name: 'gemini-4-carbon',
+        best: true,
+        custom: false,
+        efforts: ['low', 'high'],
+        default_effort: 'high',
+      },
+      { name: 'gemini-custom', best: false, custom: true, efforts: [], default_effort: null },
     ];
 
     render(

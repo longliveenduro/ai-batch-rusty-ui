@@ -65,7 +65,16 @@ describe('api – Browser-Mock-Fallbacks', () => {
       ['claude', false],
     ]);
 
-    expect((await listModels('gemini')).some((m) => m.best)).toBe(true);
+    const geminiModels = await listModels('gemini');
+    expect(geminiModels.some((m) => m.best)).toBe(true);
+    expect(geminiModels.find((m) => m.name === 'gemini-4-carbon')?.default_effort).toBe('high');
+    expect(
+      geminiModels
+        .filter((m) => m.name !== 'gemini-4-carbon')
+        .every((m) => m.default_effort === null),
+    ).toBe(true);
+    expect((await listModels('openai')).every((m) => m.default_effort === null)).toBe(true);
+    expect((await listModels('claude')).every((m) => m.default_effort === null)).toBe(true);
     expect((await getModelPricing('gemini', 'gemini-4-carbon'))?.rows).toHaveLength(2);
     expect((await getModelPricing('openai', 'gpt-6.3-astra'))?.rows).toHaveLength(1);
     expect((await getModelPricing('claude', 'claude-fable-5-2'))?.rows).toHaveLength(1);

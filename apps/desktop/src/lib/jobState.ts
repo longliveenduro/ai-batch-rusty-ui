@@ -1,4 +1,7 @@
-import type { ExecutionMode, JobEntry, JobEvent, ProviderSpec } from './api';
+import type { ExecutionMode, JobEntry, JobEvent, ModelItem, ProviderSpec } from './api';
+import { splitPrompts } from './talk';
+
+export const STANDARD_EFFORT = 'Standard';
 
 export interface StatusMessage {
   kind: 'ok' | 'err' | 'warn';
@@ -78,11 +81,16 @@ export function buildLabelChosenNotice(
   return null;
 }
 
+export function defaultEffortForModel(
+  loadedModels: readonly ModelItem[],
+  modelName: string,
+): string {
+  const match = loadedModels.find((m) => m.name === modelName);
+  return match?.default_effort || STANDARD_EFFORT;
+}
+
 export function countPrompts(promptsText: string): number {
-  return promptsText
-    .split(/^\s*---\s*$/m)
-    .map((p) => p.trim())
-    .filter(Boolean).length;
+  return splitPrompts(promptsText).length;
 }
 
 export function unreadyProviderHint(provider: ProviderSpec | null): string {

@@ -149,6 +149,12 @@ textarea {
   border-color: var(--accent);
 }
 
+.field input::placeholder,
+.field textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+
 .field textarea {
   width: 100%;
   resize: vertical;
