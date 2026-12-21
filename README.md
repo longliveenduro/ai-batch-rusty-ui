@@ -51,7 +51,8 @@ ai-batch-rusty-ui/
 ├── apps/
 │   └── desktop/                # Tauri v2 + Svelte 5 Desktop-App
 │       ├── src/                # App.svelte-Shell + modulare lib/-Komponenten
-│       │   └── lib/            # Sidebar, NewJobForm, JobList, JobDetail, SettingsPanel,
+│       │   └── lib/            # Sidebar, NewJobForm, JobList, JobDetail, JobMetaBar,
+│       │                       # JobDetailsEditor, JobCostSummary, JobRowCard, SettingsPanel,
 │       │                       # FilePicker, MarkdownView, api, jobState, demo, format, naming, status
 │       ├── eslint.config.js    # ESLint 9 + eslint-plugin-svelte + Komplexitätsgrenzen
 │       ├── scripts/            # complexity-report.mjs (CI-Job-Summary)
