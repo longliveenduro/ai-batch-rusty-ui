@@ -51,6 +51,9 @@ pub struct ModelSpec {
     pub name: String,
     pub periods: Vec<PricePeriod>,
     pub efforts: Vec<String>,
+    /// Bevorzugte Standard-Denktiefe in der UI (`None` = „Standard“ / Anbieter-Vorgabe).
+    #[serde(default)]
+    pub default_effort: Option<String>,
     pub best: bool,
     pub retired: bool,
 }
@@ -151,6 +154,8 @@ fn gemini_models() -> Vec<ModelSpec> {
             name: "gemini-4-carbon".to_string(),
             periods: gemini_carbon_argon_periods(),
             efforts: efforts(GEMINI_4),
+            // Googles API-Vorgabe für Carbon ist `medium`; die UI startet bewusst auf `high`.
+            default_effort: Some("high".to_string()),
             best: true,
             retired: false,
         },
@@ -159,6 +164,7 @@ fn gemini_models() -> Vec<ModelSpec> {
             name: "gemini-4-neon".to_string(),
             periods: single_tier_period(dec!(3), dec!(15), dec!(0.15)),
             efforts: efforts(GEMINI_4_XHIGH),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -167,6 +173,7 @@ fn gemini_models() -> Vec<ModelSpec> {
             name: "gemini-helium".to_string(),
             periods: gemini_helium_hydrogen_periods(),
             efforts: efforts(GEMINI_ALL),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -175,6 +182,7 @@ fn gemini_models() -> Vec<ModelSpec> {
             name: "gemini-4-hydrogen".to_string(),
             periods: gemini_helium_hydrogen_periods(),
             efforts: efforts(GEMINI_4_XHIGH),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -183,6 +191,7 @@ fn gemini_models() -> Vec<ModelSpec> {
             name: "gemini-4-argon".to_string(),
             periods: gemini_carbon_argon_periods(),
             efforts: efforts(GEMINI_4),
+            default_effort: None,
             best: false,
             retired: true,
         },
@@ -202,6 +211,7 @@ fn openai_models() -> Vec<ModelSpec> {
                 (dec!(20), dec!(75), dec!(2)),
             ),
             efforts: efforts(OPENAI_NO_NONE),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -210,6 +220,7 @@ fn openai_models() -> Vec<ModelSpec> {
             name: "gpt-6.3-astra".to_string(),
             periods: openai_frontier_periods(),
             efforts: efforts(OPENAI_NO_NONE),
+            default_effort: None,
             best: true,
             retired: false,
         },
@@ -221,6 +232,7 @@ fn openai_models() -> Vec<ModelSpec> {
                 (dec!(4), dec!(15), dec!(0.20)),
             ),
             efforts: efforts(OPENAI_NO_NONE),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -232,6 +244,7 @@ fn openai_models() -> Vec<ModelSpec> {
                 (dec!(2), dec!(7.50), dec!(0.10)),
             ),
             efforts: efforts(OPENAI_ALL),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -243,6 +256,7 @@ fn openai_models() -> Vec<ModelSpec> {
                 (dec!(0.20), dec!(0.75), dec!(0.02)),
             ),
             efforts: efforts(OPENAI_ALL),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -251,6 +265,7 @@ fn openai_models() -> Vec<ModelSpec> {
             name: "gpt-6.2-astra".to_string(),
             periods: openai_frontier_periods(),
             efforts: efforts(OPENAI_NO_NONE),
+            default_effort: None,
             best: false,
             retired: true,
         },
@@ -266,6 +281,7 @@ fn claude_models() -> Vec<ModelSpec> {
             name: "claude-fable-5-2".to_string(),
             periods: single_tier_period(dec!(8), dec!(40), dec!(0.20)),
             efforts: efforts(CLAUDE_ALL),
+            default_effort: None,
             best: true,
             retired: false,
         },
@@ -274,6 +290,7 @@ fn claude_models() -> Vec<ModelSpec> {
             name: "claude-opus-5-5".to_string(),
             periods: single_tier_period(dec!(4), dec!(20), dec!(0.20)),
             efforts: efforts(CLAUDE_ALL),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -282,6 +299,7 @@ fn claude_models() -> Vec<ModelSpec> {
             name: "claude-sonnet-5-5".to_string(),
             periods: single_tier_period(dec!(2), dec!(10), dec!(0.10)),
             efforts: efforts(CLAUDE_ALL),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -293,6 +311,7 @@ fn claude_models() -> Vec<ModelSpec> {
                 (dec!(0.50), dec!(2.50), dec!(0.05)),
             ),
             efforts: efforts(CLAUDE_ALL),
+            default_effort: None,
             best: false,
             retired: false,
         },
@@ -394,5 +413,27 @@ mod tests {
             find_model_in(&map, "gpt-6.2-astra"),
             Some("gpt-6.2-astra".to_string())
         );
+    }
+
+    #[test]
+    fn gemini_4_carbon_defaults_to_high_and_all_defaults_are_valid_efforts() {
+        for model in built_in_models() {
+            if model.name == "gemini-4-carbon" {
+                assert_eq!(model.default_effort.as_deref(), Some("high"));
+            } else {
+                assert_eq!(
+                    model.default_effort, None,
+                    "Unerwartete Standard-Denktiefe für {}",
+                    model.name
+                );
+            }
+            if let Some(ref level) = model.default_effort {
+                assert!(
+                    model.efforts.contains(level),
+                    "default_effort {level} fehlt in efforts von {}",
+                    model.name
+                );
+            }
+        }
     }
 }

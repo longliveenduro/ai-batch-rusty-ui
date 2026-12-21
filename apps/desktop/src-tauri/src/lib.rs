@@ -55,6 +55,7 @@ pub struct ModelItemDto {
     pub best: bool,
     pub custom: bool,
     pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -178,6 +179,7 @@ fn list_models(provider: Provider, state: State<'_, AppState>) -> Vec<ModelItemD
             name: spec.name,
             best: spec.best,
             efforts: spec.efforts,
+            default_effort: spec.default_effort,
         })
         .collect()
 }

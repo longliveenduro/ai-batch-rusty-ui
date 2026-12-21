@@ -1,8 +1,9 @@
 <script lang="ts">
   import FilePicker from './FilePicker.svelte';
   import type { ExecutionMode, KeyStatus, ModelItem, ProviderId, ProviderSpec } from './api';
-  import { countPrompts, unreadyProviderHint, type StatusMessage } from './jobState';
+  import { unreadyProviderHint, type StatusMessage } from './jobState';
   import { formatDefaultLabel } from './naming';
+  import { TALK_NEW, splitPrompts, unfinishedConversations } from './talk';
 
   let {
     selectedProvider,
@@ -59,13 +60,23 @@
   const hasCustomEffort = $derived(
     selectedEffort !== 'Standard' && !(currentModel?.efforts ?? []).includes(selectedEffort),
   );
-  const promptCount = $derived(countPrompts(promptsText));
+  const prompts = $derived(splitPrompts(promptsText));
+  const promptCount = $derived(prompts.length);
+  const unfinishedPromptNumbers = $derived(unfinishedConversations(prompts));
+  const hasUnfinishedConversation = $derived(unfinishedPromptNumbers.length > 0);
   const unreadyHint = $derived(unreadyProviderHint(currentProvider));
   const providerReadyAndConfigured = $derived(
     Boolean(currentProvider?.batch_ready) && Boolean(currentKeyStatus?.configured),
   );
   const canStart = $derived(
-    providerReadyAndConfigured && fileProblems.length === 0 && promptCount > 0 && !starting,
+    providerReadyAndConfigured &&
+      fileProblems.length === 0 &&
+      promptCount > 0 &&
+      !hasUnfinishedConversation &&
+      !starting,
+  );
+  const showMissingPromptHint = $derived(
+    providerReadyAndConfigured && fileProblems.length === 0 && promptCount === 0 && !starting,
   );
   const defaultLabelPlaceholder = $derived(
     formatDefaultLabel(selectedProvider, selectedMode, Boolean(currentProvider?.has_background)),
@@ -106,16 +117,32 @@
   />
 
   <div class="field" style="margin-top: 14px;">
-    <label for="system-input">Systemanweisung</label>
-    <textarea id="system-input" rows="2" bind:value={systemPrompt}></textarea>
+    <label for="system-input">Systemanweisung (optional)</label>
+    <textarea
+      id="system-input"
+      rows="2"
+      placeholder="Optional, z. B. Antworte präzise auf Deutsch mit klaren Überschriften."
+      bind:value={systemPrompt}
+    ></textarea>
   </div>
 
   <div class="field prompt-field" style="margin-top: 14px;">
     <label for="prompts-input">
       Prompts (mehrere mit <code>---</code> auf eigener Zeile trennen · {promptCount} erkannt)
     </label>
-    <textarea id="prompts-input" rows="5" bind:value={promptsText}></textarea>
+    <textarea
+      id="prompts-input"
+      rows="5"
+      placeholder="Prompt eingeben … (mehrere Prompts mit --- auf eigener Zeile trennen)"
+      bind:value={promptsText}
+    ></textarea>
   </div>
+
+  {#if hasUnfinishedConversation}
+    <div class="notice warn" style="margin-top: 10px;">
+      {`Unter „${TALK_NEW}“ fehlt noch dein neuer Prompt (Prompt ${unfinishedPromptNumbers.join(', ')}). Der Start ist erst möglich, wenn dort Text steht.`}
+    </div>
+  {/if}
 
   <div class="grid-2" style="margin-top: 14px;">
     <div class="field">
@@ -175,6 +202,8 @@
     </button>
     {#if lastSubmittedProgress}
       <span class="muted">{lastSubmittedProgress}</span>
+    {:else if showMissingPromptHint}
+      <span class="muted">Trage mindestens einen Prompt ein, um zu starten.</span>
     {/if}
   </div>
 

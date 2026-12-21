@@ -76,6 +76,15 @@ describe('App – Start-Validierung & Start-Fluss', () => {
     render(App);
 
     const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await waitFor(() => {
+      expect(screen.getByLabelText('Name (optional)')).toHaveAttribute(
+        'placeholder',
+        'automatisch aus dem Prompt',
+      );
+    });
+    expect(startBtn).toBeDisabled();
+    const promptsInput = screen.getByLabelText(/Prompts/i);
+    await user.type(promptsInput, 'Erster Test-Prompt');
     await waitFor(() => expect(startBtn).toBeEnabled());
 
     // Dateiproblem sperrt Start
@@ -88,10 +97,95 @@ describe('App – Start-Validierung & Start-Fluss', () => {
     await waitFor(() => expect(startBtn).toBeEnabled());
 
     // 0 Prompts (nur Trenner) -> gesperrt
-    const promptsInput = screen.getByLabelText(/Prompts/i);
     await user.clear(promptsInput);
     await user.type(promptsInput, '   \n---\n   ');
     expect(startBtn).toBeDisabled();
+  });
+
+  it('startet leer mit Standard-Denktiefe high nur für gemini-4-carbon und sperrt Start ohne Prompt bzw. bei offenem Gespräch', async () => {
+    const user = userEvent.setup();
+    const conversationDraft = [
+      'Einleitung',
+      '',
+      '[Bisheriger Gesprächsverlauf]',
+      '',
+      '[Runde 1: Mein Prompt]',
+      'Alte Frage',
+      '',
+      '[Runde 1: Deine Antwort dazu]',
+      'Alte Antwort',
+      '',
+      '[Ende des bisherigen Gesprächsverlaufs]',
+      '',
+      '[Mein neuer Prompt]',
+      '',
+    ].join('\n');
+    const tauri = setupTauriMocks({
+      jobs: [makeJobEntry({ name: 'batches/talk-empty', label: 'Offenes Gespräch' })],
+      onInvoke(cmd) {
+        if (cmd === 'start_job') return 'lokal/empty-check';
+        if (cmd === 'continue_job_conversation') {
+          return makeReusedInputs({ prompts_text: conversationDraft, system: '' });
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    const effortSelect = screen.getByLabelText(/^Denktiefe \(Stand/i);
+    await waitFor(() => expect(effortSelect).toHaveValue('high'));
+
+    const systemInput = screen.getByLabelText('Systemanweisung (optional)');
+    const promptsInput = screen.getByLabelText(/Prompts/i);
+    expect(systemInput).toHaveValue('');
+    expect(systemInput).toHaveAttribute('placeholder', expect.stringContaining('Optional'));
+    expect(promptsInput).toHaveValue('');
+    expect(promptsInput).toHaveAttribute('placeholder', expect.stringContaining('Prompt eingeben'));
+    expect(startBtn).toBeDisabled();
+    expect(screen.getByText('Trage mindestens einen Prompt ein, um zu starten.')).toBeInTheDocument();
+
+    // Auch im Hintergrund-Modus ohne Prompt gesperrt
+    await user.selectOptions(screen.getByLabelText('Betriebsart'), 'background');
+    expect(screen.getByRole('button', { name: 'Im Hintergrund starten' })).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Betriebsart'), 'batch');
+
+    // Modell- und Anbieterwechsel
+    await user.selectOptions(screen.getByLabelText('Modell'), 'gemini-4-neon');
+    await waitFor(() => expect(effortSelect).toHaveValue('Standard'));
+    await user.selectOptions(screen.getByLabelText('Modell'), 'gemini-4-carbon');
+    await waitFor(() => expect(effortSelect).toHaveValue('high'));
+
+    await user.click(screen.getByRole('button', { name: 'OpenAI' }));
+    await waitFor(() => expect(effortSelect).toHaveValue('Standard'));
+    await user.click(screen.getByRole('button', { name: 'Claude' }));
+    await waitFor(() => expect(effortSelect).toHaveValue('Standard'));
+    await user.click(screen.getByRole('button', { name: 'Gemini' }));
+    await waitFor(() => expect(effortSelect).toHaveValue('high'));
+
+    // Prompt eingeben -> Start schickt leere Systemanweisung & think: 'high'
+    await user.type(promptsInput, 'Erkläre Ownership in Rust.');
+    await waitFor(() => expect(startBtn).toBeEnabled());
+    await user.click(startBtn);
+    await waitFor(() => {
+      const startCall = tauri.calls.find((c) => c.cmd === 'start_job');
+      expect(startCall?.args?.request).toMatchObject({
+        system: '',
+        think: 'high',
+      });
+    });
+
+    // Gespräch fortsetzen ohne Text unter [Mein neuer Prompt] -> gesperrt mit Warnung
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Gespräch fortsetzen' }));
+    expect(
+      await screen.findByText(/Unter „\[Mein neuer Prompt\]“ fehlt noch dein neuer Prompt \(Prompt 1\)\./),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Batch starten' })).toBeDisabled();
+
+    await user.type(screen.getByLabelText(/Prompts/i), 'Und wie funktioniert Borrowing?');
+    expect(screen.getByRole('button', { name: 'Batch starten' })).toBeEnabled();
+    expect(screen.queryByText(/fehlt noch dein neuer Prompt/)).not.toBeInTheDocument();
   });
 
   it('startet einen Job erfolgreich und zeigt Fehler bei abgelehntem start_job', async () => {
@@ -109,6 +203,7 @@ describe('App – Start-Validierung & Start-Fluss', () => {
     render(App);
 
     const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await user.type(screen.getByLabelText(/Prompts/i), 'Fasse die Kernaussagen zusammen.');
     await waitFor(() => expect(startBtn).toBeEnabled());
 
     const labelInput = screen.getByLabelText('Name (optional)');
@@ -164,6 +259,7 @@ describe('App – Live-Updates via job-event unabhängig vom Tab', () => {
     render(App);
 
     const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await user.type(screen.getByLabelText(/Prompts/i), 'Status-Test-Prompt');
     await waitFor(() => expect(startBtn).toBeEnabled());
     await user.click(startBtn);
     await waitFor(() => expect(tauri.listenerCount('job-event')).toBe(1));
@@ -288,7 +384,9 @@ describe('App – Verlaufsaktionen & Eingabenübernahme', () => {
     expect(effortSelect.value).toBe('ultra');
     expect(within(effortSelect).getByRole('option', { name: 'ultra' })).toBeInTheDocument();
 
-    expect(screen.getByLabelText('Systemanweisung')).toHaveValue('Benutzerdefinierte Systemregel');
+    expect(
+      screen.getByLabelText('Systemanweisung (optional)'),
+    ).toHaveValue('Benutzerdefinierte Systemregel');
     expect(screen.getByLabelText(/Prompts/i)).toHaveValue('Weiterführender Prompt');
     expect(screen.getByLabelText(/Max\. Ausgabe-Token/i)).toHaveValue(65536);
     expect(screen.getByText('spec.pdf')).toBeInTheDocument();
@@ -416,6 +514,7 @@ describe('App – Seitenleiste Auto-Naming & Cross-Provider-Hinweis', () => {
     const first = render(App);
 
     const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await user.type(screen.getByLabelText(/Prompts/i), 'Naming-Persistenz-Prompt');
     await waitFor(() => expect(startBtn).toBeEnabled());
 
     // Defaults im start_job-Payload
@@ -483,6 +582,7 @@ describe('App – job-event (label_chosen)', () => {
     render(App);
 
     const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await user.type(screen.getByLabelText(/Prompts/i), 'Label-Chosen-Prompt');
     await waitFor(() => expect(startBtn).toBeEnabled());
 
     // Erster Start: Titel erzeugt
@@ -789,6 +889,7 @@ describe('App – Verlaufssuche', () => {
     // Neuer Eintrag (Platzhalter -> running) bleibt trotz aktiver Suche sichtbar & selektiert
     await user.click(screen.getByRole('button', { name: 'Neue Anfrage' }));
     const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    await user.type(screen.getByLabelText(/Prompts/i), 'Such-Test-Prompt');
     await waitFor(() => expect(startBtn).toBeEnabled());
     await user.click(startBtn);
 

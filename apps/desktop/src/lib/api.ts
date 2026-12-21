@@ -44,6 +44,7 @@ export interface ModelItem {
   best: boolean;
   custom: boolean;
   efforts: string[];
+  default_effort: string | null;
 }
 
 export interface PricingRow {
@@ -245,23 +246,101 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
 
 const MOCK_MODELS: Record<ProviderId, ModelItem[]> = {
   gemini: [
-    { name: 'gemini-4-carbon', best: true, custom: false, efforts: ['low', 'medium', 'high'] },
-    { name: 'gemini-4-neon', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh'] },
-    { name: 'gemini-helium', best: false, custom: false, efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
-    { name: 'gemini-4-hydrogen', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh'] },
+    {
+      name: 'gemini-4-carbon',
+      best: true,
+      custom: false,
+      efforts: ['low', 'medium', 'high'],
+      default_effort: 'high',
+    },
+    {
+      name: 'gemini-4-neon',
+      best: false,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+      default_effort: null,
+    },
+    {
+      name: 'gemini-helium',
+      best: false,
+      custom: false,
+      efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+      default_effort: null,
+    },
+    {
+      name: 'gemini-4-hydrogen',
+      best: false,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+      default_effort: null,
+    },
   ],
   openai: [
-    { name: 'gpt-6-astra', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { name: 'gpt-6.3-astra', best: true, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { name: 'gpt-6.2-sol', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { name: 'gpt-6.1-terra', best: false, custom: false, efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
-    { name: 'gpt-6-luna', best: false, custom: false, efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
+    {
+      name: 'gpt-6-astra',
+      best: false,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
+    {
+      name: 'gpt-6.3-astra',
+      best: true,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
+    {
+      name: 'gpt-6.2-sol',
+      best: false,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
+    {
+      name: 'gpt-6.1-terra',
+      best: false,
+      custom: false,
+      efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
+    {
+      name: 'gpt-6-luna',
+      best: false,
+      custom: false,
+      efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
   ],
   claude: [
-    { name: 'claude-fable-5-2', best: true, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { name: 'claude-opus-5-5', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { name: 'claude-sonnet-5-5', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { name: 'claude-haiku-5-5', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    {
+      name: 'claude-fable-5-2',
+      best: true,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
+    {
+      name: 'claude-opus-5-5',
+      best: false,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
+    {
+      name: 'claude-sonnet-5-5',
+      best: false,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
+    {
+      name: 'claude-haiku-5-5',
+      best: false,
+      custom: false,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      default_effort: null,
+    },
   ],
 };
 

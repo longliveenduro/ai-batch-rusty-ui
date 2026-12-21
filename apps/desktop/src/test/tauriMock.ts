@@ -114,14 +114,38 @@ export function defaultProviders(): ProviderSpec[] {
 export function defaultModels(): Record<ProviderId, ModelItem[]> {
   return {
     gemini: [
-      { name: 'gemini-4-carbon', best: true, custom: false, efforts: ['low', 'medium', 'high'] },
-      { name: 'gemini-4-neon', best: false, custom: false, efforts: ['low', 'medium', 'high', 'xhigh'] },
+      {
+        name: 'gemini-4-carbon',
+        best: true,
+        custom: false,
+        efforts: ['low', 'medium', 'high'],
+        default_effort: 'high',
+      },
+      {
+        name: 'gemini-4-neon',
+        best: false,
+        custom: false,
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+        default_effort: null,
+      },
     ],
     openai: [
-      { name: 'gpt-6.3-astra', best: true, custom: false, efforts: ['low', 'medium', 'high'] },
+      {
+        name: 'gpt-6.3-astra',
+        best: true,
+        custom: false,
+        efforts: ['low', 'medium', 'high'],
+        default_effort: null,
+      },
     ],
     claude: [
-      { name: 'claude-fable-5-2', best: true, custom: false, efforts: ['low', 'medium', 'high'] },
+      {
+        name: 'claude-fable-5-2',
+        best: true,
+        custom: false,
+        efforts: ['low', 'medium', 'high'],
+        default_effort: null,
+      },
     ],
   };
 }

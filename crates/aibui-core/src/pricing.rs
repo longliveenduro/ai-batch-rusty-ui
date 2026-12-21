@@ -61,6 +61,7 @@ impl PriceBook {
                             name,
                             periods,
                             efforts: Vec::new(),
+                            default_effort: None,
                             best: false,
                             retired: false,
                         },
@@ -570,6 +571,7 @@ cache = 0.05
         let book = PriceBook::from_price_file(parsed);
         let spec = book.get_model(Provider::Gemini, "gemini-4-carbon").unwrap();
         assert_eq!(spec.efforts, vec!["low", "medium", "high"]);
+        assert_eq!(spec.default_effort.as_deref(), Some("high"));
         assert!(book.is_custom(Provider::Gemini, "gemini-4-carbon"));
         assert_eq!(spec.periods[0].tiers[0].input, dec!(1));
     }

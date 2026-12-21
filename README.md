@@ -53,7 +53,7 @@ ai-batch-rusty-ui/
 │       ├── src/                # App.svelte-Shell + modulare lib/-Komponenten
 │       │   └── lib/            # Sidebar, NewJobForm, JobList, JobDetail, JobMetaBar,
 │       │                       # JobDetailsEditor, JobCostSummary, JobRowCard, SettingsPanel,
-│       │                       # FilePicker, MarkdownView, api, jobState, demo, format, naming, status
+│       │                       # FilePicker, MarkdownView, api, jobState, talk, demo, format, naming, status
 │       ├── eslint.config.js    # ESLint 9 + eslint-plugin-svelte + Komplexitätsgrenzen
 │       ├── scripts/            # complexity-report.mjs (CI-Job-Summary)
 │       └── src-tauri/          # Tauri-v2-Host, Commands, Wayland-Quirk, .deb-Config

@@ -38,7 +38,9 @@
   } from './lib/api';
   import { DEMO_JOB } from './lib/demo';
   import {
+    STANDARD_EFFORT,
     buildLabelChosenNotice,
+    defaultEffortForModel,
     defaultMaxOutputTokens,
     matchesSubmittedJob,
     omitKeys,
@@ -71,9 +73,9 @@
   let selectedFiles = $state<string[]>([]);
   let fileProblems = $state<string[]>([]);
   let jobLabel = $state('');
-  let systemPrompt = $state('Antworte präzise auf Deutsch mit klaren Überschriften.');
-  let promptsText = $state('Fasse die Kernaussagen zusammen.\n---\nListe offene Risiken als Tabelle auf.');
-  let selectedEffort = $state('Standard');
+  let systemPrompt = $state('');
+  let promptsText = $state('');
+  let selectedEffort = $state(STANDARD_EFFORT);
   let maxOutputTokens = $state(32768);
   let enablePromptCache = $state(false);
   let enableCodeExecution = $state(false);
@@ -154,7 +156,7 @@
   async function refreshProviderData(provider: ProviderId, validateCurrentFiles = true) {
     models = await listModels(provider);
     selectedModel = pickDefaultModel(models);
-    selectedEffort = 'Standard';
+    selectedEffort = defaultEffortForModel(models, selectedModel);
     applyProviderMode(providers.find((p) => p.provider === provider));
 
     pricing = selectedModel ? await getModelPricing(provider, selectedModel) : null;
@@ -290,7 +292,7 @@
 
   async function onModelChange(model: string) {
     selectedModel = model;
-    selectedEffort = 'Standard';
+    selectedEffort = defaultEffortForModel(models, model);
     if (selectedModel) {
       pricing = await getModelPricing(selectedProvider, selectedModel);
     }
@@ -347,11 +349,14 @@
     await refreshProviderData(reused.provider, false);
     selectedMode = reused.mode;
     if (reused.model && !models.some((m) => m.name === reused.model)) {
-      models = [...models, { name: reused.model, best: false, custom: true, efforts: [] }];
+      models = [
+        ...models,
+        { name: reused.model, best: false, custom: true, efforts: [], default_effort: null },
+      ];
     }
     selectedModel = reused.model || selectedModel;
     pricing = selectedModel ? await getModelPricing(reused.provider, selectedModel) : null;
-    selectedEffort = reused.think || 'Standard';
+    selectedEffort = reused.think || defaultEffortForModel(models, selectedModel);
     maxOutputTokens = reused.max_out;
     systemPrompt = reused.system;
     promptsText = reused.prompts_text;
