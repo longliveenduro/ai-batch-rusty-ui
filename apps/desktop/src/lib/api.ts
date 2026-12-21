@@ -185,9 +185,12 @@ export interface ImportReport {
   total: number;
 }
 
-const isTauri =
-  typeof window !== 'undefined' &&
-  '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>);
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>)
+  );
+}
 
 const MOCK_PROVIDERS: ProviderSpec[] = [
   {
@@ -263,7 +266,7 @@ const MOCK_MODELS: Record<ProviderId, ModelItem[]> = {
 };
 
 export async function getAppInfo(): Promise<AppInfo> {
-  if (isTauri) return invoke<AppInfo>('app_info');
+  if (isTauriRuntime()) return invoke<AppInfo>('app_info');
   return {
     version: '0.1.0',
     config_dir: '~/.config/ai-batch-rusty-ui',
@@ -282,12 +285,12 @@ export async function getAppInfo(): Promise<AppInfo> {
 }
 
 export async function listProviders(): Promise<ProviderSpec[]> {
-  if (isTauri) return invoke<ProviderSpec[]>('list_providers');
+  if (isTauriRuntime()) return invoke<ProviderSpec[]>('list_providers');
   return MOCK_PROVIDERS;
 }
 
 export async function listModels(provider: ProviderId): Promise<ModelItem[]> {
-  if (isTauri) return invoke<ModelItem[]>('list_models', { provider });
+  if (isTauriRuntime()) return invoke<ModelItem[]>('list_models', { provider });
   return MOCK_MODELS[provider];
 }
 
@@ -295,7 +298,7 @@ export async function getModelPricing(
   provider: ProviderId,
   model: string,
 ): Promise<ModelPricingOverview | null> {
-  if (isTauri) return invoke<ModelPricingOverview | null>('model_pricing', { provider, model });
+  if (isTauriRuntime()) return invoke<ModelPricingOverview | null>('model_pricing', { provider, model });
   return {
     model,
     custom: false,
@@ -310,7 +313,7 @@ export async function getModelPricing(
 }
 
 export async function validateFiles(provider: ProviderId, filenames: string[]): Promise<string[]> {
-  if (isTauri) return invoke<string[]>('validate_files', { provider, filenames });
+  if (isTauriRuntime()) return invoke<string[]>('validate_files', { provider, filenames });
   const problems: string[] = [];
   for (const name of filenames) {
     const ext = name.includes('.') ? '.' + name.split('.').pop()!.toLowerCase() : '';
@@ -325,12 +328,12 @@ export async function validateFiles(provider: ProviderId, filenames: string[]): 
 }
 
 export async function listJobs(search?: string): Promise<JobEntry[]> {
-  if (isTauri) return invoke<JobEntry[]>('list_jobs', { search: search ?? null });
+  if (isTauriRuntime()) return invoke<JobEntry[]>('list_jobs', { search: search ?? null });
   return [];
 }
 
 export async function getApiKeyStatuses(): Promise<KeyStatus[]> {
-  if (isTauri) return invoke<KeyStatus[]>('get_api_key_statuses');
+  if (isTauriRuntime()) return invoke<KeyStatus[]>('get_api_key_statuses');
   return MOCK_PROVIDERS.map((p) => ({
     provider: p.provider,
     display_name: p.display_name,
@@ -341,47 +344,47 @@ export async function getApiKeyStatuses(): Promise<KeyStatus[]> {
 }
 
 export async function setApiKey(provider: ProviderId, value: string): Promise<void> {
-  if (isTauri) return invoke<void>('set_api_key', { provider, value });
+  if (isTauriRuntime()) return invoke<void>('set_api_key', { provider, value });
   throw new Error('Schlüsselbund ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function deleteApiKey(provider: ProviderId): Promise<void> {
-  if (isTauri) return invoke<void>('delete_api_key', { provider });
+  if (isTauriRuntime()) return invoke<void>('delete_api_key', { provider });
   throw new Error('Schlüsselbund ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function importLegacyJobs(path: string): Promise<ImportReport> {
-  if (isTauri) return invoke<ImportReport>('import_legacy_jobs', { path });
+  if (isTauriRuntime()) return invoke<ImportReport>('import_legacy_jobs', { path });
   throw new Error('Datei-Import ist nur in der Desktop-App verfügbar.');
 }
 
 export async function startJob(request: StartJobRequest): Promise<string> {
-  if (isTauri) return invoke<string>('start_job', { request });
+  if (isTauriRuntime()) return invoke<string>('start_job', { request });
   throw new Error('Job-Start ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function cancelJob(name: string): Promise<void> {
-  if (isTauri) return invoke<void>('cancel_job', { name });
+  if (isTauriRuntime()) return invoke<void>('cancel_job', { name });
   throw new Error('Job-Abbruch ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function deleteJob(name: string): Promise<boolean> {
-  if (isTauri) return invoke<boolean>('delete_job', { name });
+  if (isTauriRuntime()) return invoke<boolean>('delete_job', { name });
   throw new Error('Job-Löschen ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function pollJobNow(name: string): Promise<void> {
-  if (isTauri) return invoke<void>('poll_job_now', { name });
+  if (isTauriRuntime()) return invoke<void>('poll_job_now', { name });
   throw new Error('Statusabfrage ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function reuseJobInputs(name: string): Promise<ReusedInputs> {
-  if (isTauri) return invoke<ReusedInputs>('reuse_job_inputs', { name });
+  if (isTauriRuntime()) return invoke<ReusedInputs>('reuse_job_inputs', { name });
   throw new Error('Eingaben übernehmen ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function continueJobConversation(name: string, rowKey: string): Promise<ReusedInputs> {
-  if (isTauri) return invoke<ReusedInputs>('continue_job_conversation', { name, rowKey });
+  if (isTauriRuntime()) return invoke<ReusedInputs>('continue_job_conversation', { name, rowKey });
   throw new Error('Gespräch fortsetzen ist nur in der installierten Desktop-App verfügbar.');
 }
 
@@ -390,7 +393,7 @@ export async function updateJobDetails(
   label: string,
   description: string,
 ): Promise<JobEntry> {
-  if (isTauri) return invoke<JobEntry>('update_job_details', { name, label, description });
+  if (isTauriRuntime()) return invoke<JobEntry>('update_job_details', { name, label, description });
   throw new Error('Bearbeiten ist nur in der installierten Desktop-App verfügbar.');
 }
 
@@ -399,12 +402,12 @@ export async function generateJobLabel(
   nameModel: string,
   nameThink: string,
 ): Promise<JobEntry> {
-  if (isTauri) return invoke<JobEntry>('generate_job_label', { name, nameModel, nameThink });
+  if (isTauriRuntime()) return invoke<JobEntry>('generate_job_label', { name, nameModel, nameThink });
   throw new Error('Auto-Naming ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function pickFiles(): Promise<string[]> {
-  if (!isTauri) {
+  if (!isTauriRuntime()) {
     throw new Error('Dateiauswahl ist nur in der installierten Desktop-App verfügbar.');
   }
   const { open } = await import('@tauri-apps/plugin-dialog');
@@ -414,7 +417,7 @@ export async function pickFiles(): Promise<string[]> {
 }
 
 export async function onJobEvent(callback: (event: JobEvent) => void): Promise<UnlistenFn> {
-  if (!isTauri) {
+  if (!isTauriRuntime()) {
     return () => {};
   }
   return listen<JobEvent>('job-event', (event) => callback(event.payload));

@@ -74,12 +74,15 @@ name = "aibui-desktop"
 version = "0.1.0"
 dependencies = [
  "aibui-core",
+ "async-trait",
  "chrono",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 

@@ -50,6 +50,7 @@ cargo test -p aibui-core
 cd apps/desktop
 npm install
 npm run check          # svelte-check + TypeScript
+npm test               # Vitest + @testing-library/svelte (offline)
 npm run build          # Production-Build nach apps/desktop/dist/
 npm run dev            # Vite-Dev-Server (mit Mock-Fallback außerhalb von Tauri)
 
@@ -66,6 +67,8 @@ npm run tauri build -- --bundles deb
 - **SQLite:** Tests nutzen `JobStore::open_in_memory()`.
 - **Secrets:** Tests nutzen `InMemorySecretStore`.
 - **Provider & Job-Orchestrierung:** Gegen Fakes der Traits `BatchProvider`, `ProviderFactory`, `JobEventSink` und `LiveChatProvider` statt echter HTTP-Aufrufe (z. B. `tests/gemini_provider.rs`, `tests/job_runner.rs`).
+- **Frontend (`apps/desktop/src/**/*.test.ts`):** Vitest + `@testing-library/svelte` (`jsdom`) mit gemeinsamen Mocks für `@tauri-apps/api/core`, `@tauri-apps/api/event` und `@tauri-apps/plugin-dialog` in `apps/desktop/src/test/tauriMock.ts` (`npm test`).
+- **Tauri-IPC (`apps/desktop/src-tauri/tests/ipc_commands.rs`):** End-to-End-IPC-Tests über `tauri::test` (`MockRuntime`) gegen einen In-Memory-`JobStore`, temporären `ArtifactStore` und Fake-`ProviderFactory` inkl. echter `job-event`-Zustellung über `TauriEventSink`.
 - **Geheimnisschutz:** API-Keys, Prompts und Dateiinhalte dürfen niemals geloggt oder in Fehlertexten ausgegeben werden.
 - **Opt-in Live-Smoke-Test (Gemini):** [`crates/aibui-core/tests/gemini_live.rs`](../crates/aibui-core/tests/gemini_live.rs) prüft Files API, Batch API (inkl. `code_execution` + PNG-Artefakt), Interactions API (inkl. `/cancel`) und Auto-Naming (`gemini-3.5-flash-lite`) gegen die echte Google-API. Alle vier Tests sind mit `#[ignore]` markiert und laufen in der CI nie mit:
   ```bash
@@ -87,7 +90,7 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v2):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,3** (`MAX_AVERAGE_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,2** (`MAX_AVERAGE_CC`)
    - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,6** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 
@@ -101,7 +104,7 @@ cargo test -p aibui-core --test complexity -- --nocapture
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start drei Jobs:
 
 1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
-2. **`frontend`:** `npm ci`, `npm run check`, `npm run build` in `apps/desktop/`.
+2. **`frontend`:** `npm ci`, `npm run check`, `npm test`, `npm run build` in `apps/desktop/`.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 
 ## 7. Konventionen

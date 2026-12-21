@@ -63,6 +63,9 @@ jobs:
       - name: TypeScript & Svelte prüfen
         run: npm run check
 
+      - name: Frontend-Tests (Vitest)
+        run: npm test
+
       - name: Vite Production-Build
         run: npm run build
 
