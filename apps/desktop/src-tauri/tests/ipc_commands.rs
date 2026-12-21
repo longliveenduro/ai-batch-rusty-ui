@@ -12,8 +12,8 @@ use aibui_core::{
     AppPaths, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult, BatchProvider,
     BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, ExecutionMode, JobEntry,
     JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice, PriceBook, Provider,
-    ProviderFactory, ReusedInputs, StartJobRequest, SystemSecretStore, TALK_BEGIN, TALK_NEW,
-    TokenUsage, UploadedFile, choose_label,
+    ProviderFactory, ReusedInputs, RowFile, StartJobRequest, SystemSecretStore, TALK_BEGIN,
+    TALK_NEW, TokenUsage, UploadedFile, choose_label,
 };
 use aibui_desktop_lib::{AppState, JOB_EVENT_NAME, TauriEventSink, register_commands};
 use async_trait::async_trait;
@@ -1038,4 +1038,249 @@ fn list_jobs_supports_multi_word_and_prompt_search_and_returns_file_stem() {
         let names: Vec<&str> = found.iter().filter_map(|j| j["name"].as_str()).collect();
         assert_eq!(names, expected, "Suche nach „{query}“");
     }
+}
+
+fn detailed_row(
+    key: &str,
+    finish: &str,
+    input: u64,
+    output: u64,
+    error: Option<Value>,
+    secs: Option<u64>,
+) -> JobRow {
+    JobRow {
+        key: key.to_string(),
+        prompt: format!("Prompt für {key}"),
+        text: if error.is_some() {
+            String::new()
+        } else {
+            format!("Antwort für {key}")
+        },
+        model: "gemini-4-carbon".to_string(),
+        finish: finish.to_string(),
+        usage: TokenUsage {
+            input,
+            cached: 0,
+            thinking: 0,
+            output,
+            tool: 0,
+            raw: Value::Null,
+        },
+        error,
+        secs,
+        files: Vec::new(),
+    }
+}
+
+fn assert_batch_row_details(rows: &[Value]) {
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        json!([
+            rows[0]["finish_notice"],
+            rows[0]["error"],
+            rows[0]["secs"],
+            rows[0]["files"][0]["size"]
+        ]),
+        json!([null, null, 12, 2048])
+    );
+
+    let max_notice = &rows[1]["finish_notice"];
+    assert!(
+        max_notice["warning"]
+            .as_str()
+            .unwrap()
+            .contains("Abgeschnitten")
+    );
+    let hint = max_notice["hint"].as_str().expect("Hintergrund-Hinweis");
+    assert!(hint.contains("Hintergrund"));
+    assert!(hint.contains("32.768"));
+    assert_eq!(json!([rows[1]["error"], rows[1]["secs"]]), json!([null, 0]));
+
+    assert_eq!(
+        json!([
+            rows[2]["error"],
+            rows[2]["secs"],
+            rows[2]["finish_notice"]["hint"]
+        ]),
+        json!([{ "message": "Interaktion 404" }, null, null])
+    );
+    assert!(
+        rows[2]["finish_notice"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("FAILED")
+    );
+}
+
+fn assert_no_cost_breakdown(dto: &Value) {
+    assert!(dto["estimated_total_usd"].is_null());
+    assert!(dto["comparison_label"].is_null());
+    assert!(dto["comparison_usd"].is_null());
+    assert_eq!(dto["rows_usd"], json!({}));
+}
+
+#[test]
+fn list_jobs_serializes_batch_costs_and_row_details() {
+    let h = Harness::new();
+
+    let mut first = detailed_row("prompt-1", "STOP", 1_000_000, 1_000_000, None, Some(12));
+    first.files.push(RowFile {
+        id: "file-1".to_string(),
+        name: Some("diagramm.png".to_string()),
+        path: None,
+        size: Some(2048),
+        error: None,
+    });
+    let second = detailed_row("prompt-2", "MAX_TOKENS", 10, 1, None, Some(0));
+    let third = detailed_row(
+        "prompt-3",
+        "FAILED",
+        0,
+        0,
+        Some(json!({ "message": "Interaktion 404" })),
+        None,
+    );
+
+    let mut job = sample_job(
+        "batches/detail-batch",
+        JobStatus::Succeeded,
+        vec![first, second, third],
+    );
+    job.created = "2026-12-19T19:30:00".to_string();
+    job.prompts = BTreeMap::from([
+        ("prompt-1".to_string(), "Erste Frage".to_string()),
+        ("prompt-2".to_string(), "Zweite Frage".to_string()),
+        ("prompt-3".to_string(), "Dritte Frage".to_string()),
+    ]);
+    h.insert_job(&job);
+
+    let listed: Vec<Value> = h
+        .invoke("list_jobs", json!({ "search": null }))
+        .expect("list_jobs sollte gelingen");
+    assert_eq!(listed.len(), 1);
+    let dto = &listed[0];
+
+    assert_eq!(
+        json!([
+            dto["estimated_total_usd"],
+            dto["comparison_label"],
+            dto["comparison_usd"],
+            dto["rows_usd"]
+        ]),
+        json!([
+            "12.000030",
+            "Im Hintergrund-Modus",
+            "24.00006",
+            { "prompt-1": "12.0", "prompt-2": "0.000030" }
+        ])
+    );
+    assert_batch_row_details(dto["rows"].as_array().expect("rows-Array"));
+}
+
+#[test]
+fn list_jobs_serializes_background_comparison_and_notices() {
+    let h = Harness::new();
+
+    let mut bg = sample_job(
+        "batches/bg-1",
+        JobStatus::Succeeded,
+        vec![
+            detailed_row(
+                "prompt-1",
+                "MAX_TOKENS",
+                1_000_000,
+                1_000_000,
+                None,
+                Some(45),
+            ),
+            detailed_row("prompt-2", "SAFETY", 0, 0, Some(json!("Blockiert")), None),
+        ],
+    );
+    bg.mode = ExecutionMode::Background;
+    bg.created = "2026-12-19T19:30:00".to_string();
+    h.insert_job(&bg);
+
+    let listed: Vec<Value> = h
+        .invoke("list_jobs", json!({ "search": null }))
+        .expect("list_jobs sollte gelingen");
+    assert_eq!(listed.len(), 1);
+    let bg_dto = &listed[0];
+
+    assert_eq!(
+        json!([
+            bg_dto["estimated_total_usd"],
+            bg_dto["comparison_label"],
+            bg_dto["comparison_usd"],
+            bg_dto["rows_usd"]
+        ]),
+        json!(["24", "Als Batch", "12.0", { "prompt-1": "24" }])
+    );
+    assert_eq!(
+        json!([
+            bg_dto["rows"][0]["secs"],
+            bg_dto["rows"][0]["finish_notice"]["hint"]
+        ]),
+        json!([45, null])
+    );
+    assert_eq!(
+        json!([
+            bg_dto["rows"][1]["error"],
+            bg_dto["rows"][1]["finish_notice"]["hint"]
+        ]),
+        json!(["Blockiert", null])
+    );
+    assert!(
+        bg_dto["rows"][1]["finish_notice"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("SAFETY")
+    );
+}
+
+#[test]
+fn list_jobs_omits_costs_for_unknown_model_empty_rows_and_openai_comparison() {
+    let h = Harness::new();
+
+    let mut unknown_row = detailed_row("prompt-1", "STOP", 100, 50, None, None);
+    unknown_row.model = "unbekanntes-modell".to_string();
+    let mut unknown = sample_job(
+        "batches/unknown-model",
+        JobStatus::Succeeded,
+        vec![unknown_row],
+    );
+    unknown.model = "unbekanntes-modell".to_string();
+    h.insert_job(&unknown);
+
+    let empty = sample_job("batches/empty-rows", JobStatus::Running, Vec::new());
+    h.insert_job(&empty);
+
+    let mut openai_row = detailed_row("prompt-1", "MAX_TOKENS", 100_000, 50_000, None, Some(7));
+    openai_row.model = "gpt-6.3-astra".to_string();
+    let mut openai = sample_job("batches/openai-1", JobStatus::Succeeded, vec![openai_row]);
+    openai.provider = Provider::OpenAi;
+    openai.model = "gpt-6.3-astra".to_string();
+    h.insert_job(&openai);
+
+    let listed: Vec<Value> = h
+        .invoke("list_jobs", json!({ "search": null }))
+        .expect("list_jobs sollte gelingen");
+    let find = |name: &str| listed.iter().find(|j| j["name"] == name).unwrap();
+
+    assert_no_cost_breakdown(find("batches/unknown-model"));
+
+    let empty_dto = find("batches/empty-rows");
+    assert_no_cost_breakdown(empty_dto);
+    assert_eq!(empty_dto["rows"], json!([]));
+
+    let openai_dto = find("batches/openai-1");
+    assert!(openai_dto["estimated_total_usd"].is_string());
+    assert!(openai_dto["rows_usd"]["prompt-1"].is_string());
+    assert_eq!(
+        json!([
+            openai_dto["comparison_label"],
+            openai_dto["comparison_usd"],
+            openai_dto["rows"][0]["finish_notice"]["hint"]
+        ]),
+        json!([null, null, null])
+    );
 }

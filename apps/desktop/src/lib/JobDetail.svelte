@@ -316,9 +316,7 @@
     {/if}
     <div class="muted" style="margin-top: 4px;">
       Eingabe-Token gesamt: {formatInteger(tokenTotals.input)}, davon aus dem Cache:
-      {formatInteger(tokenTotals.cached)}{#if tokenTotals.cachePercent !== null}
-        ({tokenTotals.cachePercent} %)
-      {/if}{#if tokenTotals.tool > 0}, dazu Werkzeug-Eingabe: {formatInteger(tokenTotals.tool)}{/if}
+      {formatInteger(tokenTotals.cached)}{#if tokenTotals.cachePercent !== null}{' '}({tokenTotals.cachePercent} %){/if}{#if tokenTotals.tool > 0}, dazu Werkzeug-Eingabe: {formatInteger(tokenTotals.tool)}{/if}
     </div>
   </div>
 {/if}
@@ -363,11 +361,7 @@
       <p class="muted" style="margin: 0;">
         Token: In {formatInteger(row.usage.input)} · Cache {formatInteger(row.usage.cached)} · Denk
         {formatInteger(row.usage.thinking)} · Out {formatInteger(row.usage.output)} · Tool
-        {formatInteger(row.usage.tool)}{#if costText}
-          · ca. {costText} USD
-        {/if}{#if row.secs !== null}
-          · Dauer {formatDuration(row.secs)}
-        {/if}
+        {formatInteger(row.usage.tool)}{#if costText}{' '}· ca. {costText} USD{/if}{#if row.secs !== null}{' '}· Dauer {formatDuration(row.secs)}{/if}
       </p>
       {#if !isDemo}
         <button
