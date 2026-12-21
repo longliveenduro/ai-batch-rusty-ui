@@ -785,9 +785,9 @@ pub fn estimate_batch_factor() -> &'static str {
       {/if}
 
       {#if activeTab === 'new'}
-        <div class="card">
+        <div class="card new-request-card">
           <h2>Neue Anfrage ({currentProvider?.display_name ?? selectedProvider})</h2>
-          <p class="muted" style="margin-top: 0;">
+          <p class="muted" style="margin: 0;">
             Stabile Prefix-Reihenfolge: <code>[Systemanweisung] → [Dateien] → [Prompt]</code>.
             {currentProvider?.batch_window ?? ''}
           </p>
@@ -805,7 +805,7 @@ pub fn estimate_batch_factor() -> &'static str {
             <textarea id="system-input" rows="2" bind:value={systemPrompt}></textarea>
           </div>
 
-          <div class="field" style="margin-top: 14px;">
+          <div class="field prompt-field" style="margin-top: 14px;">
             <label for="prompts-input">
               Prompts (mehrere mit <code>---</code> auf eigener Zeile trennen · {promptCount} erkannt)
             </label>
@@ -897,7 +897,7 @@ pub fn estimate_batch_factor() -> &'static str {
         </div>
       {:else if activeTab === 'jobs'}
         <div class="jobs-layout">
-          <div class="card">
+          <div class="card jobs-list-card">
             <h3>Verlauf</h3>
             <div class="field" style="margin-bottom: 10px;">
               <input
@@ -912,7 +912,7 @@ pub fn estimate_batch_factor() -> &'static str {
                 Treffer: {storedJobs.length} von {Math.max(totalJobCount, storedJobs.length)} Einträgen.
               </p>
             {/if}
-            <div style="display: flex; flex-direction: column; gap: 8px;">
+            <div class="jobs-list-scroll">
               {#each visibleJobs as job (job.name)}
                 <button
                   type="button"
@@ -929,32 +929,32 @@ pub fn estimate_batch_factor() -> &'static str {
                   </span>
                 </button>
               {/each}
-            </div>
-            {#if noSearchMatches}
-              <div class="notice" style="margin-top: 10px;">
-                <p style="margin: 0 0 8px;">
-                  Kein Eintrag passt zu „{searchQuery.trim()}“.
+              {#if noSearchMatches}
+                <div class="notice" style="margin-top: 0;">
+                  <p style="margin: 0 0 8px;">
+                    Kein Eintrag passt zu „{searchQuery.trim()}“.
+                  </p>
+                  <button
+                    type="button"
+                    class="btn"
+                    onclick={() => {
+                      searchQuery = '';
+                      void refreshJobs();
+                    }}
+                  >
+                    Suche zurücksetzen
+                  </button>
+                </div>
+              {:else if isShowingDemo}
+                <p class="muted" style="margin: 2px 0 0;">
+                  Noch keine Einträge in SQLite – starte einen Lauf oder importiere eine bestehende
+                  <code>batch_jobs.json</code> im Tab „Import & Einstellungen“.
                 </p>
-                <button
-                  type="button"
-                  class="btn"
-                  onclick={() => {
-                    searchQuery = '';
-                    void refreshJobs();
-                  }}
-                >
-                  Suche zurücksetzen
-                </button>
-              </div>
-            {:else if isShowingDemo}
-              <p class="muted" style="margin-top: 10px;">
-                Noch keine Einträge in SQLite – starte einen Lauf oder importiere eine bestehende
-                <code>batch_jobs.json</code> im Tab „Import & Einstellungen“.
-              </p>
-            {/if}
+              {/if}
+            </div>
           </div>
 
-          <div class="card">
+          <div class="card job-detail-card">
             {#if selectedJob}
               <JobDetail
                 job={selectedJob}
