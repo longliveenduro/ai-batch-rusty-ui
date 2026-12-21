@@ -165,3 +165,138 @@ describe('JobDetail', () => {
     expect(screen.getAllByRole('button', { name: 'Gespräch fortsetzen' })[0]).toBeDisabled();
   });
 });
+
+describe('JobDetail – Titel- & Beschreibungsbearbeitung', () => {
+  it('blendet den Bearbeiten-Button im Demo-Modus aus und sperrt ihn bei submitting', () => {
+    const { rerender } = render(JobDetail, baseProps({ isDemo: true }));
+    expect(screen.queryByRole('button', { name: 'Name und Beschreibung' })).not.toBeInTheDocument();
+
+    void rerender(baseProps({ job: makeJobEntry({ status: 'submitting' }) }));
+    expect(screen.getByRole('button', { name: 'Name und Beschreibung' })).toBeDisabled();
+  });
+
+  it('öffnet und schließt den Editor und setzt Felder beim Jobwechsel zurück', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      JobDetail,
+      baseProps({
+        job: makeJobEntry({
+          name: 'batches/edit-1',
+          label: 'Erster Titel',
+          description: 'Erste Notiz',
+        }),
+      }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Name und Beschreibung' }));
+    const labelInput = screen.getByLabelText('Name');
+    const descriptionInput = screen.getByLabelText('Beschreibung (optional)');
+    expect(labelInput).toHaveValue('Erster Titel');
+    expect(descriptionInput).toHaveValue('Erste Notiz');
+
+    await user.click(screen.getByRole('button', { name: 'Schließen' }));
+    expect(screen.queryByLabelText('Name')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Name und Beschreibung' }));
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Verworfener Entwurf');
+
+    await rerender(
+      baseProps({
+        job: makeJobEntry({
+          name: 'batches/edit-2',
+          label: 'Zweiter Titel',
+          description: null,
+        }),
+      }),
+    );
+    expect(screen.queryByLabelText('Name')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Name und Beschreibung' }));
+    expect(screen.getByLabelText('Name')).toHaveValue('Zweiter Titel');
+    expect(screen.getByLabelText('Beschreibung (optional)')).toHaveValue('');
+  });
+
+  it('speichert Titel/Beschreibung, schützt leere Titel und synchronisiert externe Updates', async () => {
+    const user = userEvent.setup();
+    const onUpdateDetails = vi.fn();
+    const { rerender } = render(
+      JobDetail,
+      baseProps({
+        job: makeJobEntry({
+          name: 'batches/edit-1',
+          label: 'Alter Titel',
+          description: 'Alte Notiz',
+        }),
+        onUpdateDetails,
+      }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Name und Beschreibung' }));
+    const labelInput = screen.getByLabelText('Name');
+    const descriptionInput = screen.getByLabelText('Beschreibung (optional)');
+
+    await user.clear(labelInput);
+    await user.type(labelInput, 'Neuer Titel');
+    await user.clear(descriptionInput);
+    await user.type(descriptionInput, 'Neue Notiz');
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(onUpdateDetails).toHaveBeenLastCalledWith('batches/edit-1', 'Neuer Titel', 'Neue Notiz');
+
+    // Nach persistiertem Update synchronisieren externe Änderungen beide Felder
+    await rerender(
+      baseProps({
+        job: makeJobEntry({
+          name: 'batches/edit-1',
+          label: 'Neuer Titel',
+          description: 'Neue Notiz',
+        }),
+        onUpdateDetails,
+      }),
+    );
+    await rerender(
+      baseProps({
+        job: makeJobEntry({
+          name: 'batches/edit-1',
+          label: 'Extern aktualisiert',
+          description: 'Externe Notiz',
+        }),
+        onUpdateDetails,
+      }),
+    );
+    expect(labelInput).toHaveValue('Extern aktualisiert');
+    expect(descriptionInput).toHaveValue('Externe Notiz');
+
+    // Leerer/Whitespace-Titel wird sofort im Eingabefeld auf den bisherigen Wert zurückgesetzt
+    await user.clear(labelInput);
+    await user.type(labelInput, '   ');
+    await user.clear(descriptionInput);
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(onUpdateDetails).toHaveBeenLastCalledWith('batches/edit-1', '   ', '');
+    expect(labelInput).toHaveValue('Extern aktualisiert');
+  });
+
+  it('steuert „Name aus dem Prompt erzeugen“ anhand von geminiKeyConfigured und actionBusy', async () => {
+    const user = userEvent.setup();
+    const onGenerateLabel = vi.fn();
+    const { rerender } = render(
+      JobDetail,
+      baseProps({ geminiKeyConfigured: false, onGenerateLabel }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Name und Beschreibung' }));
+    const generateBtn = screen.getByRole('button', { name: 'Name aus dem Prompt erzeugen' });
+    expect(generateBtn).toBeDisabled();
+    expect(generateBtn).toHaveAttribute('title', expect.stringMatching(/Gemini API-Key/));
+    expect(screen.getByText(/Für das Erzeugen fehlt der Gemini API-Key/)).toBeInTheDocument();
+
+    await rerender(baseProps({ geminiKeyConfigured: true, onGenerateLabel }));
+    expect(generateBtn).toBeEnabled();
+    expect(screen.queryByText(/Für das Erzeugen fehlt der Gemini API-Key/)).not.toBeInTheDocument();
+    await user.click(generateBtn);
+    expect(onGenerateLabel).toHaveBeenCalledWith('batches/test-1');
+
+    await rerender(baseProps({ geminiKeyConfigured: true, actionBusy: true, onGenerateLabel }));
+    expect(generateBtn).toBeDisabled();
+  });
+});
