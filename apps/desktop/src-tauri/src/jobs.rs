@@ -9,7 +9,7 @@ use aibui_core::{
 };
 use tauri::{AppHandle, Emitter, State};
 
-use crate::AppState;
+use crate::{AppState, JobEntryDto, job_to_dto};
 
 /// Name des Tauri-Events für Live-Updates aus dem Hintergrund-Runner.
 pub const JOB_EVENT_NAME: &str = "job-event";
@@ -96,4 +96,35 @@ pub fn continue_job_conversation(
     let entry = load_job_entry(state.inner(), &name)?;
     continue_conversation(&entry, &row_key, Path::is_file)
         .ok_or_else(|| "Für diese Zeile liegt noch keine Antwort zum Fortsetzen vor.".to_string())
+}
+
+/// Speichert Titel und Beschreibung eines Jobs in SQLite (leerer Titel behält den bisherigen Wert).
+#[tauri::command]
+pub fn update_job_details(
+    name: String,
+    label: String,
+    description: String,
+    state: State<'_, AppState>,
+    runner: State<'_, Arc<JobRunner>>,
+) -> Result<JobEntryDto, String> {
+    let updated = runner
+        .update_job_details(&name, &label, &description)
+        .map_err(|err| err.to_string())?;
+    Ok(job_to_dto(&state.prices, updated))
+}
+
+/// Erzeugt nachträglich einen Titel aus den Prompts des Eintrags (ohne die Beschreibung zu ändern).
+#[tauri::command]
+pub async fn generate_job_label(
+    name: String,
+    name_model: String,
+    name_think: String,
+    state: State<'_, AppState>,
+    runner: State<'_, Arc<JobRunner>>,
+) -> Result<JobEntryDto, String> {
+    let updated = runner
+        .generate_job_label(&name, &name_model, &name_think)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(job_to_dto(&state.prices, updated))
 }

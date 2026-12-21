@@ -5,12 +5,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use aibui_core::{
-    ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, CoreError,
-    ExecutionMode, JobEntry, JobEvent, JobEventSink, JobRow, JobRunner, JobStatus, JobStore,
-    Provider, ProviderFactory, StartJobRequest, TokenUsage, UploadedFile, continue_conversation,
-    reuse_inputs,
+    ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult, BatchProvider,
+    BatchStartRequest, CoreError, ExecutionMode, JobEntry, JobEvent, JobEventSink, JobNamer,
+    JobRow, JobRunner, JobStatus, JobStore, LabelChoice, Provider, ProviderFactory,
+    StartJobRequest, TokenUsage, UploadedFile, choose_label, continue_conversation, reuse_inputs,
 };
 use async_trait::async_trait;
+use chrono::Local;
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -19,6 +20,7 @@ struct FakeState {
     start_error: Option<String>,
     poll_results: VecDeque<Result<BatchPollResult, CoreError>>,
     uploaded: Vec<String>,
+    started_labels: Vec<String>,
     cancelled: Vec<String>,
     poll_calls: usize,
     poll_gate: Option<(Arc<Notify>, Arc<Notify>)>,
@@ -58,13 +60,14 @@ impl BatchProvider for FakeBatchProvider {
     }
 
     async fn start_batch(&self, request: BatchStartRequest) -> Result<BatchJobHandle, CoreError> {
-        let guard = self.state.lock().unwrap();
+        let mut guard = self.state.lock().unwrap();
         if let Some(err) = guard.start_error.clone() {
             return Err(CoreError::Provider {
                 provider: "Gemini".to_string(),
                 message: err,
             });
         }
+        guard.started_labels.push(request.label.clone());
         let prompts = request
             .prompts
             .iter()
@@ -110,9 +113,58 @@ impl BatchProvider for FakeBatchProvider {
     }
 }
 
+#[derive(Default)]
+struct FakeNamerState {
+    result: Option<Result<String, CoreError>>,
+    calls: Vec<(Vec<String>, AutoNameConfig)>,
+}
+
+struct FakeNamer {
+    state: Arc<Mutex<FakeNamerState>>,
+}
+
+#[async_trait]
+impl JobNamer for FakeNamer {
+    async fn choose_job_label(
+        &self,
+        typed: &str,
+        provider: Provider,
+        mode: ExecutionMode,
+        prompts: &[String],
+        auto_enabled: bool,
+        config: &AutoNameConfig,
+    ) -> LabelChoice {
+        let generator = || self.generate_job_name(prompts, config);
+        choose_label(
+            typed,
+            provider,
+            mode,
+            Local::now(),
+            auto_enabled,
+            Some(generator),
+        )
+        .await
+    }
+
+    async fn generate_job_name(
+        &self,
+        prompts: &[String],
+        config: &AutoNameConfig,
+    ) -> Result<String, CoreError> {
+        let mut guard = self.state.lock().unwrap();
+        guard.calls.push((prompts.to_vec(), config.clone()));
+        match guard.result.take() {
+            Some(res) => res,
+            None => Ok("Erzeugter Titel".to_string()),
+        }
+    }
+}
+
 struct FakeFactory {
     provider: Arc<FakeBatchProvider>,
     fail_with: Mutex<Option<String>>,
+    namer: Mutex<Option<Arc<dyn JobNamer>>>,
+    namer_error: Mutex<Option<String>>,
 }
 
 impl ProviderFactory for FakeFactory {
@@ -126,6 +178,16 @@ impl ProviderFactory for FakeFactory {
             return Err(CoreError::Validation(msg));
         }
         Ok(Arc::clone(&self.provider) as Arc<dyn BatchProvider>)
+    }
+
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        if let Some(msg) = self.namer_error.lock().unwrap().clone() {
+            return Err(CoreError::Provider {
+                provider: "Gemini".to_string(),
+                message: msg,
+            });
+        }
+        Ok(self.namer.lock().unwrap().clone())
     }
 }
 
@@ -157,6 +219,41 @@ fn setup(store: JobStore, data_dir: &Path) -> TestHarness {
     let factory = Arc::new(FakeFactory {
         provider,
         fail_with: Mutex::new(None),
+        namer: Mutex::new(None),
+        namer_error: Mutex::new(None),
+    });
+    let sink = Arc::new(CollectingSink::default());
+    let runner = Arc::new(JobRunner::new(
+        Arc::clone(&store),
+        factory,
+        Arc::clone(&sink) as Arc<dyn JobEventSink>,
+        ArtifactStore::new(data_dir),
+    ));
+    TestHarness {
+        runner,
+        store,
+        state,
+        sink,
+    }
+}
+
+fn setup_with_namer(
+    store: JobStore,
+    data_dir: &Path,
+    namer: Option<Arc<dyn JobNamer>>,
+    namer_error: Option<String>,
+) -> TestHarness {
+    let store = Arc::new(Mutex::new(store));
+    let state = Arc::new(Mutex::new(FakeState::default()));
+    let provider = Arc::new(FakeBatchProvider {
+        provider: Provider::Gemini,
+        state: Arc::clone(&state),
+    });
+    let factory = Arc::new(FakeFactory {
+        provider,
+        fail_with: Mutex::new(None),
+        namer: Mutex::new(namer),
+        namer_error: Mutex::new(namer_error),
     });
     let sink = Arc::new(CollectingSink::default());
     let runner = Arc::new(JobRunner::new(
@@ -186,6 +283,9 @@ fn sample_request(file_paths: Vec<String>) -> StartJobRequest {
         max_out: 32_768,
         cache: false,
         code: true,
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
     }
 }
 
@@ -606,4 +706,459 @@ async fn rejects_openai_and_handles_cancel_reuse_and_continue() {
     assert!(continued.prompts_text.contains("Erste Antwort"));
     assert!(continued.prompts_text.contains("[Mein neuer Prompt]"));
     assert!(continued.note.contains("1 Runde(n)"));
+}
+
+#[tokio::test]
+async fn auto_names_empty_label_on_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let namer_state = Arc::new(Mutex::new(FakeNamerState {
+        result: Some(Ok("Kapitel 3 einfach erklärt".to_string())),
+        calls: Vec::new(),
+    }));
+    let namer = Arc::new(FakeNamer {
+        state: Arc::clone(&namer_state),
+    });
+    let TestHarness {
+        runner,
+        store,
+        state,
+        sink,
+    } = setup_with_namer(
+        JobStore::open_in_memory().unwrap(),
+        dir.path(),
+        Some(namer),
+        None,
+    );
+
+    let mut req = sample_request(Vec::new());
+    req.label = "   ".to_string();
+    req.auto_name = true;
+    req.name_model = "gemini-3.8-flash".to_string();
+    req.name_think = "low".to_string();
+    let started = runner.start(req).await.unwrap();
+    let placeholder = started.placeholder.clone();
+    Arc::clone(&runner).submit(started).await;
+
+    let saved = store
+        .lock()
+        .unwrap()
+        .get_job("batches/fake-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.label, "Kapitel 3 einfach erklärt");
+    assert_eq!(
+        state.lock().unwrap().started_labels,
+        vec!["Kapitel 3 einfach erklärt"]
+    );
+    let calls = namer_state.lock().unwrap().calls.clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1.model, "gemini-3.8-flash");
+    assert_eq!(calls[0].1.thinking_level, "low");
+
+    let events = sink.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        JobEvent::Progress { name, step } if name == &placeholder && step.contains("Erzeuge den Namen")
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        JobEvent::LabelChosen {
+            name,
+            previous_name,
+            label,
+            generated: true,
+            warning: None,
+        } if name == "batches/fake-1"
+            && previous_name.as_deref() == Some(placeholder.as_str())
+            && label == "Kapitel 3 einfach erklärt"
+    )));
+}
+
+#[tokio::test]
+async fn skips_auto_naming_when_typed_or_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let namer_state = Arc::new(Mutex::new(FakeNamerState::default()));
+    let namer = Arc::new(FakeNamer {
+        state: Arc::clone(&namer_state),
+    });
+    let TestHarness {
+        runner,
+        store,
+        state: _state,
+        sink,
+    } = setup_with_namer(
+        JobStore::open_in_memory().unwrap(),
+        dir.path(),
+        Some(namer),
+        None,
+    );
+
+    let mut typed = sample_request(Vec::new());
+    typed.label = "  Eigener Name  ".to_string();
+    typed.auto_name = true;
+    let started_typed = runner.start(typed).await.unwrap();
+    Arc::clone(&runner).submit(started_typed).await;
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .get_job("batches/fake-1")
+            .unwrap()
+            .unwrap()
+            .label,
+        "Eigener Name"
+    );
+
+    let mut disabled = sample_request(Vec::new());
+    disabled.label = String::new();
+    disabled.auto_name = false;
+    let started_disabled = runner.start(disabled).await.unwrap();
+    Arc::clone(&runner).submit(started_disabled).await;
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .get_job("batches/fake-1")
+            .unwrap()
+            .unwrap()
+            .label
+            .starts_with("gemini-")
+    );
+    assert!(namer_state.lock().unwrap().calls.is_empty());
+    assert!(
+        !sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, JobEvent::LabelChosen { .. }))
+    );
+}
+
+async fn run_auto_named_and_find_warning(
+    namer: Option<Arc<dyn JobNamer>>,
+    namer_error: Option<String>,
+) -> (JobEntry, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let TestHarness {
+        runner,
+        store,
+        state: _state,
+        sink,
+    } = setup_with_namer(
+        JobStore::open_in_memory().unwrap(),
+        dir.path(),
+        namer,
+        namer_error,
+    );
+    let mut req = sample_request(Vec::new());
+    req.label = String::new();
+    req.auto_name = true;
+    let started = runner.start(req).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+    let saved = store
+        .lock()
+        .unwrap()
+        .get_job("batches/fake-1")
+        .unwrap()
+        .unwrap();
+    let warning = sink.events.lock().unwrap().iter().find_map(|e| match e {
+        JobEvent::LabelChosen {
+            generated: false,
+            warning: Some(w),
+            ..
+        } => Some(w.clone()),
+        _ => None,
+    });
+    (saved, warning)
+}
+
+#[tokio::test]
+async fn auto_naming_failures_and_missing_key_never_block_job_start() {
+    let (no_key_job, no_key_warning) = run_auto_named_and_find_warning(None, None).await;
+    assert_eq!(no_key_job.status, JobStatus::Running);
+    assert!(no_key_job.label.starts_with("gemini-"));
+    assert!(no_key_warning.is_none());
+
+    let err_namer = Arc::new(FakeNamer {
+        state: Arc::new(Mutex::new(FakeNamerState {
+            result: Some(Err(CoreError::Http(
+                "429 Fehler mit AQ.AbCdEfGhIjKlMnOpQrStUvWxYz0123456".to_string(),
+            ))),
+            calls: Vec::new(),
+        })),
+    });
+    let (err_job, err_warning) = run_auto_named_and_find_warning(Some(err_namer), None).await;
+    assert_eq!(err_job.status, JobStatus::Running);
+    assert!(err_job.label.starts_with("gemini-"));
+    let warning = err_warning.expect("Warnung erwartet");
+    assert!(warning.contains("429"));
+    assert!(!warning.contains("AbCdEfGhIjKlMnOpQrStUvWxYz"));
+
+    let empty_namer = Arc::new(FakeNamer {
+        state: Arc::new(Mutex::new(FakeNamerState {
+            result: Some(Ok("   ".to_string())),
+            calls: Vec::new(),
+        })),
+    });
+    let (empty_job, empty_warning) = run_auto_named_and_find_warning(Some(empty_namer), None).await;
+    assert_eq!(empty_job.status, JobStatus::Running);
+    assert!(empty_warning.unwrap().contains("keinen Namen"));
+
+    let (factory_job, factory_warning) =
+        run_auto_named_and_find_warning(None, Some("Keyring nicht erreichbar".to_string())).await;
+    assert_eq!(factory_job.status, JobStatus::Running);
+    assert!(
+        factory_warning
+            .unwrap()
+            .contains("Keyring nicht erreichbar")
+    );
+}
+
+#[tokio::test]
+async fn updates_job_details_and_rejects_submitting_or_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let TestHarness {
+        runner,
+        store: _store,
+        state: _state,
+        sink,
+    } = setup_with_namer(JobStore::open_in_memory().unwrap(), dir.path(), None, None);
+
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    let placeholder = started.placeholder.clone();
+    assert!(
+        runner
+            .update_job_details(&placeholder, "Neu", "Notiz")
+            .unwrap_err()
+            .to_string()
+            .contains("läuft noch")
+    );
+    Arc::clone(&runner).submit(started).await;
+    assert!(
+        runner
+            .update_job_details("batches/fehlt", "X", "Y")
+            .is_err()
+    );
+
+    let updated = runner
+        .update_job_details(
+            "batches/fake-1",
+            "  Kapitel 3   für  Frau Müller ",
+            " Zweite Fassung\n",
+        )
+        .unwrap();
+    assert_eq!(updated.label, "Kapitel 3 für Frau Müller");
+    assert_eq!(updated.description.as_deref(), Some("Zweite Fassung"));
+
+    let cleared = runner
+        .update_job_details("batches/fake-1", "   ", "  ")
+        .unwrap();
+    assert_eq!(cleared.label, "Kapitel 3 für Frau Müller");
+    assert!(cleared.description.is_none());
+
+    assert!(sink.events.lock().unwrap().iter().any(|e| matches!(
+        e,
+        JobEvent::Updated { name, previous_name: None, .. } if name == "batches/fake-1"
+    )));
+}
+
+#[tokio::test]
+async fn generates_label_in_prompt_order_and_preserves_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let namer_state = Arc::new(Mutex::new(FakeNamerState {
+        result: Some(Ok("Fristen auflisten".to_string())),
+        calls: Vec::new(),
+    }));
+    let namer = Arc::new(FakeNamer {
+        state: Arc::clone(&namer_state),
+    });
+    let TestHarness {
+        runner,
+        store,
+        state: _state,
+        sink: _sink,
+    } = setup_with_namer(
+        JobStore::open_in_memory().unwrap(),
+        dir.path(),
+        Some(namer),
+        None,
+    );
+
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+    {
+        let mut guard = store.lock().unwrap();
+        let mut entry = guard.get_job("batches/fake-1").unwrap().unwrap();
+        entry.prompts = BTreeMap::from([
+            ("prompt-10".to_string(), "Zehnte Frage".to_string()),
+            ("prompt-2".to_string(), "Zweite Frage".to_string()),
+            ("prompt-1".to_string(), "Erste Frage".to_string()),
+        ]);
+        guard.upsert_job(&entry).unwrap();
+    }
+    runner
+        .update_job_details("batches/fake-1", "", "Bleibt stehen")
+        .unwrap();
+
+    let generated = runner
+        .generate_job_label("batches/fake-1", "gemini-3.5-flash-lite", "high")
+        .await
+        .unwrap();
+    assert_eq!(generated.label, "Fristen auflisten");
+    assert_eq!(generated.description.as_deref(), Some("Bleibt stehen"));
+    let first_call = namer_state.lock().unwrap().calls[0].clone();
+    assert_eq!(
+        first_call.0,
+        vec!["Erste Frage", "Zweite Frage", "Zehnte Frage"]
+    );
+    assert_eq!(first_call.1.thinking_level, "high");
+
+    namer_state.lock().unwrap().result = Some(Err(CoreError::Http("429 Quota".to_string())));
+    let err = runner
+        .generate_job_label("batches/fake-1", "", "")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("429 Quota"));
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .get_job("batches/fake-1")
+            .unwrap()
+            .unwrap()
+            .label,
+        "Fristen auflisten"
+    );
+
+    namer_state.lock().unwrap().result = Some(Ok("   ".to_string()));
+    let empty_err = runner
+        .generate_job_label("batches/fake-1", "", "")
+        .await
+        .unwrap_err();
+    assert!(empty_err.to_string().contains("keinen Namen"));
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .get_job("batches/fake-1")
+            .unwrap()
+            .unwrap()
+            .label,
+        "Fristen auflisten"
+    );
+
+    let no_key = setup_with_namer(JobStore::open_in_memory().unwrap(), dir.path(), None, None);
+    let started = no_key
+        .runner
+        .start(sample_request(Vec::new()))
+        .await
+        .unwrap();
+    Arc::clone(&no_key.runner).submit(started).await;
+    let missing_err = no_key
+        .runner
+        .generate_job_label("batches/fake-1", "", "")
+        .await
+        .unwrap_err();
+    assert!(missing_err.to_string().contains("Gemini API-Key"));
+}
+
+#[tokio::test]
+async fn cross_provider_naming_uses_gemini_namer_without_blocking_without_key() {
+    struct OpenAiFakeProvider;
+
+    #[async_trait]
+    impl BatchProvider for OpenAiFakeProvider {
+        fn provider(&self) -> Provider {
+            Provider::OpenAi
+        }
+        async fn upload_file(&self, f: &str, _: &[u8], m: &str) -> Result<UploadedFile, CoreError> {
+            Ok(UploadedFile {
+                id: format!("file-{f}"),
+                original_name: f.to_string(),
+                mime_type: m.to_string(),
+                sha256: "abc".to_string(),
+            })
+        }
+        async fn start_batch(&self, req: BatchStartRequest) -> Result<BatchJobHandle, CoreError> {
+            Ok(BatchJobHandle::batch(
+                format!("batch_{}", req.label),
+                req.prompts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (format!("prompt-{}", i + 1), p.clone()))
+                    .collect(),
+            ))
+        }
+        async fn poll_batch(&self, _: &BatchJobHandle) -> Result<BatchPollResult, CoreError> {
+            Ok(BatchPollResult {
+                status: JobStatus::Running,
+                provider_state: "in_progress".to_string(),
+                rows: None,
+                error: None,
+                api_model: None,
+            })
+        }
+        async fn cancel_batch(&self, _: &BatchJobHandle) -> Result<(), CoreError> {
+            Ok(())
+        }
+    }
+
+    struct CrossFactory(Option<Arc<dyn JobNamer>>);
+    impl ProviderFactory for CrossFactory {
+        fn create(&self, _: Provider) -> Result<Arc<dyn BatchProvider>, CoreError> {
+            Ok(Arc::new(OpenAiFakeProvider))
+        }
+        fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
+    let namer_state = Arc::new(Mutex::new(FakeNamerState {
+        result: Some(Ok("Vertrag prüfen".to_string())),
+        calls: Vec::new(),
+    }));
+    let namer: Arc<dyn JobNamer> = Arc::new(FakeNamer {
+        state: Arc::clone(&namer_state),
+    });
+    let runner = Arc::new(JobRunner::new(
+        Arc::clone(&store),
+        Arc::new(CrossFactory(Some(namer))),
+        Arc::new(CollectingSink::default()),
+        ArtifactStore::new(dir.path()),
+    ));
+    let mut entry = JobEntry {
+        name: "batch_alt".to_string(),
+        provider: Provider::OpenAi,
+        mode: ExecutionMode::Batch,
+        label: "openai-20261221-0500".to_string(),
+        model: "gpt-6.3-astra".to_string(),
+        files: Vec::new(),
+        file_paths: Vec::new(),
+        prompts: BTreeMap::from([("prompt-1".to_string(), "Prüfe den Vertrag".to_string())]),
+        system: String::new(),
+        think: "Standard".to_string(),
+        max_out: 32_768,
+        cache: None,
+        code: None,
+        interactions: None,
+        description: None,
+        created: "2026-12-21T05:00:00".to_string(),
+        status: JobStatus::Succeeded,
+        provider_state: None,
+        api_model: None,
+        error: None,
+        rows: Vec::new(),
+    };
+    store.lock().unwrap().upsert_job(&entry).unwrap();
+
+    // Auch für OpenAI-Jobs nutzt generate_job_label den Gemini-Namer.
+    entry = runner
+        .generate_job_label("batch_alt", "gemini-3.5-flash-lite", "medium")
+        .await
+        .unwrap();
+    assert_eq!(entry.label, "Vertrag prüfen");
+    assert_eq!(namer_state.lock().unwrap().calls.len(), 1);
 }

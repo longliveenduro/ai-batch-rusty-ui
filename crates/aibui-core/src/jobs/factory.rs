@@ -6,15 +6,43 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use async_trait::async_trait;
+
 use crate::CoreError;
 use crate::file_cache::FileCacheStore;
 use crate::gemini::GeminiProvider;
-use crate::provider::{BatchProvider, Provider};
+use crate::naming::{AutoNameConfig, LabelChoice};
+use crate::provider::{BatchProvider, ExecutionMode, Provider};
 use crate::secrets::SecretStore;
+
+/// Schnittstelle zum Erzeugen kurzer Verlaufstitel aus Prompts (austauschbar in Tests).
+#[async_trait]
+pub trait JobNamer: Send + Sync {
+    async fn choose_job_label(
+        &self,
+        typed: &str,
+        provider: Provider,
+        mode: ExecutionMode,
+        prompts: &[String],
+        auto_enabled: bool,
+        config: &AutoNameConfig,
+    ) -> LabelChoice;
+
+    async fn generate_job_name(
+        &self,
+        prompts: &[String],
+        config: &AutoNameConfig,
+    ) -> Result<String, CoreError>;
+}
 
 /// Schnittstelle zum bedarfsweisen Erzeugen eines Anbieters (austauschbar in Tests).
 pub trait ProviderFactory: Send + Sync {
     fn create(&self, provider: Provider) -> Result<Arc<dyn BatchProvider>, CoreError>;
+
+    /// Liefert optional einen Namensgenerator (`Ok(None)`, falls kein Gemini-API-Key hinterlegt ist).
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        Ok(None)
+    }
 }
 
 /// Deutsche Fehlermeldung, wenn für einen Anbieter kein API-Key hinterlegt ist.
@@ -80,6 +108,17 @@ impl<S: SecretStore> ProviderFactory for DefaultProviderFactory<S> {
             }
         }
     }
+
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        let Some((key, _source)) = self.secrets.get_api_key(Provider::Gemini)? else {
+            return Ok(None);
+        };
+        if key.trim().is_empty() {
+            return Ok(None);
+        }
+        let client = GeminiProvider::new(key, Arc::clone(&self.cache), self.data_dir.clone())?;
+        Ok(Some(Arc::new(client)))
+    }
 }
 
 #[cfg(test)]
@@ -124,5 +163,40 @@ mod tests {
 
         let claude_err = factory.create(Provider::Claude).err().unwrap().to_string();
         assert!(claude_err.contains("#5"));
+    }
+
+    #[test]
+    fn creates_namer_only_when_gemini_key_is_present() {
+        struct BlankKeyStore;
+        impl SecretStore for BlankKeyStore {
+            fn get_api_key(
+                &self,
+                _provider: Provider,
+            ) -> Result<Option<(String, crate::KeySource)>, CoreError> {
+                Ok(Some(("   ".to_string(), crate::KeySource::Memory)))
+            }
+            fn set_api_key(&self, _provider: Provider, _value: &str) -> Result<(), CoreError> {
+                Ok(())
+            }
+            fn delete_api_key(&self, _provider: Provider) -> Result<(), CoreError> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let empty = InMemorySecretStore::default();
+        let factory = DefaultProviderFactory::new(empty, make_cache(), dir.path().to_path_buf());
+        assert!(factory.create_namer().unwrap().is_none());
+
+        let factory =
+            DefaultProviderFactory::new(BlankKeyStore, make_cache(), dir.path().to_path_buf());
+        assert!(factory.create_namer().unwrap().is_none());
+
+        let filled = InMemorySecretStore::default();
+        filled
+            .set_api_key(Provider::Gemini, "test-key-123")
+            .unwrap();
+        let factory = DefaultProviderFactory::new(filled, make_cache(), dir.path().to_path_buf());
+        assert!(factory.create_namer().unwrap().is_some());
     }
 }

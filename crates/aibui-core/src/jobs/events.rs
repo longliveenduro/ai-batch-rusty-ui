@@ -23,6 +23,14 @@ pub enum JobEvent {
         gave_up: bool,
         message: String,
     },
+    /// Ergebnis der automatischen Namensvergabe beim Start (erzeugt oder Warnung mit Rückfall).
+    LabelChosen {
+        name: String,
+        previous_name: Option<String>,
+        label: String,
+        generated: bool,
+        warning: Option<String>,
+    },
     /// Job wurde aus dem lokalen Verlauf entfernt.
     Removed { name: String },
 }

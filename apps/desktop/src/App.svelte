@@ -7,6 +7,7 @@
     continueJobConversation,
     deleteApiKey,
     deleteJob,
+    generateJobLabel,
     getApiKeyStatuses,
     getAppInfo,
     getModelPricing,
@@ -19,6 +20,7 @@
     reuseJobInputs,
     setApiKey,
     startJob,
+    updateJobDetails,
     validateFiles,
     type AppInfo,
     type ExecutionMode,
@@ -31,6 +33,14 @@
     type ProviderSpec,
     type ReusedInputs,
   } from './lib/api';
+  import {
+    DEFAULT_NAME_MODEL,
+    NAME_SOURCE_CHARS,
+    NAME_THINK_LEVELS,
+    formatDefaultLabel,
+    loadNamingSettings,
+    saveNamingSettings,
+  } from './lib/naming';
   import { basenameOf, statusLabel, statusTone } from './lib/status';
 
   type TabId = 'new' | 'jobs' | 'settings';
@@ -60,6 +70,7 @@ pub fn estimate_batch_factor() -> &'static str {
     provider: 'gemini',
     mode: 'batch',
     label: 'Vorschau: Rich-Markdown & Artefakt-Karten',
+    file_stem: 'Vorschau- Rich-Markdown & Artefakt-Karten',
     model: 'gemini-4-carbon',
     files: ['architektur.pdf'],
     file_paths: [],
@@ -115,6 +126,13 @@ pub fn estimate_batch_factor() -> &'static str {
   let lastSubmittedName = $state<string | null>(null);
   let submitStatus = $state<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
 
+  const initialNaming = loadNamingSettings();
+
+  // Seitenleiste: Auto-Naming-Einstellungen (im WebView-localStorage gespeichert)
+  let autoName = $state(initialNaming.autoName);
+  let nameModel = $state(initialNaming.nameModel);
+  let nameThink = $state(initialNaming.nameThink);
+
   // Live-Zustände aus Tauri-Events
   let jobProgress = $state<Record<string, string>>({});
   let pollErrors = $state<Record<string, PollErrorInfo>>({});
@@ -122,6 +140,7 @@ pub fn estimate_batch_factor() -> &'static str {
   // Tab „Jobs & Ergebnisse“
   let searchQuery = $state('');
   let storedJobs = $state<JobEntry[]>([]);
+  let totalJobCount = $state(0);
   let selectedJobName = $state<string>(DEMO_JOB.name);
   let jobActionBusy = $state(false);
   let jobActionMessage = $state<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
@@ -139,6 +158,13 @@ pub fn estimate_batch_factor() -> &'static str {
   const currentKeyStatus = $derived(
     keyStatuses.find((k) => k.provider === selectedProvider) ?? null,
   );
+  const geminiKeyConfigured = $derived(
+    Boolean(keyStatuses.find((k) => k.provider === 'gemini')?.configured),
+  );
+  const namingActive = $derived(autoName && geminiKeyConfigured);
+  const nameThinkLevels = $derived(appInfo?.name_think_levels ?? NAME_THINK_LEVELS);
+  const nameSourceChars = $derived(appInfo?.name_source_chars ?? NAME_SOURCE_CHARS);
+  const defaultNameModelPlaceholder = $derived(appInfo?.default_name_model ?? DEFAULT_NAME_MODEL);
   const hasCustomEffort = $derived(
     selectedEffort !== 'Standard' && !(currentModel?.efforts ?? []).includes(selectedEffort),
   );
@@ -165,23 +191,28 @@ pub fn estimate_batch_factor() -> &'static str {
       promptCount > 0 &&
       !starting,
   );
-  const defaultLabelPlaceholder = $derived.by(() => {
-    const prefix =
-      selectedMode === 'background' && currentProvider?.has_background
-        ? `background-${selectedProvider}`
-        : selectedProvider;
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${prefix}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-  });
-  const visibleJobs = $derived(storedJobs.length > 0 ? storedJobs : [DEMO_JOB]);
-  const isShowingDemo = $derived(storedJobs.length === 0);
+  const defaultLabelPlaceholder = $derived(
+    formatDefaultLabel(selectedProvider, selectedMode, Boolean(currentProvider?.has_background)),
+  );
+  const nameFieldPlaceholder = $derived(
+    namingActive ? 'automatisch aus dem Prompt' : defaultLabelPlaceholder,
+  );
+  const hasActiveSearch = $derived(searchQuery.trim().length > 0);
+  const noSearchMatches = $derived(hasActiveSearch && storedJobs.length === 0);
+  const isShowingDemo = $derived(!hasActiveSearch && storedJobs.length === 0);
+  const visibleJobs = $derived(
+    storedJobs.length > 0 ? storedJobs : hasActiveSearch ? [] : [DEMO_JOB],
+  );
   const selectedJob = $derived(
     visibleJobs.find((j) => j.name === selectedJobName) ?? visibleJobs[0] ?? null,
   );
   const lastSubmittedProgress = $derived(
     lastSubmittedName ? jobProgress[lastSubmittedName] : undefined,
   );
+
+  $effect(() => {
+    saveNamingSettings({ autoName, nameModel, nameThink });
+  });
 
   function omitKeys<T>(record: Record<string, T>, ...keys: (string | null | undefined)[]): Record<string, T> {
     const next = { ...record };
@@ -219,11 +250,43 @@ pub fn estimate_batch_factor() -> &'static str {
   }
 
   async function refreshJobs() {
+    const activeQuery = searchQuery.trim();
     const rows = await listJobs(searchQuery);
     storedJobs = rows;
+    if (!activeQuery) {
+      totalJobCount = rows.length;
+    }
     if (rows.length > 0 && !rows.some((j) => j.name === selectedJobName)) {
       selectedJobName = rows[0].name;
-    } else if (rows.length === 0) {
+    } else if (rows.length === 0 && !activeQuery) {
+      selectedJobName = DEMO_JOB.name;
+    }
+  }
+
+  async function refreshJobsKeeping(targetName: string) {
+    const activeQuery = searchQuery.trim();
+    const rows = await listJobs(searchQuery);
+    if (activeQuery && !rows.some((j) => j.name === targetName)) {
+      searchQuery = '';
+      const all = await listJobs('');
+      storedJobs = all;
+      totalJobCount = all.length;
+      if (all.some((j) => j.name === targetName)) {
+        selectedJobName = targetName;
+      } else if (all.length > 0) {
+        selectedJobName = all[0].name;
+      }
+      return;
+    }
+    storedJobs = rows;
+    if (!activeQuery) {
+      totalJobCount = rows.length;
+    }
+    if (rows.some((j) => j.name === targetName)) {
+      selectedJobName = targetName;
+    } else if (rows.length > 0 && !rows.some((j) => j.name === selectedJobName)) {
+      selectedJobName = rows[0].name;
+    } else if (rows.length === 0 && !activeQuery) {
       selectedJobName = DEMO_JOB.name;
     }
   }
@@ -240,18 +303,43 @@ pub fn estimate_batch_factor() -> &'static str {
       };
       return;
     }
+    if (event.kind === 'label_chosen') {
+      const isLast =
+        event.name === lastSubmittedName ||
+        (event.previous_name !== null && event.previous_name === lastSubmittedName);
+      if (isLast) {
+        if (event.warning) {
+          submitStatus = {
+            kind: 'warn',
+            text: `${event.warning} Der Eintrag heißt „${event.label}“. Im Tab „Jobs & Ergebnisse“ lässt sich der Name ändern.`,
+          };
+        } else if (event.generated) {
+          submitStatus = {
+            kind: 'ok',
+            text: `Job gestartet. Name aus dem Prompt erzeugt: „${event.label}“. Im Tab „Jobs & Ergebnisse“ lässt er sich ändern.`,
+          };
+        }
+      }
+      return;
+    }
     if (event.kind === 'updated') {
       if (event.status !== 'submitting') {
         jobProgress = omitKeys(jobProgress, event.name, event.previous_name);
       }
       pollErrors = omitKeys(pollErrors, event.name, event.previous_name);
+      let keepTarget: string | null = null;
       if (event.previous_name && selectedJobName === event.previous_name) {
         selectedJobName = event.name;
+        keepTarget = event.name;
       }
       if (event.previous_name && lastSubmittedName === event.previous_name) {
         lastSubmittedName = event.name;
       }
-      await refreshJobs();
+      if (keepTarget) {
+        await refreshJobsKeeping(keepTarget);
+      } else {
+        await refreshJobs();
+      }
       return;
     }
     if (event.kind === 'removed') {
@@ -336,10 +424,14 @@ pub fn estimate_batch_factor() -> &'static str {
         max_out: Number(maxOutputTokens),
         cache: enablePromptCache,
         code: enableCodeExecution,
+        auto_name: autoName,
+        name_model: nameModel,
+        name_think: nameThink,
       });
       lastSubmittedName = placeholder;
       selectedJobName = placeholder;
       jobLabel = '';
+      searchQuery = '';
       submitStatus = {
         kind: 'ok',
         text: 'Job gestartet. Der Status wird alle 10 Sekunden im Hintergrund geprüft – Tabwechsel unterbrechen nichts.',
@@ -439,6 +531,37 @@ pub fn estimate_batch_factor() -> &'static str {
       await applyReusedInputs(reused);
     } catch (err) {
       jobActionMessage = { kind: 'err', text: String(err) };
+    } finally {
+      jobActionBusy = false;
+    }
+  }
+
+  async function onUpdateJobDetails(name: string, label: string, description: string) {
+    jobActionBusy = true;
+    jobActionMessage = null;
+    try {
+      await updateJobDetails(name, label, description);
+      await refreshJobsKeeping(name);
+      jobActionMessage = { kind: 'ok', text: 'Name und Beschreibung gespeichert.' };
+    } catch (err) {
+      jobActionMessage = { kind: 'err', text: String(err) };
+    } finally {
+      jobActionBusy = false;
+    }
+  }
+
+  async function onGenerateJobLabel(name: string) {
+    jobActionBusy = true;
+    jobActionMessage = null;
+    try {
+      const updated = await generateJobLabel(name, nameModel, nameThink);
+      await refreshJobsKeeping(updated.name);
+      jobActionMessage = {
+        kind: 'ok',
+        text: `Name aus dem Prompt erzeugt: „${updated.label}“.`,
+      };
+    } catch (err) {
+      jobActionMessage = { kind: 'warn', text: String(err) };
     } finally {
       jobActionBusy = false;
     }
@@ -579,6 +702,36 @@ pub fn estimate_batch_factor() -> &'static str {
         Verwaltung im Tab „Import & Einstellungen“.
       </p>
     </div>
+
+    <details class="card sidebar-details" open>
+      <summary>Namen der Einträge</summary>
+      <label class="checkbox-row">
+        <input id="auto-name-checkbox" type="checkbox" bind:checked={autoName} />
+        <span>Name aus dem Prompt erzeugen</span>
+      </label>
+      <div class="field">
+        <label for="name-model-input">Modell für die Namen</label>
+        <input
+          id="name-model-input"
+          type="text"
+          placeholder={defaultNameModelPlaceholder}
+          bind:value={nameModel}
+        />
+      </div>
+      <div class="field">
+        <label for="name-think-select">Denktiefe für die Namen</label>
+        <select id="name-think-select" bind:value={nameThink}>
+          {#each nameThinkLevels as level (level)}
+            <option value={level}>{level}</option>
+          {/each}
+        </select>
+      </div>
+      {#if !geminiKeyConfigured}
+        <p class="muted" style="margin: 0;">
+          Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.
+        </p>
+      {/if}
+    </details>
   </aside>
 
   <main class="main">
@@ -677,13 +830,21 @@ pub fn estimate_batch_factor() -> &'static str {
           </div>
 
           <div class="field" style="margin-top: 14px;">
-            <label for="job-label-input">Name (optional – Auto-Naming folgt in Issue #14)</label>
+            <label for="job-label-input">Name (optional)</label>
             <input
               id="job-label-input"
               type="text"
-              placeholder={defaultLabelPlaceholder}
+              placeholder={nameFieldPlaceholder}
               bind:value={jobLabel}
             />
+            {#if namingActive && selectedProvider !== 'gemini' && !jobLabel.trim()}
+              <p class="muted" style="margin: 0;">
+                Der Name wird mit Gemini erzeugt: Ein Auszug der Prompts (höchstens {nameSourceChars}
+                Zeichen, ohne Dateien) geht dafür an Google, auch bei einem
+                {currentProvider?.display_name ?? selectedProvider}-Lauf. Abschalten: Seitenleiste,
+                „Namen der Einträge“.
+              </p>
+            {/if}
           </div>
 
           {#if currentProvider?.supports_prompt_cache}
@@ -735,11 +896,16 @@ pub fn estimate_batch_factor() -> &'static str {
             <div class="field" style="margin-bottom: 10px;">
               <input
                 type="text"
-                placeholder="Suchen (Name, Modell, Datei)…"
+                placeholder="Suchen (Name, Beschreibung, Prompt, Modell, Datei, ID)…"
                 bind:value={searchQuery}
                 oninput={refreshJobs}
               />
             </div>
+            {#if hasActiveSearch}
+              <p class="muted" style="margin: 0 0 10px;">
+                Treffer: {storedJobs.length} von {Math.max(totalJobCount, storedJobs.length)} Einträgen.
+              </p>
+            {/if}
             <div style="display: flex; flex-direction: column; gap: 8px;">
               {#each visibleJobs as job (job.name)}
                 <button
@@ -758,7 +924,23 @@ pub fn estimate_batch_factor() -> &'static str {
                 </button>
               {/each}
             </div>
-            {#if storedJobs.length === 0}
+            {#if noSearchMatches}
+              <div class="notice" style="margin-top: 10px;">
+                <p style="margin: 0 0 8px;">
+                  Kein Eintrag passt zu „{searchQuery.trim()}“.
+                </p>
+                <button
+                  type="button"
+                  class="btn"
+                  onclick={() => {
+                    searchQuery = '';
+                    void refreshJobs();
+                  }}
+                >
+                  Suche zurücksetzen
+                </button>
+              </div>
+            {:else if isShowingDemo}
               <p class="muted" style="margin-top: 10px;">
                 Noch keine Einträge in SQLite – starte einen Lauf oder importiere eine bestehende
                 <code>batch_jobs.json</code> im Tab „Import & Einstellungen“.
@@ -775,12 +957,20 @@ pub fn estimate_batch_factor() -> &'static str {
                 pollError={pollErrors[selectedJob.name]}
                 actionBusy={jobActionBusy}
                 actionMessage={jobActionMessage}
+                {geminiKeyConfigured}
                 onCancel={onCancelJob}
                 onDelete={onDeleteJob}
                 onPollNow={onPollJobNow}
                 onReuse={onReuseJob}
                 onContinue={onContinueJob}
+                onUpdateDetails={onUpdateJobDetails}
+                onGenerateLabel={onGenerateJobLabel}
               />
+            {:else if noSearchMatches}
+              <p class="muted" style="margin: 0;">
+                Kein Eintrag passt zu „{searchQuery.trim()}“. Passe den Suchbegriff an oder setze
+                die Suche zurück.
+              </p>
             {/if}
           </div>
         </div>

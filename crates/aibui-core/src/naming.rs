@@ -272,6 +272,35 @@ pub fn clean_name(text: &str) -> String {
     truncate_at_word_boundary(trimmed, NAME_MAX_CHARS)
 }
 
+/// Normalisiert einen eingetippten Job-Titel (Whitespace reduzieren, einzeilig).
+pub fn normalize_label_input(typed: &str) -> String {
+    typed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Normalisiert eine optionale Beschreibung (`None`, wenn leer oder nur Whitespace).
+pub fn normalize_description_input(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Ermittelt die wirksame Auto-Naming-Konfiguration mit Rückfall auf die Standardwerte.
+pub fn resolve_auto_name_config(model: &str, thinking_level: &str) -> AutoNameConfig {
+    let trimmed_model = model.trim();
+    let trimmed_think = thinking_level.trim();
+    AutoNameConfig {
+        model: if trimmed_model.is_empty() {
+            DEFAULT_NAME_MODEL.to_string()
+        } else {
+            trimmed_model.to_string()
+        },
+        thinking_level: if trimmed_think.is_empty() {
+            DEFAULT_NAME_THINK.to_string()
+        } else {
+            trimmed_think.to_string()
+        },
+    }
+}
+
 /// Wandelt einen Job-Namen in einen dateisystemsicheren Stamm ohne Endung um.
 pub fn file_stem(label: &str) -> String {
     let replaced = file_stem_regex().replace_all(label, "-");
@@ -466,6 +495,29 @@ mod tests {
         assert_eq!(file_stem("Wie geht \"A/B\": Test?"), "Wie geht -A-B- Test");
         assert_eq!(file_stem("  ..Name..  "), "Name");
         assert_eq!(file_stem("///"), "ergebnisse");
+    }
+
+    #[test]
+    fn normalizes_label_description_and_auto_name_config() {
+        assert_eq!(
+            normalize_label_input("  Kapitel 3   für\nFrau Müller "),
+            "Kapitel 3 für Frau Müller"
+        );
+        assert_eq!(normalize_label_input("   \t  "), "");
+
+        assert_eq!(
+            normalize_description_input("  Zweite Fassung\n"),
+            Some("Zweite Fassung".to_string())
+        );
+        assert_eq!(normalize_description_input("   \n  "), None);
+
+        let defaults = resolve_auto_name_config("   ", "");
+        assert_eq!(defaults.model, DEFAULT_NAME_MODEL);
+        assert_eq!(defaults.thinking_level, DEFAULT_NAME_THINK);
+
+        let custom = resolve_auto_name_config("  gemini-3.8-flash ", " low ");
+        assert_eq!(custom.model, "gemini-3.8-flash");
+        assert_eq!(custom.thinking_level, "low");
     }
 
     #[tokio::test]

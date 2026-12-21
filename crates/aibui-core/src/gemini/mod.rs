@@ -33,6 +33,7 @@ use crate::gemini::transport::{
     DEFAULT_GEMINI_BASE_URL, GeminiFileInfo, GeminiHttpTransport, GeminiTransport, file_uri_for,
 };
 use crate::http::HttpClientConfig;
+use crate::jobs::factory::JobNamer;
 use crate::naming::{
     AutoNameConfig, LabelChoice, NAME_INSTRUCTION, NAME_MAX_OUTPUT_TOKENS, choose_label,
     clean_name, naming_source,
@@ -383,5 +384,29 @@ impl BatchProvider for GeminiProvider {
         } else {
             cancel_gemini_batch(self.transport.as_ref(), handle).await
         }
+    }
+}
+
+#[async_trait]
+impl JobNamer for GeminiProvider {
+    async fn choose_job_label(
+        &self,
+        typed: &str,
+        provider: Provider,
+        mode: ExecutionMode,
+        prompts: &[String],
+        auto_enabled: bool,
+        config: &AutoNameConfig,
+    ) -> LabelChoice {
+        GeminiProvider::choose_job_label(self, typed, provider, mode, prompts, auto_enabled, config)
+            .await
+    }
+
+    async fn generate_job_name(
+        &self,
+        prompts: &[String],
+        config: &AutoNameConfig,
+    ) -> Result<String, CoreError> {
+        GeminiProvider::generate_job_name(self, prompts, config).await
     }
 }
