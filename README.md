@@ -19,7 +19,7 @@ Bereits umgesetzt:
 - **Entwicklerhandbuch:** [`docs/development.md`](docs/development.md)
 - **Rust-Fachlogik (`crates/aibui-core`):** Modelle, Preise (Stand 18.12.2026), `prices.toml`-Parser, Kostenschätzung, Dateityp-Validierung, `BatchProvider`- & `LiveChatProvider`-Traits, SQLite-Persistenz (Schema v3 inkl. `file_upload_cache` und `file_paths_json`), Legacy-Import (`batch_jobs.json`), Keyring-Speicher mit Env-Fallback, HTTP-Schicht (`reqwest`, Timeouts, IPv4-first-DNS), Secret-maskierendes `tracing`-Logging, Artefakt-Ablage, Auto-Naming-Logik, Gesprächsverlauf (`talk.rs`) sowie Google-Gemini-Provider (Batch & Hintergrund/Long Decode).
 - **Hintergrund-Orchestrierung & Desktop-App (`crates/aibui-core/src/jobs/`, `apps/desktop`):** Asynchroner Job-Start per Tauri-Command, persistente `tokio`-Polling-Schleife (10-Sekunden-Takt, Stopp nach 3 Fehlern in Folge bzw. sofort bei HTTP 403/404, Wiederaufnahme laufender Jobs nach App-Neustart), Live-Updates über Tauri-Events (`job-event`) unabhängig vom aktiven Tab, nativer Datei-Dialog via `tauri-plugin-dialog` (XDG Desktop Portal) sowie Verlaufsaktionen (*Abbrechen*, *Löschen* inkl. Artefakte, *Eingaben übernehmen*, *Gespräch fortsetzen*).
-- **Tests & CI (`.github/workflows/ci.yml`):** Offline-Tests für `aibui-core`, Frontend (Vitest + `@testing-library/svelte` in `apps/desktop/`), Tauri-IPC (`tauri::test` in `apps/desktop/src-tauri/tests/ipc_commands.rs`), `svelte-check`, Vite-Build und den vollständigen Tauri-v2-Workspace auf Linux.
+- **Tests & CI (`.github/workflows/ci.yml`):** Offline-Tests für `aibui-core`, Frontend (Vitest + `@testing-library/svelte` in `apps/desktop/`), Tauri-IPC (`tauri::test` in `apps/desktop/src-tauri/tests/ipc_commands.rs`), ESLint-Komplexitätsprüfung (`npm run lint` + `npm run lint:report` in der Job-Summary), `svelte-check`, Vite-Build und den vollständigen Tauri-v2-Workspace auf Linux.
 
 > **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche sowie `JobEntryDto::file_stem` für Exporte sind umgesetzt (#14); ebenso zeigt `JobDetail` Zeilenfehler, Abschluss-Warnungen (`finish_notice`), Kostenaufschlüsselung inkl. Betriebsart-Vergleich und Lauf-Metadaten an (#23).
 
@@ -50,7 +50,11 @@ ai-batch-rusty-ui/
 │           └── secrets.rs      # SecretStore (GNOME Keyring + Env-Fallback)
 ├── apps/
 │   └── desktop/                # Tauri v2 + Svelte 5 Desktop-App
-│       ├── src/                # Svelte-5-UI & MarkdownView (marked + highlight.js)
+│       ├── src/                # App.svelte-Shell + modulare lib/-Komponenten
+│       │   └── lib/            # Sidebar, NewJobForm, JobList, JobDetail, SettingsPanel,
+│       │                       # FilePicker, MarkdownView, api, jobState, demo, format, naming, status
+│       ├── eslint.config.js    # ESLint 9 + eslint-plugin-svelte + Komplexitätsgrenzen
+│       ├── scripts/            # complexity-report.mjs (CI-Job-Summary)
 │       └── src-tauri/          # Tauri-v2-Host, Commands, Wayland-Quirk, .deb-Config
 ├── docs/
 │   ├── architecture.md         # Evaluierung, ADR-001, Rust-Kompass & Roadmap
@@ -78,7 +82,9 @@ Benötigt Node.js ≥ 20:
 ```bash
 cd apps/desktop
 npm install
+npm run lint
 npm run check
+npm test
 npm run dev
 ```
 

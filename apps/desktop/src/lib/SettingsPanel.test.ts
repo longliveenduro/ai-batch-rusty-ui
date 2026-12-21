@@ -1,0 +1,95 @@
+import { render, screen, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import SettingsPanel from './SettingsPanel.svelte';
+import { defaultAppInfo, defaultKeyStatuses, defaultProviders } from '../test/tauriMock';
+
+describe('SettingsPanel', () => {
+  it('zeigt Key-Status-Tabelle und leert das Passwortfeld nur bei erfolgreichem Speichern', async () => {
+    const user = userEvent.setup();
+    const onSaveKey = vi
+      .fn<(_provider: 'gemini' | 'openai' | 'claude', _value: string) => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const onDeleteKey = vi.fn();
+
+    render(SettingsPanel, {
+      providers: defaultProviders(),
+      keyStatuses: defaultKeyStatuses({ gemini: true, openai: false, claude: true }),
+      appInfo: defaultAppInfo(),
+      settingsMessage: null,
+      onSaveKey,
+      onDeleteKey,
+      onImportLegacy: vi.fn(),
+    });
+
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByText('keyring')).toHaveLength(2);
+    expect(within(table).getByText('fehlt')).toBeInTheDocument();
+
+    const providerSelect = screen.getByLabelText('Anbieter');
+    const keyInput = screen.getByLabelText('API-Key');
+    await user.selectOptions(providerSelect, 'openai');
+    await user.type(keyInput, 'sk-test-secret');
+
+    // Fehlerfall: Eingabe bleibt erhalten
+    await user.click(screen.getByRole('button', { name: 'Im Schlüsselbund speichern' }));
+    expect(onSaveKey).toHaveBeenNthCalledWith(1, 'openai', 'sk-test-secret');
+    expect(keyInput).toHaveValue('sk-test-secret');
+
+    // Erfolgsfall: Eingabe wird geleert
+    await user.click(screen.getByRole('button', { name: 'Im Schlüsselbund speichern' }));
+    expect(onSaveKey).toHaveBeenNthCalledWith(2, 'openai', 'sk-test-secret');
+    expect(keyInput).toHaveValue('');
+
+    await user.click(screen.getByRole('button', { name: 'Entfernen' }));
+    expect(onDeleteKey).toHaveBeenCalledWith('openai');
+  });
+
+  it('steuert den Legacy-Import und zeigt Statusmeldung sowie lokale Pfade', async () => {
+    const user = userEvent.setup();
+    const onImportLegacy = vi.fn();
+    const appInfo = defaultAppInfo();
+
+    const { rerender } = render(SettingsPanel, {
+      providers: defaultProviders(),
+      keyStatuses: defaultKeyStatuses(),
+      appInfo,
+      settingsMessage: { kind: 'ok', text: 'Import abgeschlossen.' },
+      onSaveKey: vi.fn().mockResolvedValue(true),
+      onDeleteKey: vi.fn(),
+      onImportLegacy,
+    });
+
+    const importBtn = screen.getByRole('button', { name: 'Nach SQLite importieren' });
+    const pathInput = screen.getByLabelText(/Pfad zu/);
+    expect(importBtn).toBeDisabled();
+
+    await user.type(pathInput, '   ');
+    expect(importBtn).toBeDisabled();
+
+    await user.clear(pathInput);
+    await user.type(pathInput, '  /tmp/batch_jobs.json  ');
+    expect(importBtn).toBeEnabled();
+    await user.click(importBtn);
+    expect(onImportLegacy).toHaveBeenCalledWith('/tmp/batch_jobs.json');
+
+    expect(screen.getByText('Import abgeschlossen.')).toHaveClass('notice', 'ok');
+    expect(screen.getByText(appInfo.config_dir)).toBeInTheDocument();
+    expect(screen.getByText(appInfo.prices_file)).toBeInTheDocument();
+    expect(screen.getByText(appInfo.db_file)).toBeInTheDocument();
+
+    await rerender({
+      providers: defaultProviders(),
+      keyStatuses: defaultKeyStatuses(),
+      appInfo: null,
+      settingsMessage: { kind: 'err', text: 'Fehler beim Lesen.' },
+      onSaveKey: vi.fn().mockResolvedValue(true),
+      onDeleteKey: vi.fn(),
+      onImportLegacy,
+    });
+
+    expect(screen.getByText('Fehler beim Lesen.')).toHaveClass('notice', 'err');
+    expect(screen.queryByText('Lokale Pfade')).not.toBeInTheDocument();
+  });
+});

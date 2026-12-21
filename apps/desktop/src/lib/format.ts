@@ -48,41 +48,53 @@ export function costModePhrase(mode: ExecutionMode, status?: string): string {
   return COST_MODE_PHRASES[mode] ?? mode;
 }
 
-export function formatUsd(raw: string | null | undefined): string {
-  if (raw === null || raw === undefined) return '';
+function parseNonNegativeNumber(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
   const trimmed = raw.trim();
-  if (!trimmed) return '';
+  if (!trimmed) return null;
   const num = Number(trimmed.replace(',', '.'));
-  if (!Number.isFinite(num) || num < 0) return '';
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+function formatUsdNumber(num: number): string {
   if (num > 0 && num < 0.0001) return '< 0,0001';
   const fixed = num.toFixed(4).replace(/0+$/, '');
-  const parts = fixed.split('.');
-  const frac = parts[1] ?? '';
+  const frac = fixed.split('.')[1] ?? '';
   const normalized = frac.length < 2 ? num.toFixed(2) : fixed.replace(/\.$/, '');
   return normalized.replace('.', ',');
+}
+
+export function formatUsd(raw: string | null | undefined): string {
+  const num = parseNonNegativeNumber(raw);
+  return num === null ? '' : formatUsdNumber(num);
 }
 
 export function formatInteger(value: number): string {
   return INT_FORMATTER.format(value);
 }
 
-export function formatCreated(created: string): string {
-  const trimmed = created.trim();
-  if (!trimmed) return 'unbekannt';
-  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
-    const parsed = new Date(trimmed);
-    if (!Number.isNaN(parsed.getTime())) {
-      return CREATED_TZ_FORMATTER.format(parsed);
-    }
-    return trimmed;
-  }
-  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
-  if (!match) return trimmed;
+function formatZonedCreated(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : CREATED_TZ_FORMATTER.format(parsed);
+}
+
+function formatNaiveCreated(value: string): string {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+  if (!match) return value;
   const [, year, month, day, hour, minute] = match;
   if (hour !== undefined && minute !== undefined) {
     return `${day}.${month}.${year}, ${hour}:${minute}`;
   }
   return `${day}.${month}.${year}`;
+}
+
+export function formatCreated(created: string): string {
+  const trimmed = created.trim();
+  if (!trimmed) return 'unbekannt';
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    return formatZonedCreated(trimmed);
+  }
+  return formatNaiveCreated(trimmed);
 }
 
 export function formatDuration(secs: number): string {

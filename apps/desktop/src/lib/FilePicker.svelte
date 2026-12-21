@@ -81,7 +81,7 @@
 
   {#if problems.length > 0}
     <div class="notice err">
-      {#each problems as problem}
+      {#each problems as problem, index (index)}
         <div>{problem}</div>
       {/each}
     </div>

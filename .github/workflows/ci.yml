@@ -60,6 +60,9 @@ jobs:
       - name: Abhängigkeiten installieren
         run: npm ci
 
+      - name: ESLint & Komplexität prüfen
+        run: npm run lint
+
       - name: TypeScript & Svelte prüfen
         run: npm run check
 
@@ -68,6 +71,17 @@ jobs:
 
       - name: Vite Production-Build
         run: npm run build
+
+      - name: Komplexitätsbericht (Frontend TS/Svelte)
+        if: always()
+        run: |
+          {
+            echo "## Komplexität (Frontend TS/Svelte)"
+            echo ""
+            echo '```text'
+            npm run lint:report
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   desktop-tauri:
     name: Tauri v2 Desktop (Ubuntu)
