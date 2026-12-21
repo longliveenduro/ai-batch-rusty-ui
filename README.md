@@ -21,7 +21,7 @@ Bereits umgesetzt:
 - **Hintergrund-Orchestrierung & Desktop-App (`crates/aibui-core/src/jobs/`, `apps/desktop`):** Asynchroner Job-Start per Tauri-Command, persistente `tokio`-Polling-Schleife (10-Sekunden-Takt, Stopp nach 3 Fehlern in Folge bzw. sofort bei HTTP 403/404, Wiederaufnahme laufender Jobs nach App-Neustart), Live-Updates über Tauri-Events (`job-event`) unabhängig vom aktiven Tab, nativer Datei-Dialog via `tauri-plugin-dialog` (XDG Desktop Portal) sowie Verlaufsaktionen (*Abbrechen*, *Löschen* inkl. Artefakte, *Eingaben übernehmen*, *Gespräch fortsetzen*).
 - **CI (`.github/workflows/ci.yml`):** Prüfungen für `aibui-core`, Frontend (`svelte-check` + Vite-Build) und den vollständigen Tauri-v2-Workspace auf Linux.
 
-> **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche sowie `JobEntryDto::file_stem` für Exporte sind umgesetzt (#14).
+> **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche sowie `JobEntryDto::file_stem` für Exporte sind umgesetzt (#14); ebenso zeigt `JobDetail` Zeilenfehler, Abschluss-Warnungen (`finish_notice`), Kostenaufschlüsselung inkl. Betriebsart-Vergleich und Lauf-Metadaten an (#23).
 
 ## Projektstruktur
 

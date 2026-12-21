@@ -81,12 +81,18 @@ export interface RowFile {
   error: string | null;
 }
 
+export interface FinishNotice {
+  warning: string;
+  hint: string | null;
+}
+
 export interface JobRow {
   key: string;
   prompt: string;
   text: string;
   model: string;
   finish: string;
+  finish_notice: FinishNotice | null;
   usage: {
     input: number;
     cached: number;
@@ -94,6 +100,8 @@ export interface JobRow {
     output: number;
     tool: number;
   };
+  error: unknown;
+  secs: number | null;
   files: RowFile[];
 }
 
@@ -119,6 +127,9 @@ export interface JobEntry {
   provider_state: string | null;
   error: unknown;
   estimated_total_usd: string | null;
+  rows_usd: Record<string, string>;
+  comparison_label: string | null;
+  comparison_usd: string | null;
   rows: JobRow[];
 }
 

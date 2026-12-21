@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 
 use aibui_core::{
     AppPaths, ArtifactStore, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, DefaultProviderFactory,
-    EFFORTS_AS_OF, ImportReport, JobEntry, JobRow, JobRunner, JobStore, KeyStatus,
-    ModelPricingOverview, NAME_SOURCE_CHARS, NAME_THINK_LEVELS, POLL_INTERVAL, PRICES_AS_OF,
-    PriceBook, Provider, ProviderSpec, SecretStore, SharedJobStoreCache, SystemSecretStore,
-    estimate_run_cost, file_stem, model_pricing_overview, provider_specs, read_price_file,
-    validate_files_for_provider,
+    EFFORTS_AS_OF, ExecutionMode, FinishNotice, ImportReport, JobEntry, JobRow, JobRunner,
+    JobStore, KeyStatus, ModelPricingOverview, NAME_SOURCE_CHARS, NAME_THINK_LEVELS, POLL_INTERVAL,
+    PRICES_AS_OF, PriceBook, Provider, ProviderSpec, RowFile, SecretStore, SharedJobStoreCache,
+    SystemSecretStore, TokenUsage, estimate_run_cost, file_stem, finish_notice,
+    model_pricing_overview, provider_specs, read_price_file, validate_files_for_provider,
 };
 use chrono::Local;
 use serde::Serialize;
@@ -57,10 +57,24 @@ pub struct ModelItemDto {
 }
 
 #[derive(Debug, Serialize)]
+pub struct JobRowDto {
+    pub key: String,
+    pub prompt: String,
+    pub text: String,
+    pub model: String,
+    pub finish: String,
+    pub finish_notice: Option<FinishNotice>,
+    pub usage: TokenUsage,
+    pub error: Option<serde_json::Value>,
+    pub secs: Option<u64>,
+    pub files: Vec<RowFile>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct JobEntryDto {
     pub name: String,
     pub provider: Provider,
-    pub mode: aibui_core::ExecutionMode,
+    pub mode: ExecutionMode,
     pub label: String,
     pub file_stem: String,
     pub model: String,
@@ -78,7 +92,49 @@ pub struct JobEntryDto {
     pub provider_state: Option<String>,
     pub error: Option<serde_json::Value>,
     pub estimated_total_usd: Option<String>,
-    pub rows: Vec<JobRow>,
+    pub rows_usd: BTreeMap<String, String>,
+    pub comparison_label: Option<String>,
+    pub comparison_usd: Option<String>,
+    pub rows: Vec<JobRowDto>,
+}
+
+#[derive(Default)]
+struct CostBreakdown {
+    estimated_total_usd: Option<String>,
+    rows_usd: BTreeMap<String, String>,
+    comparison_label: Option<String>,
+    comparison_usd: Option<String>,
+}
+
+fn job_cost_breakdown(prices: &PriceBook, job: &JobEntry) -> CostBreakdown {
+    if job.rows.is_empty() {
+        return CostBreakdown::default();
+    }
+    let Some(est) = estimate_run_cost(prices, job) else {
+        return CostBreakdown::default();
+    };
+    CostBreakdown {
+        estimated_total_usd: Some(est.total_usd.round_dp(6).to_string()),
+        rows_usd: est.rows_usd,
+        comparison_label: est.comparison_label,
+        comparison_usd: est.comparison_usd,
+    }
+}
+
+fn row_to_dto(row: JobRow, provider: Provider, mode: ExecutionMode) -> JobRowDto {
+    let notice = finish_notice(&row.finish, provider, mode);
+    JobRowDto {
+        key: row.key,
+        prompt: row.prompt,
+        text: row.text,
+        model: row.model,
+        finish: row.finish,
+        finish_notice: notice,
+        usage: row.usage,
+        error: row.error,
+        secs: row.secs,
+        files: row.files,
+    }
 }
 
 fn format_date_tuple(date: (i32, u32, u32)) -> String {
@@ -141,13 +197,19 @@ fn validate_files(provider: Provider, filenames: Vec<String>) -> Vec<String> {
 }
 
 pub(crate) fn job_to_dto(prices: &PriceBook, job: JobEntry) -> JobEntryDto {
-    let estimated_total_usd =
-        estimate_run_cost(prices, &job).map(|est| est.total_usd.round_dp(4).to_string());
+    let costs = job_cost_breakdown(prices, &job);
     let stem = file_stem(&job.label);
+    let provider = job.provider;
+    let mode = job.mode;
+    let rows = job
+        .rows
+        .into_iter()
+        .map(|row| row_to_dto(row, provider, mode))
+        .collect();
     JobEntryDto {
         name: job.name,
-        provider: job.provider,
-        mode: job.mode,
+        provider,
+        mode,
         label: job.label,
         file_stem: stem,
         model: job.model,
@@ -164,8 +226,11 @@ pub(crate) fn job_to_dto(prices: &PriceBook, job: JobEntry) -> JobEntryDto {
         status: job.status,
         provider_state: job.provider_state,
         error: job.error,
-        estimated_total_usd,
-        rows: job.rows,
+        estimated_total_usd: costs.estimated_total_usd,
+        rows_usd: costs.rows_usd,
+        comparison_label: costs.comparison_label,
+        comparison_usd: costs.comparison_usd,
+        rows,
     }
 }
 
@@ -297,4 +362,242 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten von AI Batch Rusty UI");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aibui_core::JobStatus;
+
+    fn make_row(
+        key: &str,
+        text: &str,
+        finish: &str,
+        input: u64,
+        output: u64,
+        error: Option<serde_json::Value>,
+        secs: Option<u64>,
+    ) -> JobRow {
+        JobRow {
+            key: key.to_string(),
+            prompt: format!("Prompt für {key}"),
+            text: text.to_string(),
+            model: "gemini-4-carbon".to_string(),
+            finish: finish.to_string(),
+            usage: TokenUsage {
+                input,
+                cached: 0,
+                thinking: 0,
+                output,
+                tool: 0,
+                raw: serde_json::Value::Null,
+            },
+            error,
+            secs,
+            files: Vec::new(),
+        }
+    }
+
+    fn make_job(
+        provider: Provider,
+        mode: ExecutionMode,
+        model: &str,
+        rows: Vec<JobRow>,
+    ) -> JobEntry {
+        JobEntry {
+            name: "batches/test-23".to_string(),
+            provider,
+            mode,
+            label: "Testlauf".to_string(),
+            model: model.to_string(),
+            files: vec!["bericht.pdf".to_string()],
+            file_paths: Vec::new(),
+            prompts: BTreeMap::from([
+                ("prompt-1".to_string(), "Erste Frage".to_string()),
+                ("prompt-2".to_string(), "Zweite Frage".to_string()),
+                ("prompt-3".to_string(), "Dritte Frage".to_string()),
+            ]),
+            system: String::new(),
+            think: "high".to_string(),
+            max_out: 32_768,
+            cache: None,
+            code: Some(true),
+            interactions: None,
+            description: None,
+            created: "2026-12-19T19:30:00".to_string(),
+            status: JobStatus::Succeeded,
+            provider_state: Some("JOB_STATE_SUCCEEDED".to_string()),
+            api_model: None,
+            error: None,
+            rows,
+        }
+    }
+
+    fn sample_batch_dto() -> JobEntryDto {
+        let prices = PriceBook::built_in();
+        let rows = vec![
+            make_row(
+                "prompt-1",
+                "Antwort",
+                "STOP",
+                1_000_000,
+                1_000_000,
+                None,
+                Some(12),
+            ),
+            make_row("prompt-2", "Teilantwort", "MAX_TOKENS", 10, 1, None, None),
+            make_row(
+                "prompt-3",
+                "",
+                "FAILED",
+                0,
+                0,
+                Some(serde_json::json!({ "message": "Interaktion 404" })),
+                None,
+            ),
+        ];
+        job_to_dto(
+            &prices,
+            make_job(
+                Provider::Gemini,
+                ExecutionMode::Batch,
+                "gemini-4-carbon",
+                rows,
+            ),
+        )
+    }
+
+    #[test]
+    fn job_to_dto_computes_batch_cost_breakdown_and_preserves_small_amounts() {
+        let dto = sample_batch_dto();
+        assert_eq!(dto.estimated_total_usd.as_deref(), Some("12.000030"));
+        assert_eq!(
+            dto.comparison_label.as_deref(),
+            Some("Im Hintergrund-Modus")
+        );
+        assert_eq!(dto.comparison_usd.as_deref(), Some("24.00006"));
+        assert_eq!(dto.rows_usd.len(), 2);
+        assert_eq!(
+            dto.rows_usd.get("prompt-1").map(String::as_str),
+            Some("12.0")
+        );
+        assert_eq!(
+            dto.rows_usd.get("prompt-2").map(String::as_str),
+            Some("0.000030")
+        );
+        assert!(!dto.rows_usd.contains_key("prompt-3"));
+    }
+
+    #[test]
+    fn job_to_dto_maps_row_errors_finish_notices_and_secs() {
+        let dto = sample_batch_dto();
+        assert!(dto.rows[0].finish_notice.is_none());
+        assert_eq!(dto.rows[0].secs, Some(12));
+
+        let max_tokens = dto.rows[1]
+            .finish_notice
+            .as_ref()
+            .expect("MAX_TOKENS-Warnung erwartet");
+        assert!(max_tokens.warning.contains("Abgeschnitten"));
+        let hint = max_tokens
+            .hint
+            .as_deref()
+            .expect("Hintergrund-Hinweis erwartet");
+        assert!(hint.contains("Hintergrund"));
+        assert!(hint.contains("32.768"));
+
+        assert_eq!(
+            dto.rows[2].error,
+            Some(serde_json::json!({ "message": "Interaktion 404" }))
+        );
+        let failed = dto.rows[2]
+            .finish_notice
+            .as_ref()
+            .expect("FAILED-Warnung erwartet");
+        assert!(failed.warning.contains("FAILED"));
+        assert!(failed.hint.is_none());
+    }
+
+    #[test]
+    fn job_to_dto_background_compares_to_batch_and_omits_background_hint() {
+        let prices = PriceBook::built_in();
+        let rows = vec![make_row(
+            "prompt-1",
+            "Teilantwort",
+            "MAX_TOKENS",
+            1_000_000,
+            1_000_000,
+            None,
+            None,
+        )];
+        let dto = job_to_dto(
+            &prices,
+            make_job(
+                Provider::Gemini,
+                ExecutionMode::Background,
+                "gemini-4-carbon",
+                rows,
+            ),
+        );
+
+        assert_eq!(dto.estimated_total_usd.as_deref(), Some("24"));
+        assert_eq!(dto.comparison_label.as_deref(), Some("Als Batch"));
+        assert_eq!(dto.comparison_usd.as_deref(), Some("12.0"));
+        let notice = dto.rows[0]
+            .finish_notice
+            .as_ref()
+            .expect("MAX_TOKENS-Warnung erwartet");
+        assert!(notice.hint.is_none());
+    }
+
+    #[test]
+    fn job_to_dto_omits_costs_for_empty_rows_unknown_model_and_non_background_comparison() {
+        let prices = PriceBook::built_in();
+
+        let empty_dto = job_to_dto(
+            &prices,
+            make_job(
+                Provider::Gemini,
+                ExecutionMode::Batch,
+                "gemini-4-carbon",
+                Vec::new(),
+            ),
+        );
+        assert!(empty_dto.estimated_total_usd.is_none());
+        assert!(empty_dto.rows_usd.is_empty());
+        assert!(empty_dto.comparison_label.is_none());
+        assert!(empty_dto.comparison_usd.is_none());
+
+        let mut unknown_row = make_row("prompt-1", "Text", "STOP", 100, 50, None, None);
+        unknown_row.model = "unbekanntes-testmodell".to_string();
+        let unknown_dto = job_to_dto(
+            &prices,
+            make_job(
+                Provider::Gemini,
+                ExecutionMode::Batch,
+                "unbekanntes-testmodell",
+                vec![unknown_row],
+            ),
+        );
+        assert!(unknown_dto.estimated_total_usd.is_none());
+        assert!(unknown_dto.rows_usd.is_empty());
+        assert!(unknown_dto.comparison_label.is_none());
+        assert!(unknown_dto.comparison_usd.is_none());
+
+        let openai_dto = job_to_dto(
+            &prices,
+            make_job(
+                Provider::OpenAi,
+                ExecutionMode::Batch,
+                "gpt-6.3-astra",
+                vec![make_row(
+                    "prompt-1", "Text", "STOP", 100_000, 50_000, None, None,
+                )],
+            ),
+        );
+        assert!(openai_dto.estimated_total_usd.is_some());
+        assert_eq!(openai_dto.rows_usd.len(), 1);
+        assert!(openai_dto.comparison_label.is_none());
+        assert!(openai_dto.comparison_usd.is_none());
+    }
 }
