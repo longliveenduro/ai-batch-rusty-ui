@@ -27,6 +27,16 @@ function isValidThinkLevel(value: unknown): value is string {
   return typeof value === 'string' && NAME_THINK_LEVELS.includes(value as NameThinkLevel);
 }
 
+function parseStoredNaming(raw: string, defaults: NamingSettings): NamingSettings {
+  const parsed = JSON.parse(raw) as Partial<NamingSettings>;
+  const trimmedModel = typeof parsed.nameModel === 'string' ? parsed.nameModel.trim() : '';
+  return {
+    autoName: typeof parsed.autoName === 'boolean' ? parsed.autoName : defaults.autoName,
+    nameModel: trimmedModel || defaults.nameModel,
+    nameThink: isValidThinkLevel(parsed.nameThink) ? parsed.nameThink : defaults.nameThink,
+  };
+}
+
 /** Lädt die Auto-Naming-Einstellungen robust aus `localStorage` (fällt auf Defaults zurück). */
 export function loadNamingSettings(): NamingSettings {
   const defaults = defaultNamingSettings();
@@ -35,16 +45,7 @@ export function loadNamingSettings(): NamingSettings {
   }
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<NamingSettings>;
-    return {
-      autoName: typeof parsed.autoName === 'boolean' ? parsed.autoName : defaults.autoName,
-      nameModel:
-        typeof parsed.nameModel === 'string' && parsed.nameModel.trim()
-          ? parsed.nameModel.trim()
-          : defaults.nameModel,
-      nameThink: isValidThinkLevel(parsed.nameThink) ? parsed.nameThink : defaults.nameThink,
-    };
+    return raw ? parseStoredNaming(raw, defaults) : defaults;
   } catch {
     return defaults;
   }

@@ -312,17 +312,26 @@ export async function getModelPricing(
   };
 }
 
+function validateMockFilename(provider: ProviderId, name: string): string | null {
+  const ext = name.includes('.') ? '.' + name.split('.').pop()!.toLowerCase() : '';
+  if (!ext) {
+    return `„${name}“: Ohne Endung lässt sich der Dateityp nicht erkennen.`;
+  }
+  if (provider === 'claude' && ['.docx', '.xlsx', '.pptx'].includes(ext)) {
+    return `„${name}“: ${ext}-Dateien nimmt Claude nicht an (Browser-Vorschau).`;
+  }
+  if (provider !== 'gemini' && ['.mp3', '.wav', '.mp4'].includes(ext)) {
+    return `„${name}“: Audio/Video nimmt ${provider} nicht an (Browser-Vorschau).`;
+  }
+  return null;
+}
+
 export async function validateFiles(provider: ProviderId, filenames: string[]): Promise<string[]> {
   if (isTauriRuntime()) return invoke<string[]>('validate_files', { provider, filenames });
   const problems: string[] = [];
   for (const name of filenames) {
-    const ext = name.includes('.') ? '.' + name.split('.').pop()!.toLowerCase() : '';
-    if (!ext) problems.push(`„${name}“: Ohne Endung lässt sich der Dateityp nicht erkennen.`);
-    else if (provider === 'claude' && ['.docx', '.xlsx', '.pptx'].includes(ext)) {
-      problems.push(`„${name}“: ${ext}-Dateien nimmt Claude nicht an (Browser-Vorschau).`);
-    } else if (provider !== 'gemini' && ['.mp3', '.wav', '.mp4'].includes(ext)) {
-      problems.push(`„${name}“: Audio/Video nimmt ${provider} nicht an (Browser-Vorschau).`);
-    }
+    const problem = validateMockFilename(provider, name);
+    if (problem) problems.push(problem);
   }
   return problems;
 }

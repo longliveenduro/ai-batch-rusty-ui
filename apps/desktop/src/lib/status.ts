@@ -34,12 +34,18 @@ export function basenameOf(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+function extractObjectErrorMessage(error: object): string | null {
+  if (!('message' in error)) return null;
+  const msg = (error as { message?: unknown }).message;
+  return typeof msg === 'string' && msg.trim() ? msg : null;
+}
+
 export function formatJobError(error: unknown): string {
   if (!error) return '';
   if (typeof error === 'string') return error;
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const msg = (error as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim()) return msg;
+  if (typeof error === 'object') {
+    const message = extractObjectErrorMessage(error);
+    if (message) return message;
   }
   try {
     return JSON.stringify(error);

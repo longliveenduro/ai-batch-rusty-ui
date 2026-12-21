@@ -49,6 +49,8 @@ cargo test -p aibui-core
 # Frontend prüfen, bauen oder im Browser testen
 cd apps/desktop
 npm install
+npm run lint           # ESLint + Komplexitäts-/Strukturregeln (--max-warnings=0)
+npm run lint:report    # Top-8-Komplexitätsbericht für produktiven TS-/Svelte-Code
 npm run check          # svelte-check + TypeScript
 npm test               # Vitest + @testing-library/svelte (offline)
 npm run build          # Production-Build nach apps/desktop/dist/
@@ -99,12 +101,27 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
 cargo test -p aibui-core --test complexity -- --nocapture
 ```
 
+Analog dazu prüft **ESLint 9** (Flat Config in `apps/desktop/eslint.config.js` mit `typescript-eslint` und `eslint-plugin-svelte`) produktiven TypeScript- und Svelte-5-Code unter `apps/desktop/src/**/*.{ts,svelte}` (`*.test.ts` und `src/test/**` sind analog `#[cfg(test)]` ausgenommen):
+
+- Zyklomatische Komplexität (`complexity`): höchstens **7** (`maxComplexity`)
+- Verschachtelungstiefe (`max-depth`): höchstens **3** (`maxDepth`)
+- Funktionslänge (`max-lines-per-function`, ohne Leerzeilen/Kommentare): höchstens **40** (`maxLinesPerFunction`)
+
+```bash
+# Frontend-Linting und Top-8-Komplexitätsbericht
+cd apps/desktop
+npm run lint
+npm run lint:report
+```
+
+Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.config.js`) als einzige Quelle gepflegt und von `apps/desktop/scripts/complexity-report.mjs` direkt wiederverwendet.
+
 ## 6. GitHub Actions CI
 
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start drei Jobs:
 
 1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
-2. **`frontend`:** `npm ci`, `npm run check`, `npm test`, `npm run build` in `apps/desktop/`.
+2. **`frontend`:** `npm ci`, `npm run lint`, `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht in der Job-Summary.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 
 ## 7. Konventionen

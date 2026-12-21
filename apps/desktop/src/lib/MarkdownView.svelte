@@ -18,18 +18,26 @@
       .replaceAll("'", '&#39;');
   }
 
+  function highlightCode(text: string, lang: string | undefined): {
+    label: string;
+    langClass: string;
+    highlighted: string;
+  } {
+    const cleanLang = (lang || '').trim().split(/\s+/)[0] || '';
+    const hasLang = Boolean(cleanLang && hljs.getLanguage(cleanLang));
+    return {
+      label: escapeHtml(cleanLang || 'text'),
+      langClass: hasLang ? `language-${escapeHtml(cleanLang)}` : 'language-plaintext',
+      highlighted: hasLang ? hljs.highlight(text, { language: cleanLang }).value : escapeHtml(text),
+    };
+  }
+
   const marked = new Marked({
     gfm: true,
     breaks: false,
     renderer: {
       code({ text, lang }) {
-        const cleanLang = (lang || '').trim().split(/\s+/)[0] || '';
-        const hasLang = cleanLang && hljs.getLanguage(cleanLang);
-        const highlighted = hasLang
-          ? hljs.highlight(text, { language: cleanLang }).value
-          : escapeHtml(text);
-        const label = escapeHtml(cleanLang || 'text');
-        const langClass = hasLang ? `language-${escapeHtml(cleanLang)}` : 'language-plaintext';
+        const { label, langClass, highlighted } = highlightCode(text, lang);
         return (
           `<div class="code-box">` +
           `<div class="code-header">` +
@@ -50,24 +58,27 @@
     });
   });
 
-  async function handleClick(event: MouseEvent) {
-    const target = event.target as HTMLElement | null;
-    const button = target?.closest<HTMLButtonElement>('button[data-copy-code]');
-    if (!button) return;
-
-    const codeBox = button.closest('.code-box');
-    const codeText = codeBox?.querySelector('pre code')?.textContent ?? '';
+  async function copyCodeFromButton(button: HTMLButtonElement) {
+    const codeText = button.closest('.code-box')?.querySelector('pre code')?.textContent ?? '';
     if (!codeText) return;
 
     try {
       await navigator.clipboard.writeText(codeText);
-      const original = button.textContent;
+      const original = button.textContent || 'Kopieren';
       button.textContent = 'Kopiert ✓';
       setTimeout(() => {
-        button.textContent = original || 'Kopieren';
+        button.textContent = original;
       }, 1600);
     } catch {
       button.textContent = 'Fehler';
+    }
+  }
+
+  async function handleClick(event: MouseEvent) {
+    const target = event.target as HTMLElement | null;
+    const button = target?.closest<HTMLButtonElement>('button[data-copy-code]');
+    if (button) {
+      await copyCodeFromButton(button);
     }
   }
 </script>
@@ -75,5 +86,6 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="markdown-body" onclick={handleClick}>
+  <!-- eslint-disable-next-line svelte/no-at-html-tags -- HTML wird direkt zuvor mit DOMPurify.sanitize bereinigt -->
   {@html renderedHtml}
 </div>
