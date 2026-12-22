@@ -31,7 +31,7 @@ impl<R: tauri::Runtime> JobEventSink for TauriEventSink<R> {
     }
 }
 
-fn load_job_entry(state: &AppState, name: &str) -> Result<JobEntry, String> {
+pub(crate) fn load_job_entry(state: &AppState, name: &str) -> Result<JobEntry, String> {
     let store = state
         .store
         .lock()

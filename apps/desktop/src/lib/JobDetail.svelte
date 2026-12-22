@@ -27,6 +27,7 @@
     onContinue,
     onUpdateDetails,
     onGenerateLabel,
+    onExportMarkdown,
   }: {
     job: JobEntry;
     isDemo: boolean;
@@ -42,6 +43,7 @@
     onContinue: (name: string, rowKey: string) => void;
     onUpdateDetails: (name: string, label: string, description: string) => void;
     onGenerateLabel: (name: string) => void;
+    onExportMarkdown: (name: string, fileStem: string) => void;
   } = $props();
 
   let confirmingDelete = $state(false);
@@ -68,6 +70,14 @@
     {/if}
     <button type="button" class="btn" disabled={actionBusy} onclick={() => onReuse(job.name)}>
       Eingaben übernehmen
+    </button>
+    <button
+      type="button"
+      class="btn"
+      disabled={actionBusy || job.rows.length === 0 || job.status === 'submitting'}
+      onclick={() => onExportMarkdown(job.name, job.file_stem)}
+    >
+      Als Markdown exportieren
     </button>
     <button
       type="button"
@@ -167,6 +177,7 @@
 
 {#each job.rows as row (row.key)}
   <JobRowCard
+    jobName={job.name}
     {row}
     rowUsd={job.rows_usd[row.key]}
     {isDemo}

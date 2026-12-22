@@ -21,6 +21,7 @@ function baseProps(overrides: Partial<Parameters<typeof JobDetail>[1]> = {}) {
     onContinue: vi.fn(),
     onUpdateDetails: vi.fn(),
     onGenerateLabel: vi.fn(),
+    onExportMarkdown: vi.fn(),
     ...overrides,
   };
 }
@@ -659,5 +660,30 @@ describe('JobDetail – Zeilenfehler, finish_notice, Kostenvergleich & Metadaten
     expect(metaText()).toContain('Dateien: keine');
     expect(screen.queryByText('Prompt-Cache (1 Std.)')).not.toBeInTheDocument();
     expect(screen.queryByText('Code-Ausführung')).not.toBeInTheDocument();
+  });
+
+  it('steuert „Als Markdown exportieren“ und reicht job.file_stem weiter', async () => {
+    const user = userEvent.setup();
+    const onExportMarkdown = vi.fn();
+    const job = makeJobEntry({
+      name: 'batches/exp-1',
+      label: 'Bericht "A/B": Test?',
+      file_stem: 'Bericht -A-B- Test',
+    });
+    const { rerender } = render(JobDetail, baseProps({ job, onExportMarkdown }));
+
+    const exportBtn = screen.getByRole('button', { name: 'Als Markdown exportieren' });
+    expect(exportBtn).toBeEnabled();
+    await user.click(exportBtn);
+    expect(onExportMarkdown).toHaveBeenCalledWith('batches/exp-1', 'Bericht -A-B- Test');
+
+    await rerender(baseProps({ job: makeJobEntry({ rows: [] }), onExportMarkdown }));
+    expect(exportBtn).toBeDisabled();
+
+    await rerender(baseProps({ job: makeJobEntry({ status: 'submitting' }), onExportMarkdown }));
+    expect(exportBtn).toBeDisabled();
+
+    await rerender(baseProps({ isDemo: true, onExportMarkdown }));
+    expect(screen.queryByRole('button', { name: 'Als Markdown exportieren' })).not.toBeInTheDocument();
   });
 });

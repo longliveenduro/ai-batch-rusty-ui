@@ -4,6 +4,7 @@ import {
   continueJobConversation,
   deleteApiKey,
   deleteJob,
+  exportJobMarkdown,
   generateJobLabel,
   getApiKeyStatuses,
   getAppInfo,
@@ -13,9 +14,12 @@ import {
   listModels,
   listProviders,
   onJobEvent,
+  openArtifact,
   pickFiles,
   pollJobNow,
+  readArtifactPreview,
   reuseJobInputs,
+  saveArtifactAs,
   setApiKey,
   startJob,
   updateJobDetails,
@@ -30,6 +34,7 @@ import {
   makeJobEntry,
   makeReusedInputs,
   openDialogMock,
+  saveDialogMock,
   setupTauriMocks,
 } from '../test/tauriMock';
 
@@ -114,6 +119,12 @@ describe('api – Browser-Mock-Fallbacks', () => {
     await expect(updateJobDetails('batches/1', 'Neu', 'Desc')).rejects.toThrow(/Desktop-App/);
     await expect(generateJobLabel('batches/1', 'm', 'low')).rejects.toThrow(/Desktop-App/);
     await expect(pickFiles()).rejects.toThrow(/Desktop-App/);
+    await expect(readArtifactPreview('batches/1', 'prompt-1', 'f1')).rejects.toThrow(/Desktop-App/);
+    await expect(openArtifact('batches/1', 'prompt-1', 'f1')).rejects.toThrow(/Desktop-App/);
+    await expect(saveArtifactAs('batches/1', 'prompt-1', 'f1', 'a.pdf')).rejects.toThrow(
+      /Desktop-App/,
+    );
+    await expect(exportJobMarkdown('batches/1', 'bericht')).rejects.toThrow(/Desktop-App/);
 
     const unlisten = await onJobEvent(() => {});
     expect(() => unlisten()).not.toThrow();
@@ -225,5 +236,48 @@ describe('api – Tauri-IPC-Modus', () => {
     expect(tauri.listenerCount('job-event')).toBe(0);
     tauri.emitJobEvent({ kind: 'removed', name: 'lokal/1' });
     expect(received).toHaveLength(1);
+  });
+
+  it('leitet Artefakt- und Export-Befehle inkl. file_stem-Dateinamen korrekt weiter', async () => {
+    const preview = {
+      name: 'plot.png',
+      kind: 'image',
+      mime_type: 'image/png',
+      size: 3,
+      data_base64: 'UE5H',
+    };
+    const tauri = setupTauriMocks({
+      saveDialogResult: '/tmp/out.md',
+      onInvoke(cmd) {
+        if (cmd === 'read_artifact_preview') return preview;
+        if (cmd === 'open_artifact') return null;
+        if (cmd === 'save_artifact_as') return 12;
+        if (cmd === 'export_job_markdown') return 42;
+        return undefined;
+      },
+    });
+
+    expect(await readArtifactPreview('batches/a', 'prompt-1', 'f1')).toEqual(preview);
+    await openArtifact('batches/a', 'prompt-1', 'f1');
+    expect(await saveArtifactAs('batches/a', 'prompt-1', 'f1', 'plot.png')).toBe('/tmp/out.md');
+    expect(await exportJobMarkdown('batches/a', 'Bericht -A-B-')).toBe('/tmp/out.md');
+    expect(saveDialogMock).toHaveBeenLastCalledWith({
+      defaultPath: 'Bericht -A-B-.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+
+    // Leerer file_stem fällt auf ergebnisse.md zurück
+    await exportJobMarkdown('batches/a', '   ');
+    expect(saveDialogMock).toHaveBeenLastCalledWith({
+      defaultPath: 'ergebnisse.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+
+    // Abbruch im Save-Dialog ruft keinen Backend-Command auf
+    tauri.setSaveDialogResult(null);
+    const exportCalls = tauri.calls.filter((c) => c.cmd === 'export_job_markdown').length;
+    expect(await exportJobMarkdown('batches/a', 'Bericht')).toBeNull();
+    expect(await saveArtifactAs('batches/a', 'prompt-1', 'f1', 'plot.png')).toBeNull();
+    expect(tauri.calls.filter((c) => c.cmd === 'export_job_markdown')).toHaveLength(exportCalls);
   });
 });

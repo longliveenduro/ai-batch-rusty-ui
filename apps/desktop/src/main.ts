@@ -1,4 +1,5 @@
 import 'highlight.js/styles/github-dark.css';
+import 'katex/dist/katex.min.css';
 import './app.css';
 import { mount } from 'svelte';
 import App from './App.svelte';

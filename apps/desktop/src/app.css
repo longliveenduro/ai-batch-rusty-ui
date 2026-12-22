@@ -539,8 +539,8 @@ textarea {
 
 .artifacts {
   display: flex;
+  flex-direction: column;
   gap: 10px;
-  flex-wrap: wrap;
   margin-top: 10px;
 }
 
@@ -548,11 +548,79 @@ textarea {
   border: 1px solid var(--border);
   background: var(--bg);
   border-radius: 8px;
-  padding: 8px 12px;
+  padding: 10px 12px;
   font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.artifact-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.artifact-meta {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.artifact-name {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.artifact-actions {
+  gap: 6px;
+}
+
+.artifact-notice {
+  margin-top: 2px;
+}
+
+.artifact-image-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #fff;
+  object-fit: contain;
+}
+
+.pdf-quick-view {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  background: var(--bg-elevated);
+}
+
+.pdf-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pdf-canvas-wrap {
+  margin-top: 8px;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.pdf-canvas-wrap canvas {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: #fff;
 }
 
 /* Markdown & Code-Boxen */
@@ -640,6 +708,61 @@ textarea {
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.45;
+}
+
+.mermaid-block {
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0d1117;
+}
+
+.mermaid-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mermaid-stage {
+  padding: 12px;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.mermaid-stage svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mermaid-loading,
+.mermaid-error {
+  margin: 0;
+  text-align: left;
+}
+
+.mermaid-source {
+  margin: 0;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.mermaid-block[data-rendered='true']:not([data-show-source='true']) .mermaid-source {
+  display: none;
+}
+
+.mermaid-block[data-show-source='true'] .mermaid-stage {
+  display: none;
+}
+
+.katex-block {
+  margin: 12px 0;
+  overflow-x: auto;
+  padding: 4px 0;
 }
 
 @media (max-width: 960px) {

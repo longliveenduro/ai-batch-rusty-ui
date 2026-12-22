@@ -10,6 +10,7 @@
     continueJobConversation,
     deleteApiKey,
     deleteJob,
+    exportJobMarkdown,
     generateJobLabel,
     getApiKeyStatuses,
     getAppInfo,
@@ -431,6 +432,17 @@
       };
     }, 'warn');
 
+  const onExportJobMarkdown = (name: string, fileStem: string) =>
+    runJobAction(async () => {
+      const targetPath = await exportJobMarkdown(name, fileStem);
+      if (targetPath) {
+        jobActionMessage = {
+          kind: 'ok',
+          text: `Markdown exportiert: ${basenameOf(targetPath)}`,
+        };
+      }
+    });
+
   function onResetSearch() {
     searchQuery = '';
     void refreshJobs();
@@ -605,6 +617,7 @@
                 onContinue={onContinueJob}
                 onUpdateDetails={onUpdateJobDetails}
                 onGenerateLabel={onGenerateJobLabel}
+                onExportMarkdown={onExportJobMarkdown}
               />
             {:else if noSearchMatches}
               <p class="muted" style="margin: 0;">

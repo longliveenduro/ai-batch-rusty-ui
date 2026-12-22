@@ -1,5 +1,6 @@
 //! Tauri-v2-Host und IPC-Commands für AI Batch Rusty UI.
 
+mod artifacts;
 mod jobs;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,10 @@ use chrono::Local;
 use serde::Serialize;
 use tauri::{Manager, State};
 
+pub use crate::artifacts::{ArtifactPreviewDto, SystemOpener, XdgSystemOpener};
+use crate::artifacts::{
+    export_job_markdown, open_artifact, read_artifact_preview, save_artifact_as,
+};
 pub use crate::jobs::{JOB_EVENT_NAME, TauriEventSink};
 use crate::jobs::{
     cancel_job, continue_job_conversation, delete_job, generate_job_label, poll_job_now,
@@ -30,6 +35,7 @@ pub struct AppState {
     pub store: Arc<Mutex<JobStore>>,
     pub secrets: SystemSecretStore,
     pub prices: PriceBook,
+    pub opener: Arc<dyn SystemOpener>,
 }
 
 #[derive(Debug, Serialize)]
@@ -317,6 +323,10 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         continue_job_conversation,
         update_job_details,
         generate_job_label,
+        read_artifact_preview,
+        open_artifact,
+        save_artifact_as,
+        export_job_markdown,
     ])
 }
 
@@ -341,6 +351,7 @@ pub fn run() {
         store: Arc::clone(&store),
         secrets: SystemSecretStore,
         prices,
+        opener: Arc::new(XdgSystemOpener),
     };
 
     register_commands(

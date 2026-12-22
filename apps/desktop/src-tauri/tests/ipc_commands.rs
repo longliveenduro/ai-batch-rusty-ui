@@ -5,18 +5,23 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aibui_core::{
-    AppPaths, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult, BatchProvider,
-    BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, ExecutionMode, JobEntry,
-    JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice, PriceBook, Provider,
-    ProviderFactory, ReusedInputs, RowFile, StartJobRequest, SystemSecretStore, TALK_BEGIN,
-    TALK_NEW, TokenUsage, UploadedFile, choose_label,
+    AppPaths, ArtifactKind, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult,
+    BatchProvider, BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
+    ExecutionMode, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
+    LabelChoice, PriceBook, Provider, ProviderFactory, ReusedInputs, RowFile, StartJobRequest,
+    SystemSecretStore, TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile, choose_label,
 };
-use aibui_desktop_lib::{AppState, JOB_EVENT_NAME, TauriEventSink, register_commands};
+use aibui_desktop_lib::{
+    AppState, ArtifactPreviewDto, JOB_EVENT_NAME, SystemOpener, TauriEventSink, register_commands,
+};
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::Local;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -167,6 +172,27 @@ impl ProviderFactory for FakeFactory {
     }
 }
 
+#[derive(Default)]
+struct RecordingOpenerState {
+    opened: Vec<PathBuf>,
+    fail_with: Option<String>,
+}
+
+struct RecordingOpener {
+    state: Arc<Mutex<RecordingOpenerState>>,
+}
+
+impl SystemOpener for RecordingOpener {
+    fn open_path(&self, path: &Path) -> Result<(), String> {
+        let mut guard = self.state.lock().unwrap();
+        if let Some(msg) = guard.fail_with.clone() {
+            return Err(msg);
+        }
+        guard.opened.push(path.to_path_buf());
+        Ok(())
+    }
+}
+
 struct Harness {
     _tmp: TempDir,
     _app: App<MockRuntime>,
@@ -175,6 +201,7 @@ struct Harness {
     provider_state: Arc<Mutex<FakeProviderState>>,
     factory: Arc<FakeFactory>,
     artifacts: ArtifactStore,
+    opener_state: Arc<Mutex<RecordingOpenerState>>,
     events: Arc<Mutex<Vec<JobEvent>>>,
 }
 
@@ -205,6 +232,10 @@ impl Harness {
             namer_error: Mutex::new(None),
         });
         let artifacts = ArtifactStore::new(data_dir);
+        let opener_state = Arc::new(Mutex::new(RecordingOpenerState::default()));
+        let opener = Arc::new(RecordingOpener {
+            state: Arc::clone(&opener_state),
+        });
         let events = Arc::new(Mutex::new(Vec::new()));
 
         let app_state = AppState {
@@ -212,6 +243,7 @@ impl Harness {
             store: Arc::clone(&store),
             secrets: SystemSecretStore,
             prices: PriceBook::built_in(),
+            opener,
         };
 
         let store_for_setup = Arc::clone(&store);
@@ -249,6 +281,7 @@ impl Harness {
             provider_state,
             factory,
             artifacts,
+            opener_state,
             events,
         }
     }
@@ -1308,4 +1341,329 @@ fn list_models_exposes_default_effort_only_for_gemini_4_carbon() {
             );
         }
     }
+}
+
+#[test]
+fn read_artifact_preview_serves_images_and_pdfs_and_blocks_traversal_and_office() {
+    let h = Harness::new();
+    let png = h
+        .artifacts
+        .save_artifact("batches/art-1", "prompt-1", "id-png", "plot.png", b"PNG")
+        .unwrap();
+    let svg = h
+        .artifacts
+        .save_artifact(
+            "batches/art-1",
+            "prompt-1",
+            "id-svg",
+            "graph.svg",
+            b"<svg></svg>",
+        )
+        .unwrap();
+    let pdf = h
+        .artifacts
+        .save_artifact(
+            "batches/art-1",
+            "prompt-1",
+            "id-pdf",
+            "doc.pdf",
+            b"%PDF-1.7",
+        )
+        .unwrap();
+    let xlsx = h
+        .artifacts
+        .save_artifact("batches/art-1", "prompt-1", "id-xlsx", "tab.xlsx", b"PK")
+        .unwrap();
+
+    let outside = h._tmp.path().join("outside-secret.png");
+    fs::write(&outside, b"SECRET").unwrap();
+    let traversal = RowFile {
+        id: "id-evil".to_string(),
+        name: Some("evil.png".to_string()),
+        path: Some("../outside-secret.png".to_string()),
+        size: Some(6),
+        error: None,
+    };
+
+    let mut row = sample_row("prompt-1", "F", "A");
+    row.files = vec![png, svg, pdf, xlsx, traversal];
+    let job = sample_job("batches/art-1", JobStatus::Succeeded, vec![row]);
+    h.insert_job(&job);
+
+    let png_dto: ArtifactPreviewDto = h
+        .invoke(
+            "read_artifact_preview",
+            json!({ "jobName": "batches/art-1", "rowKey": "prompt-1", "fileId": "id-png" }),
+        )
+        .expect("PNG-Vorschau sollte gelingen");
+    assert_eq!(png_dto.kind, ArtifactKind::Image);
+    assert_eq!(png_dto.mime_type, "image/png");
+    assert_eq!(STANDARD.decode(png_dto.data_base64).unwrap(), b"PNG");
+
+    let svg_dto: ArtifactPreviewDto = h
+        .invoke(
+            "read_artifact_preview",
+            json!({ "jobName": "batches/art-1", "rowKey": "prompt-1", "fileId": "id-svg" }),
+        )
+        .expect("SVG-Vorschau sollte gelingen");
+    assert_eq!(svg_dto.kind, ArtifactKind::Image);
+    assert_eq!(svg_dto.mime_type, "image/svg+xml");
+
+    let pdf_dto: ArtifactPreviewDto = h
+        .invoke(
+            "read_artifact_preview",
+            json!({ "jobName": "batches/art-1", "rowKey": "prompt-1", "fileId": "id-pdf" }),
+        )
+        .expect("PDF-Vorschau sollte gelingen");
+    assert_eq!(pdf_dto.kind, ArtifactKind::Pdf);
+    assert_eq!(pdf_dto.mime_type, "application/pdf");
+    assert_eq!(STANDARD.decode(pdf_dto.data_base64).unwrap(), b"%PDF-1.7");
+
+    // Office, Traversal und unbekannte IDs ablehnen
+    assert!(
+        h.invoke::<ArtifactPreviewDto>(
+            "read_artifact_preview",
+            json!({ "jobName": "batches/art-1", "rowKey": "prompt-1", "fileId": "id-xlsx" }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<ArtifactPreviewDto>(
+            "read_artifact_preview",
+            json!({ "jobName": "batches/art-1", "rowKey": "prompt-1", "fileId": "id-evil" }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<ArtifactPreviewDto>(
+            "read_artifact_preview",
+            json!({ "jobName": "batches/art-1", "rowKey": "prompt-1", "fileId": "fehlt" }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<ArtifactPreviewDto>(
+            "read_artifact_preview",
+            json!({ "jobName": "batches/art-1", "rowKey": "prompt-99", "fileId": "id-png" }),
+        )
+        .is_err()
+    );
+}
+
+fn seed_open_save_job(h: &Harness) -> (PathBuf, RowFile) {
+    let docx = h
+        .artifacts
+        .save_artifact(
+            "batches/art-2",
+            "prompt-1",
+            "id-docx",
+            "bericht.docx",
+            b"DOCX",
+        )
+        .unwrap();
+    let pdf = h
+        .artifacts
+        .save_artifact("batches/art-2", "prompt-1", "id-pdf", "bericht.pdf", b"PDF")
+        .unwrap();
+    let canonical_docx = h.artifacts.resolve_artifact_file(&docx).unwrap();
+    let outside = h._tmp.path().join("outside.pdf");
+    fs::write(&outside, b"OUT").unwrap();
+
+    let traversal = RowFile {
+        id: "id-trav".to_string(),
+        name: Some("outside.pdf".to_string()),
+        path: Some("../outside.pdf".to_string()),
+        size: Some(3),
+        error: None,
+    };
+    let symlinked = h
+        .artifacts
+        .save_artifact("batches/art-2", "prompt-1", "id-sym", "link.pdf", b"TMP")
+        .unwrap();
+    #[cfg(unix)]
+    {
+        let sym_path = h.artifacts.resolve_artifact_file(&symlinked).unwrap();
+        fs::remove_file(&sym_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &sym_path).unwrap();
+    }
+
+    let mut row = sample_row("prompt-1", "F", "A");
+    row.files = vec![docx, pdf, traversal.clone(), symlinked];
+    h.insert_job(&sample_job(
+        "batches/art-2",
+        JobStatus::Succeeded,
+        vec![row],
+    ));
+    (canonical_docx, traversal)
+}
+
+#[test]
+fn open_artifact_validates_paths_and_invokes_opener() {
+    let h = Harness::new();
+    let (canonical_docx, _traversal) = seed_open_save_job(&h);
+
+    h.invoke::<()>(
+        "open_artifact",
+        json!({ "jobName": "batches/art-2", "rowKey": "prompt-1", "fileId": "id-docx" }),
+    )
+    .expect("open_artifact für docx sollte gelingen");
+    assert_eq!(h.opener_state.lock().unwrap().opened, vec![canonical_docx]);
+
+    // Traversal und Symlink werden abgelehnt, ohne den Opener aufzurufen
+    assert!(
+        h.invoke::<()>(
+            "open_artifact",
+            json!({ "jobName": "batches/art-2", "rowKey": "prompt-1", "fileId": "id-trav" }),
+        )
+        .is_err()
+    );
+    #[cfg(unix)]
+    assert!(
+        h.invoke::<()>(
+            "open_artifact",
+            json!({ "jobName": "batches/art-2", "rowKey": "prompt-1", "fileId": "id-sym" }),
+        )
+        .is_err()
+    );
+    assert_eq!(h.opener_state.lock().unwrap().opened.len(), 1);
+
+    // Fehler des Openers wird weitergereicht
+    h.opener_state.lock().unwrap().fail_with = Some("xdg-open fehlt".to_string());
+    let open_err = h
+        .invoke::<()>(
+            "open_artifact",
+            json!({ "jobName": "batches/art-2", "rowKey": "prompt-1", "fileId": "id-pdf" }),
+        )
+        .unwrap_err();
+    assert!(open_err.contains("xdg-open fehlt"));
+}
+
+#[test]
+fn save_artifact_as_copies_atomically_and_rejects_invalid_targets() {
+    let h = Harness::new();
+    let (canonical_docx, _traversal) = seed_open_save_job(&h);
+
+    let target = h._tmp.path().join("exports/kopie.docx");
+    let copied: u64 = h
+        .invoke(
+            "save_artifact_as",
+            json!({
+                "jobName": "batches/art-2",
+                "rowKey": "prompt-1",
+                "fileId": "id-docx",
+                "targetPath": target.display().to_string(),
+            }),
+        )
+        .expect("save_artifact_as sollte gelingen");
+    assert_eq!(copied, 4);
+    assert_eq!(fs::read(&target).unwrap(), b"DOCX");
+
+    assert!(
+        h.invoke::<u64>(
+            "save_artifact_as",
+            json!({
+                "jobName": "batches/art-2",
+                "rowKey": "prompt-1",
+                "fileId": "id-docx",
+                "targetPath": "   ",
+            }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<u64>(
+            "save_artifact_as",
+            json!({
+                "jobName": "batches/art-2",
+                "rowKey": "prompt-1",
+                "fileId": "id-docx",
+                "targetPath": canonical_docx.display().to_string(),
+            }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<u64>(
+            "save_artifact_as",
+            json!({
+                "jobName": "batches/art-2",
+                "rowKey": "prompt-1",
+                "fileId": "id-trav",
+                "targetPath": h._tmp.path().join("leak.pdf").display().to_string(),
+            }),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn export_job_markdown_writes_report_and_reflects_updated_file_stem() {
+    let h = Harness::new();
+    let job = sample_job(
+        "batches/exp-1",
+        JobStatus::Succeeded,
+        vec![sample_row("prompt-1", "Erste Frage", "Ergebnis-Inhalt")],
+    );
+    h.insert_job(&job);
+
+    // Sonderzeichen, Slashes und reine Punktnamen aktualisieren file_stem sofort (#21)
+    let special: Value = h
+        .invoke(
+            "update_job_details",
+            json!({
+                "name": "batches/exp-1",
+                "label": "Bericht \"A/B\": Q4?",
+                "description": "Export-Test",
+            }),
+        )
+        .expect("Umbenennen mit Sonderzeichen sollte gelingen");
+    assert_eq!(special["file_stem"], "Bericht -A-B- Q4");
+
+    let target = h._tmp.path().join("exports/bericht.md");
+    let written: u64 = h
+        .invoke(
+            "export_job_markdown",
+            json!({
+                "name": "batches/exp-1",
+                "targetPath": target.display().to_string(),
+            }),
+        )
+        .expect("export_job_markdown sollte gelingen");
+    assert!(written > 0);
+    let content = fs::read_to_string(&target).unwrap();
+    assert!(content.starts_with("# Bericht \"A/B\": Q4?\n"));
+    assert!(content.contains("Export-Test"));
+    assert!(content.contains("Ergebnis-Inhalt"));
+    assert!(content.contains("## Token- und Kostenzusammenfassung"));
+
+    let dots: Value = h
+        .invoke(
+            "update_job_details",
+            json!({ "name": "batches/exp-1", "label": "...", "description": "" }),
+        )
+        .expect("Punktname sollte gespeichert werden");
+    assert_eq!(dots["file_stem"], "ergebnisse");
+
+    let slashes: Value = h
+        .invoke(
+            "update_job_details",
+            json!({ "name": "batches/exp-1", "label": "///", "description": "" }),
+        )
+        .expect("Slash-Name sollte gespeichert werden");
+    assert_eq!(slashes["file_stem"], "ergebnisse");
+
+    assert!(
+        h.invoke::<u64>(
+            "export_job_markdown",
+            json!({ "name": "batches/exp-1", "targetPath": "" }),
+        )
+        .is_err()
+    );
+    assert!(
+        h.invoke::<u64>(
+            "export_job_markdown",
+            json!({ "name": "batches/fehlt", "targetPath": target.display().to_string() }),
+        )
+        .is_err()
+    );
 }

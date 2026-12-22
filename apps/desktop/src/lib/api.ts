@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { exportFileName, type ArtifactKind } from './artifacts';
 import type { JobStatus } from './status';
 
 export type ProviderId = 'gemini' | 'openai' | 'claude';
@@ -80,6 +81,14 @@ export interface RowFile {
   path: string | null;
   size: number | null;
   error: string | null;
+}
+
+export interface ArtifactPreview {
+  name: string;
+  kind: ArtifactKind;
+  mime_type: string;
+  size: number;
+  data_base64: string;
 }
 
 export interface FinishNotice {
@@ -502,6 +511,61 @@ export async function pickFiles(): Promise<string[]> {
   const selected = await open({ multiple: true, directory: false });
   if (!selected) return [];
   return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function readArtifactPreview(
+  jobName: string,
+  rowKey: string,
+  fileId: string,
+): Promise<ArtifactPreview> {
+  if (isTauriRuntime()) {
+    return invoke<ArtifactPreview>('read_artifact_preview', { jobName, rowKey, fileId });
+  }
+  throw new Error('Artefakt-Vorschau ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function openArtifact(
+  jobName: string,
+  rowKey: string,
+  fileId: string,
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('open_artifact', { jobName, rowKey, fileId });
+  }
+  throw new Error('Öffnen mit System-App ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function saveArtifactAs(
+  jobName: string,
+  rowKey: string,
+  fileId: string,
+  defaultName: string,
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    throw new Error('Speichern unter ist nur in der installierten Desktop-App verfügbar.');
+  }
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const targetPath = await save({ defaultPath: defaultName });
+  if (!targetPath) return null;
+  await invoke<number>('save_artifact_as', { jobName, rowKey, fileId, targetPath });
+  return targetPath;
+}
+
+export async function exportJobMarkdown(
+  jobName: string,
+  fileStem: string,
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    throw new Error('Markdown-Export ist nur in der installierten Desktop-App verfügbar.');
+  }
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const targetPath = await save({
+    defaultPath: exportFileName(fileStem),
+    filters: [{ name: 'Markdown', extensions: ['md'] }],
+  });
+  if (!targetPath) return null;
+  await invoke<number>('export_job_markdown', { name: jobName, targetPath });
+  return targetPath;
 }
 
 export async function onJobEvent(callback: (event: JobEvent) => void): Promise<UnlistenFn> {

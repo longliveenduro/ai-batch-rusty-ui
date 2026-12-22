@@ -8,9 +8,26 @@ So werden LLM-Antworten in **AI Batch Rusty UI** dargestellt – mit GFM-Tabelle
 |---|---|---|
 | \`aibui-core\` | **Bereit (M2)** | Modelle, Preise, \`prices.toml\`, SQLite, HTTP, Datei-Cache, Gemini, JobRunner |
 | OpenAI- & Claude-Provider | Geplant (#4 / #5) | Docken an \`DefaultProviderFactory\` an |
-| Mermaid, KaTeX & Office-Artefakte | Geplant (M3) | PDF-Vorschau + Öffnen per \`xdg-open\` |
+| Mermaid, KaTeX & Office-Artefakte | **Bereit (M3)** | PDF-Schnellansicht + Öffnen per \`xdg-open\` |
 | Live-/Streaming-Chat | Geplant (M4) | Über das vorbereitete \`LiveChatProvider\`-Trait |
 | Google Drive | Geplant (M5) | OAuth-Picker für PDFs und Docs |
+
+#### Beispiel-Formel & Währungsbeträge (KaTeX)
+
+Inline-Formel: $E = mc^2$ – normale Beträge wie $5 bis $10 oder $20.000 und $30.000 bleiben unberührt.
+
+$$
+\\text{Kosten}_{\\text{Batch}} = 0{,}5 \\cdot \\sum_i \\frac{t_i \\cdot p_i}{10^6}
+$$
+
+#### Beispiel-Diagramm (Mermaid)
+
+\`\`\`mermaid
+flowchart LR
+    Prompt["Prompt + Dateien"] --> Batch["Batch / Long Decode"]
+    Batch --> Render["Markdown, KaTeX & Mermaid"]
+    Batch --> Art["Bilder, PDF & Office"]
+\`\`\`
 
 \`\`\`rust
 // Stabiler Prefix für maximale Cache-Trefferquote:
@@ -57,6 +74,7 @@ export const DEMO_JOB: JobEntry = {
       secs: null,
       files: [
         { id: 'demo-img', name: 'diagramm.png (Demo)', path: null, size: 42_120, error: null },
+        { id: 'demo-pdf', name: 'bericht.pdf (Demo)', path: null, size: 128_512, error: null },
         { id: 'demo-xlsx', name: 'auswertung.xlsx (Demo)', path: null, size: 18_432, error: null },
       ],
     },

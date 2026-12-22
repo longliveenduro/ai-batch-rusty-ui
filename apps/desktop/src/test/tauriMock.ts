@@ -28,6 +28,9 @@ export const listenMock = vi.fn<
 export const openDialogMock = vi.fn<
   (options?: Record<string, unknown>) => Promise<string | string[] | null>
 >();
+export const saveDialogMock = vi.fn<
+  (options?: Record<string, unknown>) => Promise<string | null>
+>();
 
 const listeners = new Map<string, Set<EventHandler>>();
 let nextListenerId = 1;
@@ -240,6 +243,7 @@ export interface SetupTauriOptions {
   jobs?: JobEntry[];
   onInvoke?: InvokeHandler;
   dialogResult?: string | string[] | null;
+  saveDialogResult?: string | null;
 }
 
 export interface TauriMockController {
@@ -247,6 +251,7 @@ export interface TauriMockController {
   emitJobEvent: (payload: JobEvent) => void;
   setJobs: (next: JobEntry[]) => void;
   setDialogResult: (next: string | string[] | null) => void;
+  setSaveDialogResult: (next: string | null) => void;
   listenerCount: (event?: string) => number;
 }
 
@@ -256,6 +261,7 @@ export function resetTauriMocks(): void {
   invokeMock.mockReset();
   listenMock.mockReset();
   openDialogMock.mockReset();
+  saveDialogMock.mockReset();
   disableTauriRuntime();
 }
 
@@ -269,6 +275,7 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
   const modelsMap = { ...defaultModels(), ...options.models };
   let jobs = options.jobs ? [...options.jobs] : [];
   let dialogResult: string | string[] | null = options.dialogResult ?? null;
+  let saveDialogResult: string | null = options.saveDialogResult ?? null;
   const info = options.appInfo ?? defaultAppInfo();
   const providers = options.providers ?? defaultProviders();
   const keyStatuses = options.keyStatuses ?? defaultKeyStatuses({ gemini: true });
@@ -316,6 +323,7 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
   });
 
   openDialogMock.mockImplementation(async () => dialogResult);
+  saveDialogMock.mockImplementation(async () => saveDialogResult);
 
   return {
     calls,
@@ -332,6 +340,9 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
     },
     setDialogResult(next: string | string[] | null) {
       dialogResult = next;
+    },
+    setSaveDialogResult(next: string | null) {
+      saveDialogResult = next;
     },
     listenerCount(event = 'job-event') {
       return listeners.get(event)?.size ?? 0;

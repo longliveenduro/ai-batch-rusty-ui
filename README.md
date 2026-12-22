@@ -6,22 +6,22 @@ Native Ubuntu-26.04-Desktop-Anwendung (Wayland) in **Rust (Tauri v2 + Svelte 5)*
 
 - **Einzelnes Desktop-Paket (`.deb`)** für Ubuntu 26.04 (Wayland) – kein separat startendes Front- und Backend, keine Python-Runtime nötig.
 - **Online-APIs der großen Anbieter:** Google Gemini (Batch & Hintergrund / Long Decode), OpenAI (Batch) und Anthropic Claude (Message Batches). Keine lokalen Modelle.
-- **Weboberflächen-Komfort für LLM-Antworten:** GFM-Markdown, Syntax-Highlighting, Code-Boxen mit **Kopieren**-Button; für M3 geplant: Mermaid-Diagramme, KaTeX-Formeln, Inline-Bildvorschau und Artefakt-Karten (PDF, Office-Dokumente) zum Öffnen per System-App.
+- **Weboberflächen-Komfort für LLM-Antworten:** GFM-Markdown, Syntax-Highlighting, Code-Boxen mit **Kopieren**-Button, **Klartext-Kopie**, **Mermaid-Diagramme** (offline, Quelltext-Fallback), **KaTeX-Formeln** (währungssicher), vollständiger **Markdown-Export** mit sicherem `file_stem`, Inline-Bildvorschau (PNG/JPG/WEBP/GIF/SVG), **PDF-Schnellansicht** (`pdfjs-dist`, lokaler Worker) und Artefakt-Karten (Office-Dokumente) zum Speichern und Öffnen per System-App (`xdg-open`).
 - **Hintergrund-Verarbeitung ohne Tab-Abbruch:** Persistentes `tokio`-Polling in der Rust-Schicht ersetzt den Streamlit-Rerun-Zyklus.
 - **Zukunftssicher für Live-Chat & Drive:** `LiveChatProvider`-Trait für optionalen Streaming-Chat ist bereits vorgesehen (M4), Google-Drive-Integration folgt separat (M5).
 - **Nahtlose Migration aus `ai-batch-ui`:** Direkte Unterstützung von `conf/prices.toml` und Import bestehender `data/batch_jobs.json`-Verläufe in die lokale SQLite-Datenbank; API-Keys werden sicher im Ubuntu-Schlüsselbund (Secret Service / GNOME Keyring) gespeichert.
 
-## Aktueller Stand (Meilenstein M2 – Gemini aktiv)
+## Aktueller Stand (Meilenstein M3 – Rich-UI & Artefakte umgesetzt)
 
 Bereits umgesetzt:
 
 - **Architektur-Evaluierung & ADR:** [`docs/architecture.md`](docs/architecture.md)
 - **Entwicklerhandbuch:** [`docs/development.md`](docs/development.md)
-- **Rust-Fachlogik (`crates/aibui-core`):** Modelle, Preise (Stand 18.12.2026), `prices.toml`-Parser, Kostenschätzung, Dateityp-Validierung, `BatchProvider`- & `LiveChatProvider`-Traits, SQLite-Persistenz (Schema v3 inkl. `file_upload_cache` und `file_paths_json`), Legacy-Import (`batch_jobs.json`), Keyring-Speicher mit Env-Fallback, HTTP-Schicht (`reqwest`, Timeouts, IPv4-first-DNS), Secret-maskierendes `tracing`-Logging, Artefakt-Ablage, Auto-Naming-Logik, Gesprächsverlauf (`talk.rs`) sowie Google-Gemini-Provider (Batch & Hintergrund/Long Decode).
+- **Rust-Fachlogik (`crates/aibui-core`):** Modelle, Preise (Stand 18.12.2026), `prices.toml`-Parser, Kostenschätzung, Dateityp-Validierung, `BatchProvider`- & `LiveChatProvider`-Traits, SQLite-Persistenz (Schema v3 inkl. `file_upload_cache` und `file_paths_json`), Legacy-Import (`batch_jobs.json`), Keyring-Speicher mit Env-Fallback, HTTP-Schicht (`reqwest`, Timeouts, IPv4-first-DNS), Secret-maskierendes `tracing`-Logging, Artefakt-Ablage inkl. Typ-/MIME-Klassifikation und sicherem Lesen/Kopieren, vollständiger Markdown-Export (`export.rs`), Auto-Naming-Logik, Gesprächsverlauf (`talk.rs`) sowie Google-Gemini-Provider (Batch & Hintergrund/Long Decode).
 - **Hintergrund-Orchestrierung & Desktop-App (`crates/aibui-core/src/jobs/`, `apps/desktop`):** Asynchroner Job-Start per Tauri-Command, persistente `tokio`-Polling-Schleife (10-Sekunden-Takt, Stopp nach 3 Fehlern in Folge bzw. sofort bei HTTP 403/404, Wiederaufnahme laufender Jobs nach App-Neustart), Live-Updates über Tauri-Events (`job-event`) unabhängig vom aktiven Tab, nativer Datei-Dialog via `tauri-plugin-dialog` (XDG Desktop Portal) sowie Verlaufsaktionen (*Abbrechen*, *Löschen* inkl. Artefakte, *Eingaben übernehmen*, *Gespräch fortsetzen*).
 - **Tests & CI (`.github/workflows/ci.yml`):** Offline-Tests für `aibui-core`, Frontend (Vitest + `@testing-library/svelte` in `apps/desktop/`), Tauri-IPC (`tauri::test` in `apps/desktop/src-tauri/tests/ipc_commands.rs`), ESLint- und Durchschnitts-/Modul-Komplexitätsprüfung (`npm run lint` inkl. `complexity-report.mjs --check`, sowie `npm run lint:report` in der Job-Summary), `svelte-check`, Vite-Build und den vollständigen Tauri-v2-Workspace auf Linux.
 
-> **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche sowie `JobEntryDto::file_stem` für Exporte sind umgesetzt (#14); ebenso zeigt `JobDetail` Zeilenfehler, Abschluss-Warnungen (`finish_notice`), Kostenaufschlüsselung inkl. Betriebsart-Vergleich und Lauf-Metadaten an (#23).
+> **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche (#14), Zeilenfehler, Abschluss-Warnungen (`finish_notice`), Kostenaufschlüsselung inkl. Betriebsart-Vergleich und Lauf-Metadaten (#23) sowie **Rich-LLM-Rendering (Mermaid, KaTeX, Klartext-Kopie), Markdown-Export mit `JobEntryDto::file_stem` und Artefakt-Vorschau/-Verwaltung** (#7, #21) sind umgesetzt.
 
 ## Projektstruktur
 
@@ -35,7 +35,8 @@ ai-batch-rusty-ui/
 │           ├── logging.rs      # tracing-Logging mit Secret-Maskierung & Rotation
 │           ├── http.rs         # reqwest-Client (Timeouts, IPv4-first-DNS)
 │           ├── file_cache.rs   # SHA-256-Datei-Upload-Cache mit TTL-Prüfung
-│           ├── artifacts.rs    # Atomare Artefakt-Ablage (<data_dir>/artifacts/)
+│           ├── artifacts.rs    # Atomare Artefakt-Ablage, MIME/Typ, sicheres Lesen/Kopieren
+│           ├── export.rs       # Vollständiger Markdown-Export inkl. Token- & Kostenübersicht
 │           ├── naming.rs       # Auto-Naming & Gesprächsverlauf-Erkennung
 │           ├── talk.rs         # Gesprächsverlauf-Formatierung („Gespräch fortsetzen“)
 │           ├── jobs/           # JobRunner, Polling-Policy, Factory, Events, Reuse
@@ -53,7 +54,9 @@ ai-batch-rusty-ui/
 │       ├── src/                # App.svelte-Shell + modulare lib/-Komponenten
 │       │   └── lib/            # Sidebar, NewJobForm, JobList, JobDetail, JobMetaBar,
 │       │                       # JobDetailsEditor, JobCostSummary, JobRowCard, SettingsPanel,
-│       │                       # FilePicker, MarkdownView, api, jobState, talk, demo, format, naming, status
+│       │                       # FilePicker, MarkdownView, ArtifactCard, PdfQuickView,
+│       │                       # api, artifacts, clipboard, markdown, math, mermaid, pdfPreview,
+│       │                       # plaintext, jobState, talk, demo, format, naming, status
 │       ├── eslint.config.js    # ESLint 9 + eslint-plugin-svelte + Komplexitätsgrenzen
 │       ├── scripts/            # complexity-report.mjs (--check-Prüfung & CI-Job-Summary)
 │       └── src-tauri/          # Tauri-v2-Host, Commands, Wayland-Quirk, .deb-Config

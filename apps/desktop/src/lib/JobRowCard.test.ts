@@ -218,4 +218,36 @@ describe('JobRowCard', () => {
     await user.click(btn);
     expect(onContinue).toHaveBeenCalledWith('prompt-42');
   });
+
+  it('kopiert die Antwort über „Als Text kopieren“ als bereinigten Klartext', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+
+    const { rerender } = render(JobRowCard, {
+      row: makeRow({ text: '### Kopf\n\nHallo **Welt**!\n\n- Punkt A\n- Punkt B' }),
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+
+    const copyBtn = screen.getByRole('button', { name: 'Als Text kopieren' });
+    await user.click(copyBtn);
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      'Kopf\n\nHallo Welt!\n\n• Punkt A\n• Punkt B',
+    );
+    expect(copyBtn).toHaveTextContent('Kopiert ✓');
+
+    await rerender({
+      row: makeRow({ text: '   ' }),
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+    expect(screen.queryByRole('button', { name: /Als Text kopieren|Kopiert/ })).not.toBeInTheDocument();
+  });
 });
