@@ -9,6 +9,7 @@
 
 pub mod artifacts;
 pub mod error;
+pub mod export;
 pub mod file_cache;
 pub mod gemini;
 pub mod http;
@@ -25,8 +26,12 @@ pub mod secrets;
 pub mod storage;
 pub mod talk;
 
-pub use artifacts::{ArtifactStore, MAX_ARTIFACT_PATH_PART, safe_part};
+pub use artifacts::{
+    ArtifactKind, ArtifactStore, MAX_ARTIFACT_PATH_PART, MAX_PREVIEW_BYTES, artifact_extension,
+    artifact_kind, artifact_mime_type, safe_part, write_file_atomic,
+};
 pub use error::CoreError;
+pub use export::{export_filename, job_markdown};
 pub use file_cache::{
     CLAUDE_FILE_MIN_REMAINING, CLAUDE_FILE_TTL, CachedFile, FileCacheStore, FileUploadRequest,
     GEMINI_FILE_TTL, OPENAI_FILE_TTL, SharedJobStoreCache, UploadReceipt, get_or_upload_file,

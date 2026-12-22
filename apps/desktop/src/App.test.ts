@@ -7,6 +7,7 @@ import {
   defaultKeyStatuses,
   makeJobEntry,
   makeReusedInputs,
+  saveDialogMock,
   setupTauriMocks,
 } from './test/tauriMock';
 
@@ -913,5 +914,62 @@ describe('App – Verlaufssuche', () => {
       expect(jobsSearch).toHaveValue('');
     });
     expect(await screen.findByRole('heading', { name: 'Neuer Job' })).toBeInTheDocument();
+  });
+});
+
+describe('App – Markdown-Export mit JobEntryDto::file_stem (#7 & #21)', () => {
+  it('schlägt ${job.file_stem}.md vor und übernimmt Umbenennungen (inkl. Fallback) sofort', async () => {
+    const user = userEvent.setup();
+    let jobs: JobEntry[] = [
+      makeJobEntry({
+        name: 'batches/exp-21',
+        label: 'Wie geht "A/B": Test?',
+        file_stem: 'Wie geht -A-B- Test',
+      }),
+    ];
+    const tauri = setupTauriMocks({
+      jobs,
+      saveDialogResult: '/tmp/export/ergebnis.md',
+      onInvoke(cmd, args) {
+        if (cmd === 'list_jobs') return [...jobs];
+        if (cmd === 'update_job_details') {
+          const nextLabel = String(args?.label ?? '').trim();
+          const stem = nextLabel === '...' || nextLabel === '///' ? 'ergebnisse' : 'Neuer Titel';
+          jobs = jobs.map((j) => ({ ...j, label: nextLabel, file_stem: stem }));
+          return jobs[0];
+        }
+        if (cmd === 'export_job_markdown') return 128;
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    const exportBtn = await screen.findByRole('button', { name: 'Als Markdown exportieren' });
+    await user.click(exportBtn);
+
+    expect(saveDialogMock).toHaveBeenLastCalledWith({
+      defaultPath: 'Wie geht -A-B- Test.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    expect(tauri.calls).toContainEqual({
+      cmd: 'export_job_markdown',
+      args: { name: 'batches/exp-21', targetPath: '/tmp/export/ergebnis.md' },
+    });
+    expect(await screen.findByText('Markdown exportiert: ergebnis.md')).toBeInTheDocument();
+
+    // Nach Umbenennen auf reine Punkte liefert der Export sofort ergebnisse.md
+    await user.click(screen.getByRole('button', { name: 'Name und Beschreibung' }));
+    const nameInput = screen.getByLabelText('Name');
+    await user.clear(nameInput);
+    await user.type(nameInput, '...');
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByText('Name und Beschreibung gespeichert.')).toBeInTheDocument();
+    await user.click(exportBtn);
+
+    expect(saveDialogMock).toHaveBeenLastCalledWith({
+      defaultPath: 'ergebnisse.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
   });
 });

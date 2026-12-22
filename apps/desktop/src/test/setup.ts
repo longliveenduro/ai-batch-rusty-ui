@@ -13,8 +13,8 @@ vi.mock('@tauri-apps/api/event', async () => {
 });
 
 vi.mock('@tauri-apps/plugin-dialog', async () => {
-  const { openDialogMock } = await import('./tauriMock');
-  return { open: openDialogMock };
+  const { openDialogMock, saveDialogMock } = await import('./tauriMock');
+  return { open: openDialogMock, save: saveDialogMock };
 });
 
 afterEach(() => {

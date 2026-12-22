@@ -134,7 +134,7 @@ In Rust 2024 ist `std::env::set_var` aus Threadsicherheitsgründen `unsafe`. Da 
 |---|---|---|
 | `conf/prices.toml` | Identisches TOML-Format (`[[price]]`), überlagert `built_in_models()` | **Implementiert (M1)** |
 | `data/batch_jobs.json` | Toleranter Import in SQLite-Tabellen `jobs`, `job_rows`, `row_files` (inkl. älterer Einträge ohne `provider`, `pdfs`, `mode`, optionaler `tool`/`files`, String- oder Objekt-Fehler) | **Implementiert (M1)** |
-| `data/artifacts/...` | Lokale Ablage unter `<data_dir>/artifacts/` + Öffnen via `xdg-open` | **Geplant (M3)** |
+| `data/artifacts/...` | Lokale Ablage unter `<data_dir>/artifacts/`, Inline-Bildvorschau, PDF-Schnellansicht (`pdfjs-dist` offline) & Öffnen via `xdg-open` | **Implementiert (M3)** |
 | `conf/credentials.json` / `token.json` | Google Drive OAuth-Flow | **Geplant (M5)** |
 
 ### Kostenrechnung (`models.rs`, `pricefile.rs`, `pricing.rs`)
@@ -174,6 +174,6 @@ Wer von Java oder Scala kommt, findet fast alle Kernkonzepte in `aibui-core` dir
 |---|---|---|
 | **M1: Architektur & Grundgerüst** | ADR-001, Cargo-Workspace, `aibui-core` (Modelle, Preise, `prices.toml`, Validierung, SQLite, Legacy-Import, Keyring, Provider-Traits), Tauri-v2- + Svelte-5-Shell, CI | **Dieser PR** |
 | **M2: Echte Batch-Provider & Tokio-Polling** | HTTP-Schicht & Datei-Hash-Cache (#2), Gemini-Provider (#3), `JobRunner`, Tokio-Polling, `job-event`, XDG-Dateidialog & Verlaufsaktionen (#6), Gemini-Live-Verifikation (#13), Auto-Naming-UI, Titel-/Beschreibungsbearbeitung & erweiterte Suche (#14) sowie Zeilenfehler, `finish_notice`, Kostenvergleich & Metadaten in `JobDetail` (#23) umgesetzt; OpenAI (#4) und Claude (#5) offen | In Arbeit |
-| **M3: Rich-UI & Artefakte** | Mermaid-Diagramme, KaTeX-Mathematik, Inline-Bildanzeige (Gemini Code-Execution), PDF-Vorschau, Download & Öffnen generierter Office-Dateien (`xdg-open`), Markdown-Export (nutzt vorbereitetes `JobEntryDto::file_stem` aus #14) | Offen |
+| **M3: Rich-UI & Artefakte** | Mermaid-Diagramme (offline, Fallback bei Syntaxfehler), KaTeX-Mathematik (währungssicher), Klartext-Kopie, vollständiger Markdown-Export mit sicherem `JobEntryDto::file_stem` (#21), Inline-Bildvorschau (PNG/JPG/WEBP/GIF/SVG), Lazy-PDF-Schnellansicht (`pdfjs-dist`, lokaler Worker), Office-Karten mit `xdg-open` & „Speichern unter…“, enge CSP ohne `'unsafe-eval'` (#7) | **Umgesetzt** (nur #26 offen) |
 | **M4: Live-/Streaming-Chat** | Implementierung von `LiveChatProvider` mit SSE-Streaming, Multi-Turn-Verlauf und „Aus Batch-Antwort Live-Chat starten“ | Offen |
 | **M5: Google Drive & Releases** | OAuth-Drive-Picker für PDFs/Docs, signierte/reproduzierbare `.deb`-Artefakte per GitHub Releases | Offen |

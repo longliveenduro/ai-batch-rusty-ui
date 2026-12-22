@@ -1,16 +1,21 @@
 <script lang="ts">
+  import ArtifactCard from './ArtifactCard.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import type { JobRow } from './api';
-  import { formatDuration, formatInteger, formatSize, formatUsd } from './format';
+  import { copyToClipboard } from './clipboard';
+  import { formatDuration, formatInteger, formatUsd } from './format';
+  import { markdownToPlainText } from './plaintext';
   import { formatJobError } from './status';
 
   let {
+    jobName = '',
     row,
     rowUsd,
     isDemo,
     actionBusy,
     onContinue,
   }: {
+    jobName?: string;
     row: JobRow;
     rowUsd: string | undefined;
     isDemo: boolean;
@@ -18,14 +23,31 @@
     onContinue: (rowKey: string) => void;
   } = $props();
 
+  let copyLabel = $state('Als Text kopieren');
   const errorText = $derived(formatJobError(row.error));
   const costText = $derived(formatUsd(rowUsd));
+
+  async function onCopyPlainText() {
+    const plain = markdownToPlainText(row.text);
+    const ok = await copyToClipboard(plain);
+    copyLabel = ok ? 'Kopiert ✓' : 'Fehler';
+    setTimeout(() => {
+      copyLabel = 'Als Text kopieren';
+    }, 1600);
+  }
 </script>
 
 <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);">
-  <p class="muted" style="margin: 0 0 8px;">
-    <strong>{row.key}</strong> · Prompt: {row.prompt}
-  </p>
+  <div class="row" style="justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
+    <p class="muted" style="margin: 0;">
+      <strong>{row.key}</strong> · Prompt: {row.prompt}
+    </p>
+    {#if row.text.trim()}
+      <button type="button" class="copy-btn" onclick={onCopyPlainText}>
+        {copyLabel}
+      </button>
+    {/if}
+  </div>
   {#if row.text}
     <MarkdownView markdown={row.text} />
   {/if}
@@ -39,13 +61,7 @@
   {#if row.files.length > 0}
     <div class="artifacts">
       {#each row.files as file (file.id)}
-        <div class="artifact-card">
-          <span>📎</span>
-          <span>{file.name || file.id}</span>
-          {#if file.size !== null}
-            <span class="muted">({formatSize(file.size)})</span>
-          {/if}
-        </div>
+        <ArtifactCard {jobName} rowKey={row.key} {file} {isDemo} />
       {/each}
     </div>
   {/if}
