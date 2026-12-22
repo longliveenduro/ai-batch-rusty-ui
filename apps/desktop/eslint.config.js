@@ -10,8 +10,10 @@ import svelteConfig from './svelte.config.js';
  */
 export const FRONTEND_COMPLEXITY_LIMITS = {
   maxComplexity: 7,
-  maxDepth: 3,
+  maxDepth: 2,
   maxLinesPerFunction: 40,
+  maxAverageCc: 2.2,
+  maxModuleAverageCc: 3.6,
 };
 
 export default [
