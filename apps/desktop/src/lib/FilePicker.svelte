@@ -23,13 +23,7 @@
     try {
       const picked = await pickFiles();
       if (picked.length === 0) return;
-      const merged = [...files];
-      for (const path of picked) {
-        if (!merged.includes(path)) {
-          merged.push(path);
-        }
-      }
-      onChange(merged);
+      onChange([...new Set([...files, ...picked])]);
     } catch (err) {
       dialogError = String(err);
     }

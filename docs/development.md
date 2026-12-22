@@ -49,8 +49,8 @@ cargo test -p aibui-core
 # Frontend prüfen, bauen oder im Browser testen
 cd apps/desktop
 npm install
-npm run lint           # ESLint + Komplexitäts-/Strukturregeln (--max-warnings=0)
-npm run lint:report    # Top-8-Komplexitätsbericht für produktiven TS-/Svelte-Code
+npm run lint           # ESLint + verbindliche Komplexitätsprüfung (--max-warnings=0 & --check)
+npm run lint:report    # Top-8-Komplexitätsbericht (Exit-Code 0; mit `-- --check` verbindlich)
 npm run check          # svelte-check + TypeScript
 npm test               # Vitest + @testing-library/svelte (offline)
 npm run build          # Production-Build nach apps/desktop/dist/
@@ -104,24 +104,27 @@ cargo test -p aibui-core --test complexity -- --nocapture
 Analog dazu prüft **ESLint 9** (Flat Config in `apps/desktop/eslint.config.js` mit `typescript-eslint` und `eslint-plugin-svelte`) produktiven TypeScript- und Svelte-5-Code unter `apps/desktop/src/**/*.{ts,svelte}` (`*.test.ts` und `src/test/**` sind analog `#[cfg(test)]` ausgenommen):
 
 - Zyklomatische Komplexität (`complexity`): höchstens **7** (`maxComplexity`)
-- Verschachtelungstiefe (`max-depth`): höchstens **3** (`maxDepth`)
+- Verschachtelungstiefe (`max-depth`): höchstens **2** (`maxDepth`)
 - Funktionslänge (`max-lines-per-function`, ohne Leerzeilen/Kommentare): höchstens **40** (`maxLinesPerFunction`)
+- Gesamtdurchschnitt CC (`complexity-report.mjs --check`): höchstens **2,2** (`maxAverageCc`)
+- Moduldurchschnitt CC je Quelldatei (`complexity-report.mjs --check`): höchstens **3,6** (`maxModuleAverageCc`)
 
 ```bash
-# Frontend-Linting und Top-8-Komplexitätsbericht
+# Frontend-Linting inkl. Durchschnitts-/Modulgrenzen und Top-8-Komplexitätsbericht
 cd apps/desktop
 npm run lint
 npm run lint:report
+npm run lint:report -- --check
 ```
 
-Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.config.js`) als einzige Quelle gepflegt und von `apps/desktop/scripts/complexity-report.mjs` direkt wiederverwendet.
+Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.config.js`) als einzige Quelle gepflegt und von `apps/desktop/scripts/complexity-report.mjs` direkt wiederverwendet. `npm run lint` führt neben `eslint --max-warnings=0 .` auch `node ./scripts/complexity-report.mjs --check` aus und bricht bei jeder Grenzwertverletzung mit Exit-Code ≠ 0 ab. `npm run lint:report` bleibt ohne `--check` im reinen Berichtsmodus (Exit-Code 0), damit die CI den Bericht auch bei Fehlern in die Job-Summary schreiben kann.
 
 ## 6. GitHub Actions CI
 
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start drei Jobs:
 
 1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
-2. **`frontend`:** `npm ci`, `npm run lint`, `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht in der Job-Summary.
+2. **`frontend`:** `npm ci`, `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 
 ## 7. Konventionen
