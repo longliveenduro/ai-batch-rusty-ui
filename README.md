@@ -28,7 +28,7 @@ Bereits umgesetzt:
 
 ```text
 ai-batch-rusty-ui/
-├── Cargo.toml                  # Cargo-Workspace (default-members: crates/aibui-core)
+├── Cargo.toml                  # Cargo-Workspace (default-members, [workspace.package/.dependencies])
 ├── crates/
 │   └── aibui-core/             # 100 % Rust, GUI-frei, offline testbar
 │       └── src/
