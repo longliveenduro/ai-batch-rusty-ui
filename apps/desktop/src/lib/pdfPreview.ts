@@ -21,7 +21,6 @@ export async function openPdfDocument(bytes: Uint8Array): Promise<PDFDocumentPro
   const pdfjs = await loadPdfJs();
   const task = pdfjs.getDocument({
     data: new Uint8Array(bytes),
-    isEvalSupported: false,
   });
   return task.promise;
 }
@@ -37,11 +36,10 @@ export async function renderPdfPage(
   const targetWidth = Math.max(containerWidth, 320);
   const scale = Math.min(2, targetWidth / Math.max(baseViewport.width, 1));
   const viewport = page.getViewport({ scale });
-  const context = canvas.getContext('2d');
-  if (!context) {
+  if (!canvas.getContext('2d')) {
     throw new Error('Canvas-2D-Kontext ist nicht verfügbar.');
   }
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
-  await page.render({ canvas, canvasContext: context, viewport }).promise;
+  await page.render({ canvas, viewport }).promise;
 }

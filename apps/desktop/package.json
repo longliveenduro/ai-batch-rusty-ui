@@ -22,7 +22,7 @@
     "katex": "^0.19.1",
     "marked": "^15.0.0",
     "mermaid": "^12.4.1",
-    "pdfjs-dist": "^5.6.205"
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

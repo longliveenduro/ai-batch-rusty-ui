@@ -120,7 +120,7 @@ describe('ArtifactCard', () => {
   it('lädt PDF-Schnellansicht erst auf Klick und erlaubt Seitenwechsel und Schließen', async () => {
     const user = userEvent.setup();
     const destroyMock = vi.fn().mockResolvedValue(undefined);
-    openPdfMock.mockResolvedValue({ numPages: 3, destroy: destroyMock } as never);
+    openPdfMock.mockResolvedValue({ numPages: 3, loadingTask: { destroy: destroyMock } } as never);
     renderPdfPageMock.mockResolvedValue(undefined);
 
     const tauri = setupTauriMocks({
