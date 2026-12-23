@@ -1,5 +1,5 @@
 //! Prüft die zyklomatische Komplexität (McCabe-CC) produktiver Rust-Funktionen
-//! analog `ai-batch-ui/tests/test_complexity.py` mit `syn` v2 (volle Rust-2024-Unterstützung).
+//! analog `ai-batch-ui/tests/test_complexity.py` mit `syn` v3 (volle Rust-2024-Unterstützung).
 //!
 //! Grenzwerte:
 //! - Einzelne Funktion/Methode: höchstens 7 (`MAX_BLOCK_CC`).
@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, BinOp, Block, Expr, ImplItemFn, ItemFn, ItemImpl, ItemMod, ItemTrait, TraitItemFn,
-    Type,
+    Attribute, BinOp, Block, Expr, ImplItemFn, ItemFn, ItemImpl, ItemMod, ItemTrait, PatGuard,
+    TraitItemFn, Type,
 };
 
 const MAX_BLOCK_CC: usize = 7;
@@ -117,17 +117,15 @@ impl<'ast> Visit<'ast> for CcCounter {
             }
             Expr::Match(expr_match) => {
                 self.cc += expr_match.arms.len().saturating_sub(1);
-                self.visit_expr(&expr_match.expr);
-                for arm in &expr_match.arms {
-                    if let Some((_, guard)) = &arm.guard {
-                        self.cc += 1;
-                        self.visit_expr(guard);
-                    }
-                    self.visit_expr(&arm.body);
-                }
+                visit::visit_expr_match(self, expr_match);
             }
             _ => visit::visit_expr(self, expr),
         }
+    }
+
+    fn visit_pat_guard(&mut self, pat_guard: &'ast PatGuard) {
+        self.cc += 1;
+        visit::visit_pat_guard(self, pat_guard);
     }
 
     fn visit_item_fn(&mut self, _node: &'ast ItemFn) {}
@@ -354,4 +352,22 @@ fn complexity_report() {
     println!(
         "Schlechtestes Modul: {worst_avg:.2} in {worst_file} (Grenze {MAX_MODULE_AVERAGE_CC:.1})"
     );
+}
+
+#[test]
+fn counts_match_arm_guards_and_guard_boolean_ops() {
+    let item: ItemFn = syn::parse_str(
+        r#"
+        fn sample(x: Option<i32>) -> i32 {
+            match x {
+                Some(v) if v > 0 && v < 10 => v,
+                Some(v) if v == 0 => 1,
+                _ => 0,
+            }
+        }
+        "#,
+    )
+    .expect("synthetische Testfunktion muss parsbar sein");
+    // 1 Basis + 2 zusätzliche Arms + 1 Guard + 1 `&&` im Guard + 1 Guard = 6
+    assert_eq!(CcCounter::of_block(&item.block), 6);
 }
