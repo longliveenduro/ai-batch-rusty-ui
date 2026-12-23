@@ -36,7 +36,7 @@
     "eslint": "^9.39.5",
     "eslint-plugin-svelte": "^3.24.1",
     "globals": "^17.15.1",
-    "jsdom": "^26.1.0",
+    "jsdom": "^31.3.0",
     "svelte": "^5.16.0",
     "svelte-check": "^4.1.0",
     "typescript": "^5.7.2",
