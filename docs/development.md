@@ -31,12 +31,14 @@ sudo apt update && sudo apt install \
   libayatana-appindicator3-dev
 ```
 
-## 2. Workspace-Prinzip (`default-members`)
+## 2. Workspace-Prinzip (`default-members` & zentrale Abhängigkeiten)
 
 In der Wurzel-`Cargo.toml` ist `default-members = ["crates/aibui-core"]` gesetzt:
 
 - `cargo test` und `cargo clippy` arbeiten standardmäßig nur auf `aibui-core` – so lassen sich Domänenlogik, Preisregeln, Parser und SQLite-Tests auf jedem Rechner ohne GUI-Abhängigkeiten ausführen.
 - `cargo test --workspace` und `cargo clippy --workspace --all-targets -- -D warnings` bauen zusätzlich `apps/desktop/src-tauri` (benötigt `apps/desktop/dist/` und die oben genannten `apt`-Pakete).
+- Gemeinsame Rust-Crates (genutzt von `aibui-core` und `aibui-desktop`: `async-trait`, `base64`, `chrono`, `serde`, `serde_json`, `tempfile`, `tokio`, `tracing`) werden zentral in `[workspace.dependencies]` der Wurzel-`Cargo.toml` gepflegt und in den Member-Manifesten per `{ workspace = true }` (ggf. mit kratespezifischen `features`, z. B. bei `tokio`) eingebunden.
+- Gemeinsame Paket-Metadaten (`edition`, `rust-version`, `license`) liegen zentral in `[workspace.package]`; `version` bleibt wegen `apps/desktop/src-tauri/tauri.conf.json` explizit in den Member-Manifesten.
 
 ## 3. Häufige Befehle
 
@@ -131,7 +133,7 @@ Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft be
 
 Die Konfiguration in [`.github/dependabot.yml`](../.github/dependabot.yml) deckt alle drei Ökosysteme des Repositories ab:
 
-- **`cargo` (`/`):** Überwacht den gesamten Cargo-Workspace inkl. Root-`Cargo.toml`, `crates/aibui-core/Cargo.toml`, `apps/desktop/src-tauri/Cargo.toml` und der gemeinsamen `Cargo.lock`. Dependabot nutzt für Cargo standardmäßig `increase-if-necessary` (kompatible Minor-/Patch-Updates aktualisieren nur `Cargo.lock`, inkompatible/Major-Updates auch `Cargo.toml`) und führt `cargo update` ohne GTK-/WebKit-Systemheader aus (mit aktueller Rust-2024-Toolchain).
+- **`cargo` (`/`):** Überwacht den gesamten Cargo-Workspace inkl. Root-`Cargo.toml`, `crates/aibui-core/Cargo.toml`, `apps/desktop/src-tauri/Cargo.toml` und der gemeinsamen `Cargo.lock`. Gemeinsame Crates werden zentral in `[workspace.dependencies]` der Root-`Cargo.toml` gepflegt, sodass Dependabot-Updates für geteilte Abhängigkeiten nie zu Versionsdrift zwischen `aibui-core` und `aibui-desktop` führen. Dependabot nutzt für Cargo standardmäßig `increase-if-necessary` (kompatible Minor-/Patch-Updates aktualisieren nur `Cargo.lock`, inkompatible/Major-Updates auch `Cargo.toml`) und führt `cargo update` ohne GTK-/WebKit-Systemheader aus (mit aktueller Rust-2024-Toolchain).
 - **`npm` (`/apps/desktop`):** Prüft `apps/desktop/package.json` und `apps/desktop/package-lock.json`.
 - **`github-actions` (`/`):** Hält die Workflows unter `.github/workflows/` aktuell.
 
