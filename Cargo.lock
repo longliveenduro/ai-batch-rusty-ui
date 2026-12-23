@@ -46,7 +46,7 @@ name = "aibui-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "directories",
  "keyring",
@@ -75,7 +75,7 @@ version = "0.1.0"
 dependencies = [
  "aibui-core",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "serde",
  "serde_json",

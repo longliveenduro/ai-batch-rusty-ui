@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
