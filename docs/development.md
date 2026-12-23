@@ -6,7 +6,7 @@ Dieses Dokument beschreibt die lokale Einrichtung, den Build-Workflow, die Tests
 
 ### Für `crates/aibui-core` (Fachlogik & Tests)
 
-- **Rust (stable ≥ 1.85):** Falls älter, per `rustup update stable` aktualisieren.
+- **Rust (stable ≥ 1.89):** Falls älter, per `rustup update stable` aktualisieren.
 - **Keine** GTK-, WebKit-, `libsqlite3-dev`-, `libdbus-1-dev`- oder `libsecret-1-dev`-Header erforderlich (`rusqlite` nutzt `bundled`, `keyring` nutzt `async-secret-service` + `async-io` + `crypto-rust`).
 
 ### Für das Frontend (`apps/desktop`)

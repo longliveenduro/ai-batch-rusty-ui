@@ -73,7 +73,7 @@ ai-batch-rusty-ui/
 
 ### 1. Fachlogik (`aibui-core`) prüfen & testen
 
-Benötigt lediglich eine aktuelle Rust-Toolchain (`rustup update stable`, empfohlen ≥ 1.85):
+Benötigt lediglich eine aktuelle Rust-Toolchain (`rustup update stable`, empfohlen ≥ 1.89):
 
 ```bash
 cargo test
