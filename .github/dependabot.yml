@@ -1,0 +1,97 @@
+# Automatische Abhängigkeits-Updates über GitHub Dependabot.
+# Details zu Gruppierung, Tauri-v2-Versionskopplung und Sicherheit: docs/development.md.
+version: 2
+updates:
+  # Rust / Cargo-Workspace (Root-Cargo.toml, crates/aibui-core, apps/desktop/src-tauri & Cargo.lock)
+  # Standard-Strategie für Cargo ist `increase-if-necessary`:
+  # Minor/Patch aktualisieren Cargo.lock, Breaking/Major zusätzlich die betroffene Cargo.toml.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Berlin"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      # Eigene Gruppe für Tauri-Crates, damit kompatible Updates gezielt zusammen
+      # mit `tauri-frontend` (npm) geprüft und gemerged werden können.
+      tauri-rust:
+        applies-to: "version-updates"
+        patterns:
+          - "tauri"
+          - "tauri-*"
+        update-types:
+          - "minor"
+          - "patch"
+      rust-minor-patch:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "tauri"
+          - "tauri-*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Frontend / npm (apps/desktop/package.json & package-lock.json)
+  - package-ecosystem: "npm"
+    directory: "/apps/desktop"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Berlin"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      # Gegenstück zu `tauri-rust`: vor dem Merge Versionsparität prüfen
+      # (`@tauri-apps/api` Minor ↔ `tauri` Minor, Plugin-Versionen passend).
+      tauri-frontend:
+        applies-to: "version-updates"
+        patterns:
+          - "@tauri-apps/*"
+        update-types:
+          - "minor"
+          - "patch"
+      frontend-minor-patch:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "@tauri-apps/*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # GitHub Actions (.github/workflows/*.yml)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Berlin"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      github-actions-minor-patch:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

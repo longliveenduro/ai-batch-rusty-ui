@@ -20,6 +20,7 @@ Bereits umgesetzt:
 - **Rust-Fachlogik (`crates/aibui-core`):** Modelle, Preise (Stand 18.12.2026), `prices.toml`-Parser, Kostenschätzung, Dateityp-Validierung, `BatchProvider`- & `LiveChatProvider`-Traits, SQLite-Persistenz (Schema v3 inkl. `file_upload_cache` und `file_paths_json`), Legacy-Import (`batch_jobs.json`), Keyring-Speicher mit Env-Fallback, HTTP-Schicht (`reqwest`, Timeouts, IPv4-first-DNS), Secret-maskierendes `tracing`-Logging, Artefakt-Ablage, Auto-Naming-Logik, Gesprächsverlauf (`talk.rs`) sowie Google-Gemini-Provider (Batch & Hintergrund/Long Decode).
 - **Hintergrund-Orchestrierung & Desktop-App (`crates/aibui-core/src/jobs/`, `apps/desktop`):** Asynchroner Job-Start per Tauri-Command, persistente `tokio`-Polling-Schleife (10-Sekunden-Takt, Stopp nach 3 Fehlern in Folge bzw. sofort bei HTTP 403/404, Wiederaufnahme laufender Jobs nach App-Neustart), Live-Updates über Tauri-Events (`job-event`) unabhängig vom aktiven Tab, nativer Datei-Dialog via `tauri-plugin-dialog` (XDG Desktop Portal) sowie Verlaufsaktionen (*Abbrechen*, *Löschen* inkl. Artefakte, *Eingaben übernehmen*, *Gespräch fortsetzen*).
 - **Tests & CI (`.github/workflows/ci.yml`):** Offline-Tests für `aibui-core`, Frontend (Vitest + `@testing-library/svelte` in `apps/desktop/`), Tauri-IPC (`tauri::test` in `apps/desktop/src-tauri/tests/ipc_commands.rs`), ESLint- und Durchschnitts-/Modul-Komplexitätsprüfung (`npm run lint` inkl. `complexity-report.mjs --check`, sowie `npm run lint:report` in der Job-Summary), `svelte-check`, Vite-Build und den vollständigen Tauri-v2-Workspace auf Linux.
+- **Abhängigkeits-Updates & Sicherheit (`.github/dependabot.yml`):** Wöchentliche Dependabot-Updates für den Cargo-Workspace (`/`), das Frontend (`npm` in `/apps/desktop`) und GitHub Actions (`/`) mit 7-Tage-Cooldown, Minor-/Patch-Gruppierung (Major einzeln), separaten Tauri-Gruppen (`tauri-rust` / `tauri-frontend`) sowie aktivierten Dependabot Alerts & Security Updates.
 
 > **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche sowie `JobEntryDto::file_stem` für Exporte sind umgesetzt (#14); ebenso zeigt `JobDetail` Zeilenfehler, Abschluss-Warnungen (`finish_notice`), Kostenaufschlüsselung inkl. Betriebsart-Vergleich und Lauf-Metadaten an (#23).
 
@@ -60,7 +61,9 @@ ai-batch-rusty-ui/
 ├── docs/
 │   ├── architecture.md         # Evaluierung, ADR-001, Rust-Kompass & Roadmap
 │   └── development.md          # Ubuntu-Setup, Workflow, Tests & CI
-└── .github/workflows/ci.yml    # GitHub Actions CI
+└── .github/
+    ├── dependabot.yml          # Wöchentliche Updates (Cargo, npm, GitHub Actions)
+    └── workflows/ci.yml        # GitHub Actions CI
 ```
 
 ## Schnellstart
@@ -129,7 +132,7 @@ Quellen: [Gemini Batch](https://ai.google.dev/gemini-api/docs/batch-api), [Gemin
 ## Weiterführende Dokumentation
 
 - [`docs/architecture.md`](docs/architecture.md) – Vergleich der GUI- & API-Optionen, ADR-001, Ubuntu/Wayland/NVIDIA-Hinweise, Datenmigration, Rust-Kompass für Java-/Scala-Entwickler und Roadmap (M1–M5).
-- [`docs/development.md`](docs/development.md) – Lokales Setup, Konventionen, Teststrategie und CI-Pipeline.
+- [`docs/development.md`](docs/development.md) – Lokales Setup, Konventionen, Teststrategie, CI-Pipeline und Dependabot.
 
 ## Ursprung & Verweis
 

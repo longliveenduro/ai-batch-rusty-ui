@@ -127,7 +127,29 @@ Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft be
 2. **`frontend`:** `npm ci`, `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 
-## 7. Konventionen
+## 7. Automatische Abhängigkeits-Updates (Dependabot)
+
+Die Konfiguration in [`.github/dependabot.yml`](../.github/dependabot.yml) deckt alle drei Ökosysteme des Repositories ab:
+
+- **`cargo` (`/`):** Überwacht den gesamten Cargo-Workspace inkl. Root-`Cargo.toml`, `crates/aibui-core/Cargo.toml`, `apps/desktop/src-tauri/Cargo.toml` und der gemeinsamen `Cargo.lock`. Dependabot nutzt für Cargo standardmäßig `increase-if-necessary` (kompatible Minor-/Patch-Updates aktualisieren nur `Cargo.lock`, inkompatible/Major-Updates auch `Cargo.toml`) und führt `cargo update` ohne GTK-/WebKit-Systemheader aus (mit aktueller Rust-2024-Toolchain).
+- **`npm` (`/apps/desktop`):** Prüft `apps/desktop/package.json` und `apps/desktop/package-lock.json`.
+- **`github-actions` (`/`):** Hält die Workflows unter `.github/workflows/` aktuell.
+
+### Taktung, Gruppierung & Cooldown
+
+- **Zeitplan:** Wöchentlich (Montag, 07:00 `Europe/Berlin`), `open-pull-requests-limit: 5`, Commit-Präfixe `chore` (`include: scope`) bzw. `chore(ci)`.
+- **Gruppierung:** Reguläre Minor- und Patch-Updates werden je Ökosystem gebündelt (`rust-minor-patch`, `frontend-minor-patch`, `github-actions-minor-patch`). Major-Updates kommen einzeln als eigener PR zur bewussten Prüfung.
+- **Cooldown:** Für reguläre Versions-Updates gilt ein `cooldown` von **7 Tagen**, damit fehlerhafte oder kompromittierte Neuveröffentlichungen nicht sofort als PR landen.
+
+### Tauri-v2-Versionskopplung
+
+> **Wichtiger Hinweis:** `tauri`, `tauri-build` und `tauri-plugin-*` (`tauri-rust`) sowie `@tauri-apps/*` (`tauri-frontend`) laufen bewusst in eigenen Gruppen und sind aus den allgemeinen Sammelgruppen ausgeschlossen (`exclude-patterns`). Vor dem Merge sollte auf kompatible Versionen geachtet werden: `@tauri-apps/api` (Minor) muss zu `tauri` (Minor) passen, und Tauri-Plugins wie `tauri-plugin-dialog` und `@tauri-apps/plugin-dialog` sollten versionsgleich sein. Passende PRs aus `tauri-rust` und `tauri-frontend` daher idealerweise gemeinsam prüfen und mergen.
+
+### Sicherheit (Dependabot Alerts & Security Updates)
+
+Auf dem GitHub-Repository sind **Dependabot Alerts** (CVE-/RustSec-/GHSA-Prüfung auf `Cargo.lock` und `package-lock.json`) sowie automatische **Dependabot Security Updates** aktiviert. Sicherheits-PRs umgehen den 7-Tage-Cooldown sofort und durchlaufen ebenfalls vollständig die Offline-CI (`core`, `frontend`, `desktop-tauri`).
+
+## 8. Konventionen
 
 - **Sprache:** Dokumentation, UI-Texte, Fehlermeldungen und Kommentare auf **Deutsch**; Code-Identifier (Typen, Funktionen, Module) auf **Englisch**.
 - **Commit-Hygiene:** Konfigurierten Git-Author beibehalten (kein `--reset-author`). Bei KI-Unterstützung `Co-Authored-By:`-Trailer setzen.
