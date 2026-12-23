@@ -54,6 +54,7 @@ npm install
 npm run lint           # ESLint + verbindliche Komplexitätsprüfung (--max-warnings=0 & --check)
 npm run lint:report    # Top-8-Komplexitätsbericht (Exit-Code 0; mit `-- --check` verbindlich)
 npm run check          # svelte-check + TypeScript
+npm run check:tauri-parity # Tauri-v2-Versionsparität zwischen Cargo.lock & package-lock.json
 npm test               # Vitest + @testing-library/svelte (offline)
 npm run build          # Production-Build nach apps/desktop/dist/
 npm run dev            # Vite-Dev-Server (mit Mock-Fallback außerhalb von Tauri)
@@ -126,7 +127,7 @@ Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.conf
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start drei Jobs:
 
 1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
-2. **`frontend`:** `npm ci`, `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
+2. **`frontend`:** `npm ci`, `npm run check:tauri-parity` (Tauri-v2-Versionsparität zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 
 ## 7. Automatische Abhängigkeits-Updates (Dependabot)
@@ -145,7 +146,7 @@ Die Konfiguration in [`.github/dependabot.yml`](../.github/dependabot.yml) deckt
 
 ### Tauri-v2-Versionskopplung
 
-> **Wichtiger Hinweis:** `tauri`, `tauri-build` und `tauri-plugin-*` (`tauri-rust`) sowie `@tauri-apps/*` (`tauri-frontend`) laufen bewusst in eigenen Gruppen und sind aus den allgemeinen Sammelgruppen ausgeschlossen (`exclude-patterns`). Vor dem Merge sollte auf kompatible Versionen geachtet werden: `@tauri-apps/api` (Minor) muss zu `tauri` (Minor) passen, und Tauri-Plugins wie `tauri-plugin-dialog` und `@tauri-apps/plugin-dialog` sollten versionsgleich sein. Passende PRs aus `tauri-rust` und `tauri-frontend` daher idealerweise gemeinsam prüfen und mergen.
+> **Wichtiger Hinweis:** `tauri`, `tauri-build` und `tauri-plugin-*` (`tauri-rust`) sowie `@tauri-apps/*` (`tauri-frontend`) laufen bewusst in eigenen Gruppen und sind aus den allgemeinen Sammelgruppen ausgeschlossen (`exclude-patterns`). Die Versionsparität wird automatisch per `npm run check:tauri-parity` ([`apps/desktop/scripts/check-tauri-parity.mjs`](../apps/desktop/scripts/check-tauri-parity.mjs)) im CI-Job `frontend` geprüft: `tauri` und `@tauri-apps/api` müssen in `Major.Minor` übereinstimmen, und jedes verwendete `@tauri-apps/plugin-*` muss exakt versionsgleich mit seinem `tauri-plugin-*`-Crate in `Cargo.lock` sein (transitive reine Rust-Plugins wie `tauri-plugin-fs` ohne npm-Gegenstück lösen keinen Fehlalarm aus). Inkompatible getrennte Dependabot-PRs aus `tauri-rust` und `tauri-frontend` schlagen daher gezielt in der CI fehl — passende PRs idealerweise gemeinsam prüfen, aktualisieren und zusammenführen.
 
 ### Sicherheit (Dependabot Alerts & Security Updates)
 
