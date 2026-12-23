@@ -84,7 +84,7 @@ Durch `default-members = ["crates/aibui-core"]` im Workspace-`Cargo.toml` läuft
 
 ### 2. Frontend entwickeln (Browser-Vorschau mit Mock-Fallback)
 
-Benötigt Node.js ≥ 20:
+Benötigt Node.js ≥ 22 (empfohlen: 24 LTS):
 
 ```bash
 cd apps/desktop

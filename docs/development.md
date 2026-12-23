@@ -11,7 +11,7 @@ Dieses Dokument beschreibt die lokale Einrichtung, den Build-Workflow, die Tests
 
 ### Für das Frontend (`apps/desktop`)
 
-- **Node.js ≥ 20** und `npm`.
+- **Node.js ≥ 22** (empfohlen: **24 LTS**) und `npm`.
 
 ### Für den vollständigen Tauri-v2-Desktop-Build auf Ubuntu 26.04
 
