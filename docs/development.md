@@ -90,7 +90,7 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `cognitive-complexity-threshold = 15`
    - `too-many-lines-threshold = 100`
    - `too-many-arguments-threshold = 7`
-2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v2):**
+2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v3):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
    - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,2** (`MAX_AVERAGE_CC`)
    - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,6** (`MAX_MODULE_AVERAGE_CC`)
