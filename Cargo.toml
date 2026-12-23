@@ -13,6 +13,7 @@ default-members = ["crates/aibui-core"]
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
+publish = false
 
 [workspace.dependencies]
 async-trait = "0.1"

@@ -38,15 +38,16 @@ In der Wurzel-`Cargo.toml` ist `default-members = ["crates/aibui-core"]` gesetzt
 - `cargo test` und `cargo clippy` arbeiten standardmäßig nur auf `aibui-core` – so lassen sich Domänenlogik, Preisregeln, Parser und SQLite-Tests auf jedem Rechner ohne GUI-Abhängigkeiten ausführen.
 - `cargo test --workspace` und `cargo clippy --workspace --all-targets -- -D warnings` bauen zusätzlich `apps/desktop/src-tauri` (benötigt `apps/desktop/dist/` und die oben genannten `apt`-Pakete).
 - Gemeinsame Rust-Crates (genutzt von `aibui-core` und `aibui-desktop`: `async-trait`, `base64`, `chrono`, `serde`, `serde_json`, `tempfile`, `tokio`, `tracing`) werden zentral in `[workspace.dependencies]` der Wurzel-`Cargo.toml` gepflegt und in den Member-Manifesten per `{ workspace = true }` (ggf. mit kratespezifischen `features`, z. B. bei `tokio`) eingebunden.
-- Gemeinsame Paket-Metadaten (`edition`, `rust-version`, `license`) liegen zentral in `[workspace.package]`; `version` bleibt wegen `apps/desktop/src-tauri/tauri.conf.json` explizit in den Member-Manifesten.
+- Gemeinsame Paket-Metadaten (`edition`, `rust-version`, `license`, `publish`) liegen zentral in `[workspace.package]` (`publish = false`, da private Desktop-App); `version` bleibt wegen `apps/desktop/src-tauri/tauri.conf.json` explizit in den Member-Manifesten.
 
 ## 3. Häufige Befehle
 
 ```bash
-# Rust-Formatierung, Linting & Unit-Tests (Core)
+# Rust-Formatierung, Linting, Unit-Tests & Abhängigkeitsprüfung (Core / Workspace)
 cargo fmt --all -- --check
 cargo clippy -p aibui-core --all-targets -- -D warnings
 cargo test -p aibui-core
+cargo deny check       # Advisories, Lizenzen, Bans & Quellen (Teilchecks: advisories/licenses/bans/sources)
 
 # Frontend prüfen, bauen oder im Browser testen
 cd apps/desktop
@@ -124,11 +125,12 @@ Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.conf
 
 ## 6. GitHub Actions CI
 
-Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start drei Jobs:
+Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start vier Jobs:
 
 1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
 2. **`frontend`:** `npm ci`, `npm run check:tauri-parity` (Tauri-v2-Versionsparität zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
+4. **`cargo-deny`:** Prüft die Rust-Abhängigkeiten über `EmbarkStudios/cargo-deny-action@v2` gegen [`deny.toml`](../deny.toml) (RustSec-Advisories inkl. `yanked`/`unmaintained`/`unsound`, Lizenzen, Bans/Wildcards/Doppelungen und erlaubte Quellen).
 
 ## 7. Automatische Abhängigkeits-Updates (Dependabot)
 
@@ -148,9 +150,25 @@ Die Konfiguration in [`.github/dependabot.yml`](../.github/dependabot.yml) deckt
 
 > **Wichtiger Hinweis:** `tauri`, `tauri-build` und `tauri-plugin-*` (`tauri-rust`) sowie `@tauri-apps/*` (`tauri-frontend`) laufen bewusst in eigenen Gruppen und sind aus den allgemeinen Sammelgruppen ausgeschlossen (`exclude-patterns`). Die Versionsparität wird automatisch per `npm run check:tauri-parity` ([`apps/desktop/scripts/check-tauri-parity.mjs`](../apps/desktop/scripts/check-tauri-parity.mjs)) im CI-Job `frontend` geprüft: `tauri` und `@tauri-apps/api` müssen in `Major.Minor` übereinstimmen, und jedes verwendete `@tauri-apps/plugin-*` muss exakt versionsgleich mit seinem `tauri-plugin-*`-Crate in `Cargo.lock` sein (transitive reine Rust-Plugins wie `tauri-plugin-fs` ohne npm-Gegenstück lösen keinen Fehlalarm aus). Inkompatible getrennte Dependabot-PRs aus `tauri-rust` und `tauri-frontend` schlagen daher gezielt in der CI fehl — passende PRs idealerweise gemeinsam prüfen, aktualisieren und zusammenführen.
 
-### Sicherheit (Dependabot Alerts & Security Updates)
+### Sicherheit (Dependabot Alerts, Security Updates & `cargo-deny`)
 
-Auf dem GitHub-Repository sind **Dependabot Alerts** (CVE-/RustSec-/GHSA-Prüfung auf `Cargo.lock` und `package-lock.json`) sowie automatische **Dependabot Security Updates** aktiviert. Sicherheits-PRs umgehen den 7-Tage-Cooldown sofort und durchlaufen ebenfalls vollständig die Offline-CI (`core`, `frontend`, `desktop-tauri`).
+Auf dem GitHub-Repository greifen zwei sich ergänzende Prüfmechanismen:
+
+- **Dependabot Alerts & Security Updates:** Überwachen `Cargo.lock` und `package-lock.json` laufend auf bekannte Sicherheitslücken (CVE/GHSA/RustSec) und öffnen sofort Sicherheits-PRs (ohne den 7-Tage-Cooldown), die ebenfalls vollständig die Offline-CI durchlaufen.
+- **`cargo-deny` ([`deny.toml`](../deny.toml) & CI-Job `cargo-deny`):** Ergänzt Dependabot Alerts als verbindliches CI-Gate für den Rust-Workspace (`x86_64-unknown-linux-gnu`) um Prüfungen, die Dependabot nicht abdeckt: zurückgezogene (`yanked`), ungewartete (`unmaintained`) und unsichere (`unsound`) Crates laut RustSec, eine explizite Lizenz-Allowlist passend zu `MIT` (mit gezielter Exception `CDLA-Permissive-2.0` ausschließlich für `webpki-roots`), Verbot von Wildcard-Versionen (`*`, mit erlaubten internen Pfad-Abhängigkeiten wegen `publish = false`), Sichtbarmachung doppelter Crate-Versionen (`multiple-versions = "warn"`) sowie Beschränkung auf `crates.io`. Begründete Ausnahmen in `deny.toml` sind auf Deutsch kommentiert und werden über eigene Folgetickets abgebaut.
+
+**Lokale Ausführung:**
+
+```bash
+# Einmalige Installation (offizielles Release-Binary aus EmbarkStudios/cargo-deny
+# oder aus crates.io kompilieren):
+cargo install --locked cargo-deny
+
+# Alle Prüfungen oder gezielte Teilprüfungen ausführen:
+cargo deny check
+cargo deny --all-features check
+cargo deny check advisories licenses bans sources
+```
 
 ## 8. Konventionen
 

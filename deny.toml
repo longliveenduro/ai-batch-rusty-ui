@@ -1,0 +1,82 @@
+# Konfiguration für `cargo-deny` (Advisories, Lizenzen, Bans, Quellen).
+# Doku & Abgrenzung zu GitHub Dependabot Alerts: docs/development.md.
+
+[graph]
+# Fokus auf die Zielplattform Ubuntu 26.04 (x86_64 Linux) und den CI-Runner (`ubuntu-latest`),
+# damit reine Windows-, macOS-, Android-, iOS- oder Wasm-Abhängigkeiten keine Fehlalarme erzeugen.
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# Sicherheitslücken (vulnerability) und Notice-Advisories werden von cargo-deny >= 0.16
+# immer abgelehnt. Zusätzlich werden zurückgezogene (yanked), ungewartete (unmaintained)
+# und unsichere (unsound) Crates sowohl direkt als auch transitiv strikt geprüft.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "warn"
+
+# Bewusste, zeitlich begrenzte Ausnahmen für aktuell bekannte unmaintained-Advisories.
+# Für den Abbau dieser Ausnahmen existieren dedizierte Folgetickets.
+ignore = [
+    # Direkte Workspace-Abhängigkeit: chrono@0.4 (seit 14.09.2026 als unmaintained markiert).
+    # Ablösung durch jiff oder time erfolgt in einem separaten Folgeticket.
+    { id = "RUSTSEC-2026-0543", reason = "chrono@0.4 ist aktuell direkte Workspace-Abhängigkeit (Zeitstempel/Datum in aibui-core und aibui-desktop); Migration auf jiff oder time erfolgt in einem separaten Folgeticket." },
+    # Transitive Abhängigkeiten über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0
+    # (in zbus 6.0 zusammengeführt). Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant@4.2.0 wird transitiv über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0 eingebunden (in zbus 6 integriert); Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names@3.0.0 wird transitiv über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0 eingebunden (in zbus 6 integriert); Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive@4.2.0 wird transitiv über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0 eingebunden (in zbus 6 integriert); Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket." },
+]
+
+[licenses]
+# Projektlizenz ist MIT; zugelassen werden kompatible permissive Lizenzen sowie das schwache,
+# dateibezogene Copyleft MPL-2.0 für unvermeidbare transitive Tauri-/System-Crates.
+confidence-threshold = 0.8
+unused-allowed-license = "warn"
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception", # u. a. target-lexicon
+    "BSD-3-Clause",                   # u. a. encoding_rs, brotli, subtle
+    "ISC",                            # u. a. ring, rustls-webpki, untrusted, libloading
+    "Zlib",                           # u. a. foldhash, zlib-rs
+    "Unicode-3.0",                    # u. a. unicode-ident und icu_*-Crates
+    # Schwaches, dateibezogenes Copyleft für unvermeidbare transitive Crates
+    # (cssparser, cssparser-macros, dtoa-short, selectors über tauri-utils;
+    # option-ext über directories).
+    "MPL-2.0",
+]
+exceptions = [
+    # Datenlizenz ausschließlich für das Mozilla-CA-Stammzertifikats-Bundle in webpki-roots
+    # (transitiv über reqwest/rustls); bewusst nicht global für beliebige Crates freigegeben.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+]
+
+[licenses.private]
+# Workspace-Crates (aibui-core, aibui-desktop) deklarieren `license.workspace = true` (MIT)
+# und werden regulär mitgeprüft.
+ignore = false
+
+[bans]
+# Doppelte Crate-Versionen sichtbar warnen (aktuell 13 rein transitive Doppelungen auf Linux,
+# u. a. base64, sha2/digest, getrandom, syn, system-deps), ohne Dependabot-Updates durch
+# eine starre skip-Liste zu blockieren.
+multiple-versions = "warn"
+# Wildcard-Abhängigkeiten (`version = "*"`) strikt verbieten; interne Pfad-Abhängigkeiten
+# innerhalb des privaten Workspaces (`publish = false`, z. B. `aibui-core`) sind zulässig.
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+[sources]
+# Ausschließlich offizielle Crates von crates.io erlauben; fremde Registries und Git-Quellen verbieten.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
