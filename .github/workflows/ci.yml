@@ -11,7 +11,7 @@ jobs:
     name: Rust Core (aibui-core)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rust-Toolchain installieren
         uses: dtolnay/rust-toolchain@stable
@@ -48,7 +48,7 @@ jobs:
       run:
         working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Node.js 20 installieren
         uses: actions/setup-node@v4
@@ -87,7 +87,7 @@ jobs:
     name: Tauri v2 Desktop (Ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Ubuntu-Systempakete für Tauri v2 installieren
         run: |
