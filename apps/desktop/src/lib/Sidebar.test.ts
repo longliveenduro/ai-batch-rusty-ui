@@ -136,15 +136,21 @@ describe('Sidebar', () => {
     expect(screen.getByText('Nicht gesetzt (OPENAI_API_KEY)')).toBeInTheDocument();
   });
 
-  it('zeigt Preistabelle, Key-Quellen und Auto-Naming-Hinweis ohne Gemini-Key', async () => {
+  it('zeigt M3-Label, Preistabelle, Key-Quellen, Status-Badge und Auto-Naming-Hinweis', async () => {
     const user = userEvent.setup();
     const { rerender } = render(Sidebar, makeProps());
 
+    expect(screen.getByText('Ubuntu 26.04 · Wayland · M3')).toBeInTheDocument();
     expect(screen.getByText('Stand: 18.12.2026 · inkl. Denk-Token')).toBeInTheDocument();
     expect(screen.getByText('Konfiguriert (Schlüsselbund)')).toBeInTheDocument();
     expect(
       screen.queryByText('Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.'),
     ).not.toBeInTheDocument();
+
+    const namingSummary = screen.getByText('Namen der Einträge').closest('summary')!;
+    const namingDetails = namingSummary.closest('details')!;
+    expect(namingDetails.open).toBe(false);
+    expect(within(namingSummary).getByText('An')).toHaveClass('badge', 'ok');
 
     await rerender(
       makeProps({
@@ -160,6 +166,10 @@ describe('Sidebar', () => {
     );
 
     expect(screen.getByText('Konfiguriert (environment)')).toBeInTheDocument();
+    expect(within(namingSummary).getByText('Key fehlt')).toHaveClass('badge', 'warn');
+
+    await user.click(namingSummary);
+    expect(namingDetails.open).toBe(true);
     expect(
       screen.getByText('Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.'),
     ).toBeInTheDocument();
@@ -167,5 +177,9 @@ describe('Sidebar', () => {
     const checkbox = screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' });
     await user.click(checkbox);
     expect(checkbox).not.toBeChecked();
+
+    await rerender(makeProps({ autoName: false, geminiKeyConfigured: true }));
+    expect(within(namingSummary).getByText('Aus')).toHaveClass('badge');
+    expect(within(namingSummary).getByText('Aus')).not.toHaveClass('ok', 'warn');
   });
 });

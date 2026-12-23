@@ -546,7 +546,7 @@
       </div>
     </header>
 
-    <section class="content">
+    <section class={['content', { 'content-jobs': activeTab === 'jobs' }]}>
       {#if appInfo && appInfo.price_problems.length > 0}
         <div class="notice warn">
           <strong>Hinweise zu <code>prices.toml</code>:</strong>

@@ -34,39 +34,48 @@
   }
 </script>
 
-<div class="field" style="margin-top: 12px;">
-  <span class="field-label">Eingabedateien ({filesHint})</span>
-  <div class="row">
-    <button type="button" class="btn" onclick={onPick}>Dateien auswählen…</button>
-    {#if files.length > 0}
-      <button type="button" class="btn" onclick={() => onChange([])}>Alle entfernen</button>
-    {/if}
-    <span class="muted">Google Drive Integration geplant für M5.</span>
+<div class="attachment-bar">
+  <div class="attachment-toolbar">
+    <div class="attachment-controls">
+      <button type="button" class="btn btn-compact" onclick={onPick}>Dateien auswählen…</button>
+      {#if files.length > 0}
+        <button type="button" class="btn btn-compact btn-ghost" onclick={() => onChange([])}>
+          Alle entfernen
+        </button>
+        {#if problems.length === 0}
+          <span class="badge ok">
+            Alle {files.length} Dateityp(en) werden von {providerName} akzeptiert.
+          </span>
+        {/if}
+      {:else}
+        <span class="muted">Keine Datei angehängt</span>
+      {/if}
+    </div>
+    <span class="attachment-hint muted" title="Google Drive Integration geplant für M5.">
+      {filesHint} · Drive (M5)
+    </span>
   </div>
 
   {#if files.length > 0}
-    <ul class="file-list">
+    <ul class="file-chips">
       {#each files as path (path)}
-        <li class="file-item">
-          <div>
+        <li class="file-chip">
+          <span class="file-chip-text" title={path}>
             <strong>{basenameOf(path)}</strong>
-            <span class="muted" style="display: block;">{path}</span>
-          </div>
+            <span class="file-chip-path muted">{path}</span>
+          </span>
           <button
             type="button"
-            class="copy-btn"
+            class="chip-remove-btn"
             aria-label={`${basenameOf(path)} entfernen`}
+            title="Entfernen"
             onclick={() => onRemove(path)}
           >
-            Entfernen
+            ×
           </button>
         </li>
       {/each}
     </ul>
-  {:else}
-    <p class="muted" style="margin: 2px 0 0;">
-      Keine Datei angehängt: Die Prompts werden ohne Datei gesendet.
-    </p>
   {/if}
 
   {#if dialogError}
@@ -78,10 +87,6 @@
       {#each problems as problem, index (index)}
         <div>{problem}</div>
       {/each}
-    </div>
-  {:else if files.length > 0}
-    <div class="notice ok">
-      Alle {files.length} Dateityp(en) werden von {providerName} akzeptiert.
     </div>
   {/if}
 </div>

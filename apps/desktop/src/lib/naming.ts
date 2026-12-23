@@ -13,6 +13,21 @@ export interface NamingSettings {
   nameThink: string;
 }
 
+export interface AutoNamingBadge {
+  label: string;
+  tone: '' | 'ok' | 'warn';
+}
+
+/** Liefert das kompakte Status-Badge für die zugeklappte „Namen der Einträge“-Box. */
+export function describeAutoNamingBadge(
+  autoName: boolean,
+  geminiKeyConfigured: boolean,
+): AutoNamingBadge {
+  if (!autoName) return { label: 'Aus', tone: '' };
+  if (!geminiKeyConfigured) return { label: 'Key fehlt', tone: 'warn' };
+  return { label: 'An', tone: 'ok' };
+}
+
 const STORAGE_KEY = 'aibui.naming_settings.v1';
 
 export function defaultNamingSettings(): NamingSettings {

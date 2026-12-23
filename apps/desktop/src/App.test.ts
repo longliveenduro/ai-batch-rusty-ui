@@ -138,7 +138,11 @@ describe('App – Start-Validierung & Start-Fluss', () => {
     await waitFor(() => expect(effortSelect).toHaveValue('high'));
 
     const systemInput = screen.getByLabelText('Systemanweisung (optional)');
-    const promptsInput = screen.getByLabelText(/Prompts/i);
+    const systemDetails = systemInput.closest('details')!;
+    const promptsInput = screen.getByLabelText(/^Prompts$/i);
+    expect(systemDetails.open).toBe(false);
+    await user.click(systemDetails.querySelector('summary')!);
+    expect(systemDetails.open).toBe(true);
     expect(systemInput).toHaveValue('');
     expect(systemInput).toHaveAttribute('placeholder', expect.stringContaining('Optional'));
     expect(promptsInput).toHaveValue('');
@@ -385,10 +389,11 @@ describe('App – Verlaufsaktionen & Eingabenübernahme', () => {
     expect(effortSelect.value).toBe('ultra');
     expect(within(effortSelect).getByRole('option', { name: 'ultra' })).toBeInTheDocument();
 
-    expect(
-      screen.getByLabelText('Systemanweisung (optional)'),
-    ).toHaveValue('Benutzerdefinierte Systemregel');
-    expect(screen.getByLabelText(/Prompts/i)).toHaveValue('Weiterführender Prompt');
+    expect(screen.getByLabelText('Systemanweisung (optional)')).toHaveValue(
+      'Benutzerdefinierte Systemregel',
+    );
+    expect(screen.getByLabelText('Systemanweisung (optional)').closest('details')?.open).toBe(true);
+    expect(screen.getByLabelText(/^Prompts$/i)).toHaveValue('Weiterführender Prompt');
     expect(screen.getByLabelText(/Max\. Ausgabe-Token/i)).toHaveValue(65536);
     expect(screen.getByText('spec.pdf')).toBeInTheDocument();
   });
@@ -443,6 +448,10 @@ describe('App – Seitenleiste Auto-Naming & Cross-Provider-Hinweis', () => {
         screen.queryByText('Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.'),
       ).not.toBeInTheDocument();
     });
+    const namingSummary = screen.getByText('Namen der Einträge').closest('summary')!;
+    expect(namingSummary.closest('details')?.open).toBe(false);
+    expect(within(namingSummary).getByText('An')).toHaveClass('badge', 'ok');
+    await user.click(namingSummary);
     expect(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' })).toBeChecked();
     expect(screen.getByLabelText('Modell für die Namen')).toHaveValue('gemini-3.5-flash-lite');
     expect(screen.getByLabelText('Denktiefe für die Namen')).toHaveValue('medium');
@@ -455,6 +464,11 @@ describe('App – Seitenleiste Auto-Naming & Cross-Provider-Hinweis', () => {
     setupTauriMocks({ keyStatuses: defaultKeyStatuses({ gemini: false, openai: true }) });
     render(App);
     await screen.findByRole('button', { name: 'Batch starten' });
+    const missingKeySummary = screen.getByText('Namen der Einträge').closest('summary')!;
+    await waitFor(() => {
+      expect(within(missingKeySummary).getByText('Key fehlt')).toHaveClass('badge', 'warn');
+    });
+    await user.click(missingKeySummary);
     expect(
       await screen.findByText('Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.'),
     ).toBeInTheDocument();
@@ -499,6 +513,7 @@ describe('App – Seitenleiste Auto-Naming & Cross-Provider-Hinweis', () => {
     await user.clear(labelInput);
     expect(screen.getByText(/Auszug der Prompts.*geht dafür an Google/)).toBeInTheDocument();
 
+    await user.click(screen.getByText('Namen der Einträge').closest('summary')!);
     await user.click(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' }));
     expect(screen.queryByText(/geht dafür an Google/)).not.toBeInTheDocument();
   });
@@ -529,6 +544,7 @@ describe('App – Seitenleiste Auto-Naming & Cross-Provider-Hinweis', () => {
       });
     });
 
+    await user.click(screen.getByText('Namen der Einträge').closest('summary')!);
     const autoCheckbox = screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' });
     const nameModelInput = screen.getByLabelText('Modell für die Namen');
     const nameThinkSelect = screen.getByLabelText('Denktiefe für die Namen');
@@ -561,6 +577,7 @@ describe('App – Seitenleiste Auto-Naming & Cross-Provider-Hinweis', () => {
     first.unmount();
     render(App);
     await screen.findByRole('button', { name: 'Batch starten' });
+    await user.click(screen.getByText('Namen der Einträge').closest('summary')!);
     expect(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' })).not.toBeChecked();
     expect(screen.getByLabelText('Modell für die Namen')).toHaveValue('gemini-custom-namer');
     expect(screen.getByLabelText('Denktiefe für die Namen')).toHaveValue('low');
@@ -766,6 +783,7 @@ describe('App – Verlauf bearbeiten (Inline-Editor & nachträgliches Auto-Namin
     });
     render(App);
 
+    await user.click((await screen.findByText('Namen der Einträge')).closest('summary')!);
     const nameModelInput = await screen.findByLabelText('Modell für die Namen');
     await user.clear(nameModelInput);
     await user.type(nameModelInput, 'gemini-custom-namer');
@@ -840,7 +858,7 @@ describe('App – Verlaufssuche', () => {
     render(App);
 
     await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
-    const searchInput = await screen.findByPlaceholderText(/Suchen \(Name, Beschreibung/i);
+    const searchInput = await screen.findByPlaceholderText('Verlauf durchsuchen…');
     expect(await screen.findByRole('heading', { name: 'Alpha Analyse' })).toBeInTheDocument();
 
     // Prompt-Suche mit Trefferzähler
@@ -895,7 +913,7 @@ describe('App – Verlaufssuche', () => {
     await user.click(startBtn);
 
     await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
-    const jobsSearch = await screen.findByPlaceholderText(/Suchen \(Name, Beschreibung/i);
+    const jobsSearch = await screen.findByPlaceholderText('Verlauf durchsuchen…');
     await user.type(jobsSearch, 'Unpassend');
     expect(await screen.findByText('Treffer: 0 von 3 Einträgen.')).toBeInTheDocument();
 

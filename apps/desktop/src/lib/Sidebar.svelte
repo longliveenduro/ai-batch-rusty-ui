@@ -8,6 +8,8 @@
     ProviderSpec,
   } from './api';
 
+  import { describeAutoNamingBadge } from './naming';
+
   let {
     providers,
     selectedProvider,
@@ -51,6 +53,7 @@
   const keySourceLabel = $derived(
     currentKeyStatus?.source === 'keyring' ? 'Schlüsselbund' : currentKeyStatus?.source,
   );
+  const namingBadge = $derived(describeAutoNamingBadge(autoName, geminiKeyConfigured));
 </script>
 
 <aside class="sidebar">
@@ -58,7 +61,7 @@
     <div class="brand-badge">AB</div>
     <div>
       <h1>AI Batch Rusty UI</h1>
-      <span>Ubuntu 26.04 · Wayland · M2</span>
+      <span>Ubuntu 26.04 · Wayland · M3</span>
     </div>
   </div>
 
@@ -107,7 +110,7 @@
     </select>
   </div>
 
-  <div class="card">
+  <div class="card sidebar-card">
     <h3>Kosten (USD / 1 Mio. Token)</h3>
     {#if pricing}
       <table class="price-table">
@@ -131,56 +134,63 @@
         </tbody>
       </table>
       {#if pricesAsOf}
-        <p class="muted" style="margin: 8px 0 0;">
+        <p class="muted sidebar-card-note">
           Stand: {pricesAsOf} · inkl. Denk-Token
         </p>
       {/if}
     {:else}
-      <p class="muted">Kein Preis hinterlegt.</p>
+      <p class="muted sidebar-card-note">Kein Preis hinterlegt.</p>
     {/if}
   </div>
 
-  <div class="card">
-    <h3>API-Key-Status</h3>
-    {#if currentKeyStatus?.configured}
-      <span class="badge ok">
-        Konfiguriert ({keySourceLabel})
-      </span>
-    {:else}
-      <span class="badge warn">Nicht gesetzt ({currentProvider?.env_var_name})</span>
-    {/if}
-    <p class="muted" style="margin: 8px 0 0;">
+  <div class="card sidebar-card">
+    <div class="sidebar-card-head">
+      <h3>API-Key-Status</h3>
+      {#if currentKeyStatus?.configured}
+        <span class="badge ok">
+          Konfiguriert ({keySourceLabel})
+        </span>
+      {:else}
+        <span class="badge warn">Nicht gesetzt ({currentProvider?.env_var_name})</span>
+      {/if}
+    </div>
+    <p class="muted sidebar-card-note">
       Verwaltung im Tab „Import & Einstellungen“.
     </p>
   </div>
 
-  <details class="card sidebar-details" open>
-    <summary>Namen der Einträge</summary>
-    <label class="checkbox-row">
-      <input id="auto-name-checkbox" type="checkbox" bind:checked={autoName} />
-      <span>Name aus dem Prompt erzeugen</span>
-    </label>
-    <div class="field">
-      <label for="name-model-input">Modell für die Namen</label>
-      <input
-        id="name-model-input"
-        type="text"
-        placeholder={defaultNameModelPlaceholder}
-        bind:value={nameModel}
-      />
+  <details class="card sidebar-card sidebar-details">
+    <summary class="sidebar-details-summary">
+      <span class="details-title">Namen der Einträge</span>
+      <span class={['badge', namingBadge.tone || undefined]}>{namingBadge.label}</span>
+    </summary>
+    <div class="sidebar-details-body">
+      <label class="checkbox-row">
+        <input id="auto-name-checkbox" type="checkbox" bind:checked={autoName} />
+        <span>Name aus dem Prompt erzeugen</span>
+      </label>
+      <div class="field">
+        <label for="name-model-input">Modell für die Namen</label>
+        <input
+          id="name-model-input"
+          type="text"
+          placeholder={defaultNameModelPlaceholder}
+          bind:value={nameModel}
+        />
+      </div>
+      <div class="field">
+        <label for="name-think-select">Denktiefe für die Namen</label>
+        <select id="name-think-select" bind:value={nameThink}>
+          {#each nameThinkLevels as level (level)}
+            <option value={level}>{level}</option>
+          {/each}
+        </select>
+      </div>
+      {#if !geminiKeyConfigured}
+        <p class="muted sidebar-card-note">
+          Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.
+        </p>
+      {/if}
     </div>
-    <div class="field">
-      <label for="name-think-select">Denktiefe für die Namen</label>
-      <select id="name-think-select" bind:value={nameThink}>
-        {#each nameThinkLevels as level (level)}
-          <option value={level}>{level}</option>
-        {/each}
-      </select>
-    </div>
-    {#if !geminiKeyConfigured}
-      <p class="muted" style="margin: 0;">
-        Ohne Gemini API-Key bekommt jeder neue Eintrag den Standardnamen.
-      </p>
-    {/if}
   </details>
 </aside>

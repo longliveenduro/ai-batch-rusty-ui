@@ -134,17 +134,32 @@ describe('NewJobForm', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('beschriftet Systemanweisung als optional mit Platzhaltern und blendet Prompt-Hinweis bei anderen Sperren aus', async () => {
+  it('klappt Systemanweisung leer ein, öffnet sie automatisch bei Inhalt und behält sie nach Leeren offen', async () => {
+    const user = userEvent.setup();
     const { rerender } = render(NewJobForm, makeProps({ systemPrompt: '', promptsText: '' }));
 
     const systemInput = screen.getByLabelText('Systemanweisung (optional)');
-    const promptsInput = screen.getByLabelText(/Prompts/i);
+    const systemDetails = systemInput.closest('details')!;
+    const systemSummary = systemDetails.querySelector('summary')!;
+    const promptsInput = screen.getByLabelText(/^Prompts$/i);
+    expect(systemDetails.open).toBe(false);
+    expect(within(systemSummary).getByText('Optional · bei Bedarf aufklappen')).toBeInTheDocument();
     expect(systemInput).toHaveValue('');
     expect(systemInput).toHaveAttribute('placeholder', expect.stringContaining('Optional'));
     expect(promptsInput).toHaveValue('');
     expect(promptsInput).toHaveAttribute('placeholder', expect.stringContaining('Prompt eingeben'));
     expect(screen.getByRole('button', { name: 'Batch starten' })).toBeDisabled();
     expect(screen.getByText('Trage mindestens einen Prompt ein, um zu starten.')).toBeInTheDocument();
+
+    // Externe Befüllung (z. B. Eingaben übernehmen) klappt automatisch auf und zeigt „Aktiv“
+    await rerender(makeProps({ systemPrompt: 'Antworte kurz.', promptsText: '' }));
+    expect(systemDetails.open).toBe(true);
+    expect(within(systemSummary).getByText('Aktiv')).toHaveClass('badge', 'accent');
+
+    // Leeren darf eine offene Systemanweisung nicht unerwartet zuklappen
+    await user.clear(systemInput);
+    expect(systemDetails.open).toBe(true);
+    expect(within(systemSummary).getByText('Optional · bei Bedarf aufklappen')).toBeInTheDocument();
 
     await rerender(
       makeProps({
@@ -176,6 +191,21 @@ describe('NewJobForm', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('lässt eine leere Systemanweisung per Klick aufklappen', async () => {
+    const user = userEvent.setup();
+    render(NewJobForm, makeProps({ systemPrompt: '', promptsText: '' }));
+
+    const systemInput = screen.getByLabelText('Systemanweisung (optional)');
+    const systemDetails = systemInput.closest('details')!;
+    const systemSummary = systemDetails.querySelector('summary')!;
+    expect(systemDetails.open).toBe(false);
+
+    await user.click(systemSummary);
+    expect(systemDetails.open).toBe(true);
+    await user.type(systemInput, 'Präzise antworten');
+    expect(within(systemSummary).getByText('Aktiv')).toHaveClass('badge', 'accent');
+  });
+
   it('sperrt Start bei unvollständiger Gesprächsfortsetzung und gibt nach Eingabe wieder frei', async () => {
     const user = userEvent.setup();
     const unfinishedPrompt = [
@@ -203,7 +233,7 @@ describe('NewJobForm', () => {
       screen.getByText(/Unter „\[Mein neuer Prompt\]“ fehlt noch dein neuer Prompt \(Prompt 1\)\./),
     ).toHaveClass('notice', 'warn');
 
-    const promptsInput = screen.getByLabelText(/Prompts/i);
+    const promptsInput = screen.getByLabelText(/^Prompts$/i);
     await user.type(promptsInput, 'Weiterführende Frage');
     expect(startBtn).toBeEnabled();
     expect(screen.queryByText(/fehlt noch dein neuer Prompt/)).not.toBeInTheDocument();
