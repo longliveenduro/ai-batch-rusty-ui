@@ -1,5 +1,6 @@
 <script lang="ts">
   import FilePicker from './FilePicker.svelte';
+  import NewJobOptions from './NewJobOptions.svelte';
   import type { ExecutionMode, KeyStatus, ModelItem, ProviderId, ProviderSpec } from './api';
   import { unreadyProviderHint, type StatusMessage } from './jobState';
   import { formatDefaultLabel } from './naming';
@@ -55,16 +56,27 @@
     onStartJob: () => void;
   } = $props();
 
+  let systemExpanded = $state(false);
+  let prevHasSystem = false;
+
+  const hasSystemPrompt = $derived(systemPrompt.trim().length > 0);
+
+  $effect(() => {
+    const hasSystem = systemPrompt.trim().length > 0;
+    if (hasSystem && !prevHasSystem) {
+      systemExpanded = true;
+    }
+    prevHasSystem = hasSystem;
+  });
+
   const providerDisplayName = $derived(currentProvider?.display_name ?? selectedProvider);
   const namingActive = $derived(autoName && geminiKeyConfigured);
-  const hasCustomEffort = $derived(
-    selectedEffort !== 'Standard' && !(currentModel?.efforts ?? []).includes(selectedEffort),
-  );
   const prompts = $derived(splitPrompts(promptsText));
   const promptCount = $derived(prompts.length);
   const unfinishedPromptNumbers = $derived(unfinishedConversations(prompts));
   const hasUnfinishedConversation = $derived(unfinishedPromptNumbers.length > 0);
   const unreadyHint = $derived(unreadyProviderHint(currentProvider));
+  const showMissingKeyHint = $derived(Boolean(currentProvider && !currentKeyStatus?.configured));
   const providerReadyAndConfigured = $derived(
     Boolean(currentProvider?.batch_ready) && Boolean(currentKeyStatus?.configured),
   );
@@ -84,11 +96,6 @@
   const nameFieldPlaceholder = $derived(
     namingActive ? 'automatisch aus dem Prompt' : defaultLabelPlaceholder,
   );
-  const maxOutputLimit = $derived(
-    selectedMode === 'background'
-      ? currentProvider?.max_output_tokens_background
-      : currentProvider?.max_output_tokens_batch,
-  );
   const startButtonLabel = $derived(
     starting
       ? 'Startet …'
@@ -99,14 +106,24 @@
   const showCrossProviderHint = $derived(
     namingActive && selectedProvider !== 'gemini' && !jobLabel.trim(),
   );
+  const hasNotices = $derived(Boolean(unreadyHint) || showMissingKeyHint || Boolean(submitStatus));
 </script>
 
 <div class="card new-request-card">
-  <h2>Neue Anfrage ({providerDisplayName})</h2>
-  <p class="muted" style="margin: 0;">
-    Stabile Prefix-Reihenfolge: <code>[Systemanweisung] → [Dateien] → [Prompt]</code>.
-    {currentProvider?.batch_window ?? ''}
-  </p>
+  <div class="composer-header">
+    <h2>Neue Anfrage ({providerDisplayName})</h2>
+    <div class="composer-header-meta">
+      {#if currentProvider?.batch_window}
+        <span class="muted">{currentProvider.batch_window}</span>
+      {/if}
+      <span
+        class="prefix-pill"
+        title="Stabile Prefix-Reihenfolge für optimales Prompt-Caching: [Systemanweisung] → [Dateien] → [Prompt]"
+      >
+        Prefix: System → Dateien → Prompt
+      </span>
+    </div>
+  </div>
 
   <FilePicker
     files={selectedFiles}
@@ -116,109 +133,93 @@
     onChange={onFilesChange}
   />
 
-  <div class="field" style="margin-top: 14px;">
-    <label for="system-input">Systemanweisung (optional)</label>
-    <textarea
-      id="system-input"
-      rows="2"
-      placeholder="Optional, z. B. Antworte präzise auf Deutsch mit klaren Überschriften."
-      bind:value={systemPrompt}
-    ></textarea>
-  </div>
+  <details class="composer-system" bind:open={systemExpanded}>
+    <summary class="composer-system-summary">
+      <span class="details-title">Systemanweisung (optional)</span>
+      {#if hasSystemPrompt}
+        <span class="badge accent">Aktiv</span>
+      {:else}
+        <span class="muted">Optional · bei Bedarf aufklappen</span>
+      {/if}
+    </summary>
+    <div class="composer-system-body">
+      <label for="system-input" class="sr-only">Systemanweisung (optional)</label>
+      <textarea
+        id="system-input"
+        rows="3"
+        placeholder="Optional, z. B. Antworte präzise auf Deutsch mit klaren Überschriften."
+        bind:value={systemPrompt}
+      ></textarea>
+    </div>
+  </details>
 
-  <div class="field prompt-field" style="margin-top: 14px;">
-    <label for="prompts-input">
-      Prompts (mehrere mit <code>---</code> auf eigener Zeile trennen · {promptCount} erkannt)
-    </label>
+  <div class="field prompt-field">
+    <div class="prompt-header">
+      <label for="prompts-input" class="prompt-label">Prompts</label>
+      <div class="prompt-header-meta">
+        <span class="muted">Trenner: <code>---</code> auf eigener Zeile</span>
+        <span class={['badge', { ok: promptCount > 0 }]}>{promptCount} erkannt</span>
+      </div>
+    </div>
     <textarea
       id="prompts-input"
-      rows="5"
+      rows="6"
       placeholder="Prompt eingeben … (mehrere Prompts mit --- auf eigener Zeile trennen)"
       bind:value={promptsText}
     ></textarea>
   </div>
 
   {#if hasUnfinishedConversation}
-    <div class="notice warn" style="margin-top: 10px;">
+    <div class="notice warn">
       {`Unter „${TALK_NEW}“ fehlt noch dein neuer Prompt (Prompt ${unfinishedPromptNumbers.join(', ')}). Der Start ist erst möglich, wenn dort Text steht.`}
     </div>
   {/if}
 
-  <div class="grid-2" style="margin-top: 14px;">
-    <div class="field">
-      <label for="effort-select">Denktiefe (Stand {effortsAsOf})</label>
-      <select id="effort-select" bind:value={selectedEffort}>
-        <option value="Standard">Standard (Anbieter-Vorgabe)</option>
-        {#each currentModel?.efforts ?? [] as level (level)}
-          <option value={level}>{level}</option>
-        {/each}
-        {#if hasCustomEffort}
-          <option value={selectedEffort}>{selectedEffort}</option>
-        {/if}
-      </select>
+  <NewJobOptions
+    {currentProvider}
+    {currentModel}
+    {selectedMode}
+    {effortsAsOf}
+    {providerDisplayName}
+    {nameFieldPlaceholder}
+    {nameSourceChars}
+    {showCrossProviderHint}
+    bind:selectedEffort
+    bind:maxOutputTokens
+    bind:jobLabel
+    bind:enablePromptCache
+    bind:enableCodeExecution
+  />
+
+  <div class="composer-footer">
+    <div class="composer-footer-hint">
+      {#if lastSubmittedProgress}
+        <span class="muted">{lastSubmittedProgress}</span>
+      {:else if showMissingPromptHint}
+        <span class="muted">Trage mindestens einen Prompt ein, um zu starten.</span>
+      {/if}
     </div>
-    <div class="field">
-      <label for="max-out-input">
-        Max. Ausgabe-Token (Limit: {maxOutputLimit})
-      </label>
-      <input id="max-out-input" type="number" min="256" step="256" bind:value={maxOutputTokens} />
-    </div>
-  </div>
-
-  <div class="field" style="margin-top: 14px;">
-    <label for="job-label-input">Name (optional)</label>
-    <input
-      id="job-label-input"
-      type="text"
-      placeholder={nameFieldPlaceholder}
-      bind:value={jobLabel}
-    />
-    {#if showCrossProviderHint}
-      <p class="muted" style="margin: 0;">
-        Der Name wird mit Gemini erzeugt: Ein Auszug der Prompts (höchstens {nameSourceChars}
-        Zeichen, ohne Dateien) geht dafür an Google, auch bei einem
-        {providerDisplayName}-Lauf. Abschalten: Seitenleiste, „Namen der Einträge“.
-      </p>
-    {/if}
-  </div>
-
-  {#if currentProvider?.supports_prompt_cache}
-    <label class="checkbox-row" style="margin-top: 12px;">
-      <input type="checkbox" bind:checked={enablePromptCache} />
-      <span>Dateien im Prompt-Cache halten (1 Stunde, Schreiben 2× Eingabepreis)</span>
-    </label>
-  {/if}
-
-  {#if currentProvider?.supports_code_execution && currentProvider.code_execution_label}
-    <label class="checkbox-row" style="margin-top: 10px;">
-      <input type="checkbox" bind:checked={enableCodeExecution} />
-      <span>{currentProvider.code_execution_label}</span>
-    </label>
-  {/if}
-
-  <div class="row" style="margin-top: 16px;">
-    <button type="button" class="btn primary" disabled={!canStart} onclick={onStartJob}>
+    <button type="button" class="btn primary btn-lg" disabled={!canStart} onclick={onStartJob}>
       {startButtonLabel}
     </button>
-    {#if lastSubmittedProgress}
-      <span class="muted">{lastSubmittedProgress}</span>
-    {:else if showMissingPromptHint}
-      <span class="muted">Trage mindestens einen Prompt ein, um zu starten.</span>
-    {/if}
   </div>
 
-  {#if unreadyHint}
-    <div class="notice warn" style="margin-top: 12px;">{unreadyHint}</div>
-  {:else if currentProvider && !currentKeyStatus?.configured}
-    <div class="notice warn" style="margin-top: 12px;">
-      Für {currentProvider.display_name} ist kein API-Key hinterlegt. Trage ihn im Tab
-      „Import & Einstellungen“ ein oder setze <code>{currentProvider.env_var_name}</code>.
-    </div>
-  {/if}
+  {#if hasNotices}
+    <div class="composer-notices">
+      {#if unreadyHint}
+        <div class="notice warn">{unreadyHint}</div>
+      {:else if showMissingKeyHint && currentProvider}
+        <div class="notice warn">
+          Für {currentProvider.display_name} ist kein API-Key hinterlegt. Trage ihn im Tab
+          „Import & Einstellungen“ ein oder setze <code>{currentProvider.env_var_name}</code>.
+        </div>
+      {/if}
 
-  {#if submitStatus}
-    <div class={['notice', submitStatus.kind]} style="margin-top: 12px;">
-      {submitStatus.text}
+      {#if submitStatus}
+        <div class={['notice', submitStatus.kind]}>
+          {submitStatus.text}
+        </div>
+      {/if}
     </div>
   {/if}
 </div>

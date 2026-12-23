@@ -36,7 +36,9 @@
   <div class="field" style="margin-bottom: 10px;">
     <input
       type="text"
-      placeholder="Suchen (Name, Beschreibung, Prompt, Modell, Datei, ID)…"
+      placeholder="Verlauf durchsuchen…"
+      title="Durchsucht Name, Beschreibung, Prompt, Modell, Datei und ID"
+      aria-label="Verlauf durchsuchen (Name, Beschreibung, Prompt, Modell, Datei, ID)"
       bind:value={searchQuery}
       oninput={onSearchInput}
     />

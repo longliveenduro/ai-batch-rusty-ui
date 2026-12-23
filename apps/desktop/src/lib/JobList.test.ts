@@ -38,7 +38,15 @@ describe('JobList', () => {
     await user.click(secondBtn);
     expect(onSelectJob).toHaveBeenCalledWith('batches/b');
 
-    const input = screen.getByPlaceholderText(/Suchen \(Name, Beschreibung/);
+    const input = screen.getByPlaceholderText('Verlauf durchsuchen…');
+    expect(input).toHaveAttribute(
+      'title',
+      'Durchsucht Name, Beschreibung, Prompt, Modell, Datei und ID',
+    );
+    expect(input).toHaveAttribute(
+      'aria-label',
+      'Verlauf durchsuchen (Name, Beschreibung, Prompt, Modell, Datei, ID)',
+    );
     await user.type(input, '!');
     expect(onSearchInput).toHaveBeenCalledTimes(1);
   });

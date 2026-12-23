@@ -53,7 +53,7 @@ ai-batch-rusty-ui/
 ├── apps/
 │   └── desktop/                # Tauri v2 + Svelte 5 Desktop-App
 │       ├── src/                # App.svelte-Shell + modulare lib/-Komponenten
-│       │   └── lib/            # Sidebar, NewJobForm, JobList, JobDetail, JobMetaBar,
+│       │   └── lib/            # Sidebar, NewJobForm, NewJobOptions, JobList, JobDetail, JobMetaBar,
 │       │                       # JobDetailsEditor, JobCostSummary, JobRowCard, SettingsPanel,
 │       │                       # FilePicker, MarkdownView, ArtifactCard, PdfQuickView,
 │       │                       # api, artifacts, clipboard, markdown, math, mermaid, pdfPreview,

@@ -4,6 +4,7 @@ import {
   DEFAULT_NAME_THINK,
   NAME_THINK_LEVELS,
   defaultNamingSettings,
+  describeAutoNamingBadge,
   formatDefaultLabel,
   loadNamingSettings,
   saveNamingSettings,
@@ -132,5 +133,14 @@ describe('naming – formatDefaultLabel', () => {
     expect(formatDefaultLabel('gemini', 'live_chat', true, sampleDate)).toBe(
       'gemini-20260305-0709',
     );
+  });
+});
+
+describe('naming – describeAutoNamingBadge', () => {
+  it('liefert An, Key fehlt und Aus mit passendem Farbton', () => {
+    expect(describeAutoNamingBadge(true, true)).toEqual({ label: 'An', tone: 'ok' });
+    expect(describeAutoNamingBadge(true, false)).toEqual({ label: 'Key fehlt', tone: 'warn' });
+    expect(describeAutoNamingBadge(false, true)).toEqual({ label: 'Aus', tone: '' });
+    expect(describeAutoNamingBadge(false, false)).toEqual({ label: 'Aus', tone: '' });
   });
 });
