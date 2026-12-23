@@ -2,7 +2,7 @@
 name = "aibui-desktop"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Tauri-v2-Desktop-Shell für AI Batch Rusty UI (Ubuntu 26.04 Wayland)"
 license = "MIT"
 

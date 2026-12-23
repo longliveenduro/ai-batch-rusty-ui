@@ -1173,4 +1173,60 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn persists_u64_fields_and_rejects_overflow_above_i64_max() {
+        let mut store = JobStore::open_in_memory().unwrap();
+        let mut job = make_search_job(
+            "batches/u64-ok",
+            "Große Zahlen",
+            None,
+            Vec::new(),
+            "Test",
+            "2026-12-23T04:00:00",
+        );
+        job.rows[0].usage = TokenUsage {
+            input: 12_345,
+            cached: 678,
+            thinking: 910,
+            output: 2_345,
+            tool: 42,
+            raw: serde_json::Value::Null,
+        };
+        job.rows[0].secs = Some(3_601);
+        job.rows[0].files = vec![RowFile {
+            id: "file-1".to_string(),
+            name: Some("report.pdf".to_string()),
+            path: Some("artifacts/u64-ok/report.pdf".to_string()),
+            size: Some(4_294_967_296),
+            error: None,
+        }];
+
+        store.upsert_job(&job).unwrap();
+        let loaded = store.get_job("batches/u64-ok").unwrap().unwrap();
+        let row = &loaded.rows[0];
+        assert_eq!(row.usage.input, 12_345);
+        assert_eq!(row.usage.cached, 678);
+        assert_eq!(row.usage.thinking, 910);
+        assert_eq!(row.usage.output, 2_345);
+        assert_eq!(row.usage.tool, 42);
+        assert_eq!(row.secs, Some(3_601));
+        assert_eq!(row.files[0].size, Some(4_294_967_296));
+
+        let mut overflow_usage = job.clone();
+        overflow_usage.name = "batches/u64-overflow-usage".to_string();
+        overflow_usage.rows[0].usage.input = u64::MAX;
+        assert!(matches!(
+            store.upsert_job(&overflow_usage),
+            Err(CoreError::Storage(_))
+        ));
+
+        let mut overflow_size = job;
+        overflow_size.name = "batches/u64-overflow-size".to_string();
+        overflow_size.rows[0].files[0].size = Some((i64::MAX as u64) + 1);
+        assert!(matches!(
+            store.upsert_job(&overflow_size),
+            Err(CoreError::Storage(_))
+        ));
+    }
 }
