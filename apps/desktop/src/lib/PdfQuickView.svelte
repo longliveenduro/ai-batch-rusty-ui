@@ -38,7 +38,7 @@
       const preview = await readArtifactPreview(name, key, id);
       const doc = await openPdfDocument(base64ToBytes(preview.data_base64));
       if (isCancelled()) {
-        void doc.destroy();
+        void doc.loadingTask.destroy();
         return null;
       }
       pdfDoc = doc;
@@ -66,7 +66,7 @@
     return () => {
       cancelled = true;
       pdfDoc = null;
-      if (loaded) void loaded.destroy();
+      if (loaded) void loaded.loadingTask.destroy();
     };
   });
 
