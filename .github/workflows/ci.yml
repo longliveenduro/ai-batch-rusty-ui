@@ -50,10 +50,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Node.js 20 installieren
+      - name: Node.js 24 installieren
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
@@ -104,10 +104,10 @@ jobs:
             librsvg2-dev \
             libayatana-appindicator3-dev
 
-      - name: Node.js 20 installieren
+      - name: Node.js 24 installieren
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
