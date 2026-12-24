@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::sync::OnceLock;
 
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -96,11 +96,11 @@ pub fn label_kind(provider: Provider, mode: ExecutionMode) -> String {
 }
 
 /// Standardname eines neuen Eintrags: `<art>-YYYYMMDD-HHMM`.
-pub fn default_label(provider: Provider, mode: ExecutionMode, now: DateTime<Local>) -> String {
+pub fn default_label(provider: Provider, mode: ExecutionMode, now: &ZonedDateTime) -> String {
     format!(
         "{}-{}",
         label_kind(provider, mode),
-        now.format("%Y%m%d-%H%M")
+        now.strftime("%Y%m%d-%H%M")
     )
 }
 
@@ -318,7 +318,7 @@ pub async fn choose_label<F, Fut>(
     typed: &str,
     provider: Provider,
     mode: ExecutionMode,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
     auto_enabled: bool,
     generator: Option<F>,
 ) -> LabelChoice
@@ -384,14 +384,14 @@ where
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::tz::TimeZone;
 
     use super::*;
 
-    fn sample_time() -> DateTime<Local> {
-        Local
-            .with_ymd_and_hms(2026, 11, 15, 3, 4, 0)
-            .single()
+    fn sample_time() -> ZonedDateTime {
+        jiff::civil::date(2026, 11, 15)
+            .at(3, 4, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
             .expect("gültige Zeit")
     }
 
@@ -405,19 +405,19 @@ mod tests {
     fn default_label_uses_provider_and_background_mode() {
         let now = sample_time();
         assert_eq!(
-            default_label(Provider::Gemini, ExecutionMode::Batch, now),
+            default_label(Provider::Gemini, ExecutionMode::Batch, &now),
             "gemini-20261115-0304"
         );
         assert_eq!(
-            default_label(Provider::Gemini, ExecutionMode::Background, now),
+            default_label(Provider::Gemini, ExecutionMode::Background, &now),
             "background-gemini-20261115-0304"
         );
         assert_eq!(
-            default_label(Provider::OpenAi, ExecutionMode::Batch, now),
+            default_label(Provider::OpenAi, ExecutionMode::Batch, &now),
             "openai-20261115-0304"
         );
         assert_eq!(
-            default_label(Provider::Claude, ExecutionMode::Batch, now),
+            default_label(Provider::Claude, ExecutionMode::Batch, &now),
             "claude-20261115-0304"
         );
     }
@@ -527,7 +527,7 @@ mod tests {
             "  Mein Lauf ",
             Provider::Gemini,
             ExecutionMode::Batch,
-            now,
+            &now,
             true,
             Some(|| async { Err(CoreError::Http("darf nicht laufen".into())) }),
         )
@@ -540,7 +540,7 @@ mod tests {
             "",
             Provider::Gemini,
             ExecutionMode::Batch,
-            now,
+            &now,
             false,
             Some(|| async { Ok("Titel".to_string()) }),
         )
@@ -555,7 +555,7 @@ mod tests {
             "",
             Provider::OpenAi,
             ExecutionMode::Batch,
-            now,
+            &now,
             true,
             no_gen,
         )
@@ -567,7 +567,7 @@ mod tests {
             "",
             Provider::Gemini,
             ExecutionMode::Background,
-            now,
+            &now,
             true,
             Some(|| async { Err(CoreError::Http("429 Quota".into())) }),
         )
@@ -580,7 +580,7 @@ mod tests {
             "",
             Provider::Gemini,
             ExecutionMode::Batch,
-            now,
+            &now,
             true,
             Some(|| async { Ok("   ".to_string()) }),
         )

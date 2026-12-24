@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,7 @@ pub struct PriceTier {
 /// Ein Preisstand ab `since` (`None` = gilt von jeher bis zum nächsten Stand).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PricePeriod {
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     pub tiers: Vec<PriceTier>,
 }
 
@@ -58,8 +58,8 @@ pub struct ModelSpec {
     pub retired: bool,
 }
 
-fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, day).expect("gültiges konstantes Datum")
+const fn d(y: i16, m: i8, day: i8) -> Date {
+    Date::constant(y, m, day)
 }
 
 fn efforts(levels: &[&str]) -> Vec<String> {
@@ -435,5 +435,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn price_period_since_roundtrips_iso_date_and_null_in_json() {
+        let dated = PricePeriod {
+            since: Some(Date::constant(2026, 12, 1)),
+            tiers: vec![PriceTier {
+                input: dec!(4),
+                output: dec!(20),
+                cache: dec!(0.20),
+                up_to: None,
+            }],
+        };
+        let json = serde_json::to_value(&dated).unwrap();
+        assert_eq!(json["since"], "2026-12-01");
+        assert_eq!(serde_json::from_value::<PricePeriod>(json).unwrap(), dated);
+
+        let initial = PricePeriod {
+            since: None,
+            tiers: dated.tiers,
+        };
+        let json_null = serde_json::to_value(&initial).unwrap();
+        assert!(json_null["since"].is_null());
+        assert_eq!(
+            serde_json::from_value::<PricePeriod>(json_null).unwrap(),
+            initial
+        );
     }
 }

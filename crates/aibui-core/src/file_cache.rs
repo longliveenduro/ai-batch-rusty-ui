@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 
 use crate::CoreError;
@@ -17,16 +17,16 @@ use crate::provider::{Provider, UploadedFile};
 use crate::storage::JobStore;
 
 /// Typische Aufbewahrungsdauer hochgeladener Dateien bei der Gemini Files API.
-pub const GEMINI_FILE_TTL: Duration = Duration::hours(48);
+pub const GEMINI_FILE_TTL: SignedDuration = SignedDuration::from_hours(48);
 
 /// Standard-TTL hochgeladener Dateien bei der OpenAI Files API (3 Tage).
-pub const OPENAI_FILE_TTL: Duration = Duration::days(3);
+pub const OPENAI_FILE_TTL: SignedDuration = SignedDuration::from_hours(72);
 
 /// Standard-TTL hochgeladener Dateien bei der Anthropic Files API (3 Tage).
-pub const CLAUDE_FILE_TTL: Duration = Duration::days(3);
+pub const CLAUDE_FILE_TTL: SignedDuration = SignedDuration::from_hours(72);
 
 /// Mindest-Restlaufzeit für Claude-Dateien (Batch kann bis zu 24 h laufen).
-pub const CLAUDE_FILE_MIN_REMAINING: Duration = Duration::hours(26);
+pub const CLAUDE_FILE_MIN_REMAINING: SignedDuration = SignedDuration::from_hours(26);
 
 /// Berechnet den SHA-256-Hash eines Byte-Puffers als 64-stelligen Hex-String.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -46,23 +46,23 @@ pub struct CachedFile {
     pub remote_file_id: String,
     pub mime_type: String,
     pub original_name: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub expires_at: Option<Timestamp>,
 }
 
 impl CachedFile {
     /// Prüft, ob der Eintrag zum Zeitpunkt `now` noch mindestens `min_remaining` gültig ist.
-    pub fn is_valid_at(&self, now: DateTime<Utc>, min_remaining: Duration) -> bool {
+    pub fn is_valid_at(&self, now: Timestamp, min_remaining: SignedDuration) -> bool {
         if self.remote_file_id.trim().is_empty() {
             return false;
         }
         let Some(expires_at) = self.expires_at else {
             return true;
         };
-        if min_remaining <= Duration::zero() {
+        if min_remaining <= SignedDuration::ZERO {
             expires_at > now
         } else {
-            expires_at.signed_duration_since(now) >= min_remaining
+            expires_at.duration_since(now) >= min_remaining
         }
     }
 
@@ -83,7 +83,7 @@ impl CachedFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadReceipt {
     pub remote_file_id: String,
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
 }
 
 /// Eingabedaten für einen gecachten Datei-Upload.
@@ -92,7 +92,7 @@ pub struct FileUploadRequest<'a> {
     pub original_name: &'a str,
     pub mime_type: &'a str,
     pub bytes: &'a [u8],
-    pub min_remaining_ttl: Duration,
+    pub min_remaining_ttl: SignedDuration,
 }
 
 /// Speicher-Schnittstelle für den Datei-Upload-Cache (SQLite oder Test-Double).
@@ -107,7 +107,7 @@ pub trait FileCacheStore: Send + Sync {
 
     fn delete_cached_file(&self, provider: Provider, sha256: &str) -> Result<bool, CoreError>;
 
-    fn prune_expired_files(&self, now: DateTime<Utc>) -> Result<usize, CoreError>;
+    fn prune_expired_files(&self, now: Timestamp) -> Result<usize, CoreError>;
 }
 
 /// Thread-sicherer Adapter auf einen geteilten SQLite-[`JobStore`] für Tokio-Tasks.
@@ -145,7 +145,7 @@ impl FileCacheStore for SharedJobStoreCache {
         self.lock_store()?.delete_cached_file(provider, sha256)
     }
 
-    fn prune_expired_files(&self, now: DateTime<Utc>) -> Result<usize, CoreError> {
+    fn prune_expired_files(&self, now: Timestamp) -> Result<usize, CoreError> {
         self.lock_store()?.prune_expired_files(now)
     }
 }
@@ -154,7 +154,7 @@ async fn try_reuse_cached_file<S, Verify, VerifyFut>(
     store: &S,
     req: &FileUploadRequest<'_>,
     sha256: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
     verify_remote: Verify,
 ) -> Result<Option<UploadedFile>, CoreError>
 where
@@ -204,7 +204,7 @@ where
 pub async fn get_or_upload_file<S, Verify, VerifyFut, Upload, UploadFut>(
     store: &S,
     req: FileUploadRequest<'_>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     verify_remote: Verify,
     upload: Upload,
 ) -> Result<UploadedFile, CoreError>
@@ -254,7 +254,7 @@ where
 pub async fn get_or_upload_file_simple<S, Upload, UploadFut>(
     store: &S,
     req: FileUploadRequest<'_>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     upload: Upload,
 ) -> Result<UploadedFile, CoreError>
 where
@@ -269,8 +269,6 @@ where
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use chrono::TimeZone;
-
     use super::*;
 
     fn test_cache() -> SharedJobStoreCache {
@@ -278,15 +276,17 @@ mod tests {
         SharedJobStoreCache::new(Arc::new(Mutex::new(store)))
     }
 
-    fn t(hour: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 19, hour, 0, 0).unwrap()
+    fn t(hour: i8) -> Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(jiff::civil::date(2026, 12, 19).at(hour, 0, 0, 0))
+            .expect("gültiger Test-Zeitstempel")
     }
 
     fn req<'a>(
         provider: Provider,
         name: &'a str,
         bytes: &'a [u8],
-        min_remaining_ttl: Duration,
+        min_remaining_ttl: SignedDuration,
     ) -> FileUploadRequest<'a> {
         FileUploadRequest {
             provider,
@@ -328,7 +328,7 @@ mod tests {
 
         let first = get_or_upload_file_simple(
             &cache,
-            req(Provider::Gemini, "a.pdf", data, Duration::zero()),
+            req(Provider::Gemini, "a.pdf", data, SignedDuration::ZERO),
             t(10),
             upload_fn("files/g-1", Some(t(10) + GEMINI_FILE_TTL)),
         )
@@ -336,7 +336,7 @@ mod tests {
         .unwrap();
         let second = get_or_upload_file_simple(
             &cache,
-            req(Provider::Gemini, "kopie.pdf", data, Duration::zero()),
+            req(Provider::Gemini, "kopie.pdf", data, SignedDuration::ZERO),
             t(11),
             upload_fn("files/g-2", Some(t(11) + GEMINI_FILE_TTL)),
         )
@@ -344,7 +344,7 @@ mod tests {
         .unwrap();
         let openai = get_or_upload_file_simple(
             &cache,
-            req(Provider::OpenAi, "a.pdf", data, Duration::zero()),
+            req(Provider::OpenAi, "a.pdf", data, SignedDuration::ZERO),
             t(11),
             upload_fn("file-oa-1", Some(t(11) + OPENAI_FILE_TTL)),
         )
@@ -367,12 +367,12 @@ mod tests {
         // Ablauf genau erreicht -> Re-Upload.
         let initial = get_or_upload_file_simple(
             &cache,
-            req(Provider::OpenAi, "d.pdf", data, Duration::zero()),
+            req(Provider::OpenAi, "d.pdf", data, SignedDuration::ZERO),
             now,
             || async {
                 Ok(UploadReceipt {
                     remote_file_id: "file-old".to_string(),
-                    expires_at: Some(now + Duration::hours(2)),
+                    expires_at: Some(now + SignedDuration::from_hours(2)),
                 })
             },
         )
@@ -382,8 +382,8 @@ mod tests {
 
         let reuploaded = get_or_upload_file_simple(
             &cache,
-            req(Provider::OpenAi, "d.pdf", data, Duration::zero()),
-            now + Duration::hours(2),
+            req(Provider::OpenAi, "d.pdf", data, SignedDuration::ZERO),
+            now + SignedDuration::from_hours(2),
             || async {
                 Ok(UploadReceipt {
                     remote_file_id: "file-new".to_string(),
@@ -403,7 +403,7 @@ mod tests {
             || async {
                 Ok(UploadReceipt {
                     remote_file_id: "file-claude-1".to_string(),
-                    expires_at: Some(now + Duration::hours(27)),
+                    expires_at: Some(now + SignedDuration::from_hours(27)),
                 })
             },
         )
@@ -423,11 +423,11 @@ mod tests {
         let refreshed = get_or_upload_file_simple(
             &cache,
             req(Provider::Claude, "c.pdf", data, CLAUDE_FILE_MIN_REMAINING),
-            now + Duration::hours(7),
+            now + SignedDuration::from_hours(7),
             || async {
                 Ok(UploadReceipt {
                     remote_file_id: "file-claude-2".to_string(),
-                    expires_at: Some(now + Duration::hours(7) + CLAUDE_FILE_TTL),
+                    expires_at: Some(now + SignedDuration::from_hours(7) + CLAUDE_FILE_TTL),
                 })
             },
         )
@@ -444,7 +444,7 @@ mod tests {
 
         get_or_upload_file_simple(
             &cache,
-            req(Provider::Gemini, "r.pdf", data, Duration::zero()),
+            req(Provider::Gemini, "r.pdf", data, SignedDuration::ZERO),
             now,
             || async {
                 Ok(UploadReceipt {
@@ -458,8 +458,8 @@ mod tests {
 
         let refreshed = get_or_upload_file(
             &cache,
-            req(Provider::Gemini, "r.pdf", data, Duration::zero()),
-            now + Duration::hours(1),
+            req(Provider::Gemini, "r.pdf", data, SignedDuration::ZERO),
+            now + SignedDuration::from_hours(1),
             |_| async { false },
             || async {
                 Ok(UploadReceipt {
@@ -486,8 +486,8 @@ mod tests {
                 remote_file_id: "files/1".to_string(),
                 mime_type: "application/pdf".to_string(),
                 original_name: "old.pdf".to_string(),
-                created_at: now - Duration::days(3),
-                expires_at: Some(now - Duration::seconds(1)),
+                created_at: now - SignedDuration::from_hours(72),
+                expires_at: Some(now - SignedDuration::from_secs(1)),
             },
             CachedFile {
                 provider: Provider::OpenAi,
@@ -496,7 +496,7 @@ mod tests {
                 mime_type: "application/pdf".to_string(),
                 original_name: "new.pdf".to_string(),
                 created_at: now,
-                expires_at: Some(now + Duration::hours(1)),
+                expires_at: Some(now + SignedDuration::from_hours(1)),
             },
             CachedFile {
                 provider: Provider::Claude,

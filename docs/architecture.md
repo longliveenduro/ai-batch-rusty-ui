@@ -102,7 +102,7 @@ Vor der Initialisierung von Tauri bzw. bevor Threads gestartet werden, setzt die
 
 In Rust 2024 ist `std::env::set_var` aus Threadsicherheitsgründen `unsafe`. Da der Aufruf ganz zu Beginn von `main()` erfolgt (noch single-threaded), ist er sauber dokumentiert und für Endnutzer unsichtbar.
 
-### Pfade & Schlüsselbund auf Ubuntu
+### Pfade, Schlüsselbund & Datumsbibliothek auf Ubuntu
 
 - **XDG-Pfade (`directories::ProjectDirs`):**
   - Konfiguration (inkl. optionaler `prices.toml`): `~/.config/ai-batch-rusty-ui/`
@@ -112,6 +112,10 @@ In Rust 2024 ist `std::env::set_var` aus Threadsicherheitsgründen `unsafe`. Da 
   - Direkter modularer `keyring`-v4-Stack (statt des `keyring`-v4-Wrappers, der weiterhin `zbus` 5 einbindet) mit Pure-Rust-D-Bus-Anbindung an den Ubuntu Secret Service (GNOME Keyring) ohne `libsecret-1-dev`- oder `libdbus-1-dev`-Build-Abhängigkeit.
   - Lesender Fallback auf Umgebungsvariablen: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
   - API-Keys werden niemals geloggt oder in SQLite gespeichert.
+- **Datum & Zeit (`jiff` v1 mit `features = ["serde"]` statt `chrono` / `time`):**
+  - Löst das seit 14.09.2026 als `unmaintained` markierte `chrono` (`RUSTSEC-2026-0543`) ab; `jiff` ist die RustSec-Erstempfehlung und bietet eine stabile `1.x`-SemVer-API (relevant, weil `aibui-core` Datums- und Zeitstempeltypen öffentlich exponiert), während `time` weiterhin auf `0.3.x` steht.
+  - Auf Linux liest `jiff` `/etc/localtime` und `/usr/share/zoneinfo` (TZif) direkt in reinem Rust — `ZonedDateTime::now()` ist in Tokio-/Tauri-Multi-Thread-Prozessen thread-sicher, unfehlbar und DST-korrekt (bei `time` nutzt `local-offset` `libc::localtime_r`/`tzset` mit Single-Thread-Wächter und fehlbarem `OffsetDateTime::now_local()`).
+  - 1:1-Serde-Kompatibilität ohne Zusatz-Wrapper (`civil::Date` als `"YYYY-MM-DD"`, `Timestamp` als RFC 3339 `"…Z"`), `java.time`/Temporal-nahe API und minimaler Linux-Abhängigkeitsfußabdruck (`jiff` + `jiff-core`, `Unlicense OR MIT`).
 - **`.deb`-Packaging:**
   - Tauri v2 erzeugt unter `target/release/bundle/deb/` das installierbare Paket.
   - **Wichtig für Ubuntu 24.04+/26.04:** Keine veralteten Paketnamen wie `libgtk-3-0` hart eintragen (dort heißt es `libgtk-3-0t64`). Die CI- und Release-Builds überlassen die Auflösung der Laufzeitbibliotheken primär dem Bundler auf dem Zielsystem.

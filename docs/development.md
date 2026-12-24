@@ -37,7 +37,7 @@ In der Wurzel-`Cargo.toml` ist `default-members = ["crates/aibui-core"]` gesetzt
 
 - `cargo test` und `cargo clippy` arbeiten standardmäßig nur auf `aibui-core` – so lassen sich Domänenlogik, Preisregeln, Parser und SQLite-Tests auf jedem Rechner ohne GUI-Abhängigkeiten ausführen.
 - `cargo test --workspace` und `cargo clippy --workspace --all-targets -- -D warnings` bauen zusätzlich `apps/desktop/src-tauri` (benötigt `apps/desktop/dist/` und die oben genannten `apt`-Pakete).
-- Gemeinsame Rust-Crates (genutzt von `aibui-core` und `aibui-desktop`: `async-trait`, `base64`, `chrono`, `serde`, `serde_json`, `tempfile`, `tokio`, `tracing`) werden zentral in `[workspace.dependencies]` der Wurzel-`Cargo.toml` gepflegt und in den Member-Manifesten per `{ workspace = true }` (ggf. mit kratespezifischen `features`, z. B. bei `tokio`) eingebunden.
+- Gemeinsame Rust-Crates (genutzt von `aibui-core` und `aibui-desktop`: `async-trait`, `base64`, `jiff`, `serde`, `serde_json`, `tempfile`, `tokio`, `tracing`) werden zentral in `[workspace.dependencies]` der Wurzel-`Cargo.toml` gepflegt und in den Member-Manifesten per `{ workspace = true }` (ggf. mit kratespezifischen `features`, z. B. bei `tokio`) eingebunden.
 - Gemeinsame Paket-Metadaten (`edition`, `rust-version`, `license`, `publish`) liegen zentral in `[workspace.package]` (`publish = false`, da private Desktop-App); `version` bleibt wegen `apps/desktop/src-tauri/tauri.conf.json` explizit in den Member-Manifesten.
 
 ## 3. Häufige Befehle
@@ -96,8 +96,8 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v3):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,15** (`MAX_AVERAGE_CC`)
-   - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,6** (`MAX_MODULE_AVERAGE_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,12** (`MAX_AVERAGE_CC`)
+   - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,45** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 
 ```bash
@@ -155,7 +155,7 @@ Die Konfiguration in [`.github/dependabot.yml`](../.github/dependabot.yml) deckt
 Auf dem GitHub-Repository greifen zwei sich ergänzende Prüfmechanismen:
 
 - **Dependabot Alerts & Security Updates:** Überwachen `Cargo.lock` und `package-lock.json` laufend auf bekannte Sicherheitslücken (CVE/GHSA/RustSec) und öffnen sofort Sicherheits-PRs (ohne den 7-Tage-Cooldown), die ebenfalls vollständig die Offline-CI durchlaufen.
-- **`cargo-deny` ([`deny.toml`](../deny.toml) & CI-Job `cargo-deny`):** Ergänzt Dependabot Alerts als verbindliches CI-Gate für den Rust-Workspace (`x86_64-unknown-linux-gnu`) um Prüfungen, die Dependabot nicht abdeckt: zurückgezogene (`yanked`), ungewartete (`unmaintained`) und unsichere (`unsound`) Crates laut RustSec, eine explizite Lizenz-Allowlist passend zu `MIT` (mit gezielter Exception `CDLA-Permissive-2.0` ausschließlich für `webpki-roots`), Verbot von Wildcard-Versionen (`*`, mit erlaubten internen Pfad-Abhängigkeiten wegen `publish = false`), Sichtbarmachung doppelter Crate-Versionen (`multiple-versions = "warn"`) sowie Beschränkung auf `crates.io`. Begründete Ausnahmen in `deny.toml` sind auf Deutsch kommentiert und werden über eigene Folgetickets abgebaut.
+- **`cargo-deny` ([`deny.toml`](../deny.toml) & CI-Job `cargo-deny`):** Ergänzt Dependabot Alerts als verbindliches CI-Gate für den Rust-Workspace (`x86_64-unknown-linux-gnu`) um Prüfungen, die Dependabot nicht abdeckt: zurückgezogene (`yanked`), ungewartete (`unmaintained`) und unsichere (`unsound`) Crates laut RustSec, eine explizite Lizenz-Allowlist passend zu `MIT` (mit gezielter Exception `CDLA-Permissive-2.0` ausschließlich für `webpki-roots`), Verbot von Wildcard-Versionen (`*`, mit erlaubten internen Pfad-Abhängigkeiten wegen `publish = false`), Sichtbarmachung doppelter Crate-Versionen (`multiple-versions = "warn"`) sowie Beschränkung auf `crates.io`. `[advisories].ignore` in `deny.toml` ist aktuell leer; künftige Ausnahmen werden auf Deutsch kommentiert und über eigene Folgetickets abgebaut.
 
 **Lokale Ausführung:**
 

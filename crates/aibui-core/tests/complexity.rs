@@ -3,8 +3,8 @@
 //!
 //! Grenzwerte:
 //! - Einzelne Funktion/Methode: höchstens 7 (`MAX_BLOCK_CC`).
-//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 2,15 (`MAX_AVERAGE_CC`).
-//! - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens 3,6 (`MAX_MODULE_AVERAGE_CC`).
+//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 2,12 (`MAX_AVERAGE_CC`).
+//! - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens 3,45 (`MAX_MODULE_AVERAGE_CC`).
 //!
 //! Hinweise zur Zählweise:
 //! - `#[cfg(test)]`-Module und Testfunktionen werden ausgeschlossen.
@@ -24,8 +24,8 @@ use syn::{
 };
 
 const MAX_BLOCK_CC: usize = 7;
-const MAX_AVERAGE_CC: f64 = 2.15;
-const MAX_MODULE_AVERAGE_CC: f64 = 3.6;
+const MAX_AVERAGE_CC: f64 = 2.12;
+const MAX_MODULE_AVERAGE_CC: f64 = 3.45;
 
 #[derive(Debug, Clone)]
 struct FunctionMetric {
@@ -309,7 +309,7 @@ fn average_and_module_cyclomatic_complexity_stay_low() {
         .into_iter()
         .filter(|(_, avg)| *avg > MAX_MODULE_AVERAGE_CC)
         .map(|(file, avg)| {
-            format!("{file}: Durchschnitt CC {avg:.2} (erlaubt bis {MAX_MODULE_AVERAGE_CC:.1})")
+            format!("{file}: Durchschnitt CC {avg:.2} (erlaubt bis {MAX_MODULE_AVERAGE_CC:.2})")
         })
         .collect();
     assert!(
@@ -350,7 +350,7 @@ fn complexity_report() {
     }
     println!("Gesamtdurchschnitt: {overall:.2} (Grenze {MAX_AVERAGE_CC:.2})");
     println!(
-        "Schlechtestes Modul: {worst_avg:.2} in {worst_file} (Grenze {MAX_MODULE_AVERAGE_CC:.1})"
+        "Schlechtestes Modul: {worst_avg:.2} in {worst_file} (Grenze {MAX_MODULE_AVERAGE_CC:.2})"
     );
 }
 

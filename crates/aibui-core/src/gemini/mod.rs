@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::{Local, Utc};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 use serde_json::json;
 
 use crate::CoreError;
@@ -199,7 +199,7 @@ impl GeminiProvider {
             typed,
             provider,
             mode,
-            Local::now(),
+            &ZonedDateTime::now(),
             auto_enabled,
             Some(generator),
         )
@@ -293,7 +293,7 @@ impl FileCacheStore for SharedCacheRef {
         self.0.delete_cached_file(provider, sha256)
     }
 
-    fn prune_expired_files(&self, now: chrono::DateTime<Utc>) -> Result<usize, CoreError> {
+    fn prune_expired_files(&self, now: Timestamp) -> Result<usize, CoreError> {
         self.0.prune_expired_files(now)
     }
 }
@@ -312,13 +312,13 @@ impl BatchProvider for GeminiProvider {
     ) -> Result<UploadedFile, CoreError> {
         let (_kind, canonical_mime) = classify_file(filename)?;
         let cache = SharedCacheRef(Arc::clone(&self.cache));
-        let now = Utc::now();
+        let now = Timestamp::now();
         let req = FileUploadRequest {
             provider: Provider::Gemini,
             original_name: filename,
             mime_type: canonical_mime,
             bytes,
-            min_remaining_ttl: chrono::Duration::zero(),
+            min_remaining_ttl: SignedDuration::ZERO,
         };
         get_or_upload_file(
             &cache,
