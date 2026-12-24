@@ -19,17 +19,12 @@ unmaintained = "all"
 unsound = "all"
 unused-ignored-advisory = "warn"
 
-# Bewusste, zeitlich begrenzte Ausnahmen für aktuell bekannte unmaintained-Advisories.
-# Für den Abbau dieser Ausnahmen existieren dedizierte Folgetickets.
+# Bewusste, zeitlich begrenzte Ausnahme für das aktuell noch verbleibende unmaintained-Advisory.
+# Für den Abbau existiert das dedizierte Folgeticket #64.
 ignore = [
     # Direkte Workspace-Abhängigkeit: chrono@0.4 (seit 14.09.2026 als unmaintained markiert).
     # Ablösung durch jiff oder time erfolgt in einem separaten Folgeticket.
     { id = "RUSTSEC-2026-0543", reason = "chrono@0.4 ist aktuell direkte Workspace-Abhängigkeit (Zeitstempel/Datum in aibui-core und aibui-desktop); Migration auf jiff oder time erfolgt in einem separaten Folgeticket." },
-    # Transitive Abhängigkeiten über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0
-    # (in zbus 6.0 zusammengeführt). Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant@4.2.0 wird transitiv über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0 eingebunden (in zbus 6 integriert); Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket." },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names@3.0.0 wird transitiv über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0 eingebunden (in zbus 6 integriert); Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket." },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive@4.2.0 wird transitiv über keyring@3.6.3 -> secret-service@4.0.0 / zbus@4.4.0 eingebunden (in zbus 6 integriert); Ablösung über Upgrade auf keyring v4 erfolgt in einem separaten Folgeticket." },
 ]
 
 [licenses]
@@ -62,9 +57,9 @@ exceptions = [
 ignore = false
 
 [bans]
-# Doppelte Crate-Versionen sichtbar warnen (aktuell 13 rein transitive Doppelungen auf Linux,
-# u. a. base64, sha2/digest, getrandom, syn, system-deps), ohne Dependabot-Updates durch
-# eine starre skip-Liste zu blockieren.
+# Doppelte Crate-Versionen sichtbar warnen (aktuell 8 rein transitive Doppelungen auf Linux,
+# u. a. base64, getrandom, hashbrown, indexmap, miniz_oxide, quick-xml, syn, system-deps),
+# ohne Dependabot-Updates durch eine starre skip-Liste zu blockieren.
 multiple-versions = "warn"
 # Wildcard-Abhängigkeiten (`version = "*"`) strikt verbieten; interne Pfad-Abhängigkeiten
 # innerhalb des privaten Workspaces (`publish = false`, z. B. `aibui-core`) sind zulässig.

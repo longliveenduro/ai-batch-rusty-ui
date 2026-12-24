@@ -3,7 +3,7 @@
 //!
 //! Grenzwerte:
 //! - Einzelne Funktion/Methode: höchstens 7 (`MAX_BLOCK_CC`).
-//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 2,2 (`MAX_AVERAGE_CC`).
+//! - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens 2,15 (`MAX_AVERAGE_CC`).
 //! - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens 3,6 (`MAX_MODULE_AVERAGE_CC`).
 //!
 //! Hinweise zur Zählweise:
@@ -24,7 +24,7 @@ use syn::{
 };
 
 const MAX_BLOCK_CC: usize = 7;
-const MAX_AVERAGE_CC: f64 = 2.2;
+const MAX_AVERAGE_CC: f64 = 2.15;
 const MAX_MODULE_AVERAGE_CC: f64 = 3.6;
 
 #[derive(Debug, Clone)]
@@ -302,7 +302,7 @@ fn average_and_module_cyclomatic_complexity_stay_low() {
     let overall = total_cc as f64 / metrics.len() as f64;
     assert!(
         overall <= MAX_AVERAGE_CC,
-        "Gesamtdurchschnitt CC {overall:.2} übersteigt {MAX_AVERAGE_CC:.1}"
+        "Gesamtdurchschnitt CC {overall:.2} übersteigt {MAX_AVERAGE_CC:.2}"
     );
 
     let offenders: Vec<String> = module_averages(&metrics)
@@ -348,7 +348,7 @@ fn complexity_report() {
             item.cc, item.file, item.line, item.name
         );
     }
-    println!("Gesamtdurchschnitt: {overall:.2} (Grenze {MAX_AVERAGE_CC:.1})");
+    println!("Gesamtdurchschnitt: {overall:.2} (Grenze {MAX_AVERAGE_CC:.2})");
     println!(
         "Schlechtestes Modul: {worst_avg:.2} in {worst_file} (Grenze {MAX_MODULE_AVERAGE_CC:.1})"
     );
