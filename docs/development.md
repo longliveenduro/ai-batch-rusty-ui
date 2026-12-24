@@ -7,7 +7,7 @@ Dieses Dokument beschreibt die lokale Einrichtung, den Build-Workflow, die Tests
 ### Für `crates/aibui-core` (Fachlogik & Tests)
 
 - **Rust (stable ≥ 1.89):** Falls älter, per `rustup update stable` aktualisieren.
-- **Keine** GTK-, WebKit-, `libsqlite3-dev`-, `libdbus-1-dev`- oder `libsecret-1-dev`-Header erforderlich (`rusqlite` nutzt `bundled`, `keyring` nutzt `async-secret-service` + `async-io` + `crypto-rust`).
+- **Keine** GTK-, WebKit-, `libsqlite3-dev`-, `libdbus-1-dev`- oder `libsecret-1-dev`-Header erforderlich (`rusqlite` nutzt `bundled`, der Schlüsselbund nutzt `keyring-core` v1 + `zbus-secret-service-keyring-store` v2 mit `secret-service` 6 / `zbus` 6, `crypto-rust` und `rt-default`).
 
 ### Für das Frontend (`apps/desktop`)
 
@@ -84,7 +84,7 @@ npm run tauri build -- --bundles deb
   AIBUI_LIVE_MODEL=gemini-4-hydrogen AIBUI_LIVE_BATCH_TIMEOUT_SECS=1200 \
     cargo test -p aibui-core --test gemini_live -- --ignored --nocapture
   ```
-  > **Hinweis (Snap-Umgebungen):** Wird `secret-tool` aus einer Snap-Shell heraus aufgerufen, leitet `libsecret` Einträge ggf. ins XDG-Secret-Portal (`default.keyring`) statt in den D-Bus-Dienst `org.freedesktop.secrets` (`login.keyring`), den `keyring-rs` direkt liest. In diesem Fall `secret-tool` mit `env -u SNAP -u SNAP_NAME -u SNAP_INSTANCE_NAME -u SNAP_COMMON -u SNAP_CONTEXT -u SNAP_COOKIE -u SNAP_DATA -u SNAP_USER_COMMON -u SNAP_USER_DATA` aufrufen (oder den Key über `GEMINI_API_KEY` setzen).
+  > **Hinweis (Snap-Umgebungen):** Wird `secret-tool` aus einer Snap-Shell heraus aufgerufen, leitet `libsecret` Einträge ggf. ins XDG-Secret-Portal (`default.keyring`) statt in den D-Bus-Dienst `org.freedesktop.secrets` (`login.keyring`), den `zbus-secret-service-keyring-store` (`keyring-core`) direkt über D-Bus liest (auch unter `zbus` 6 verifiziert). In diesem Fall `secret-tool` mit `env -u SNAP -u SNAP_NAME -u SNAP_INSTANCE_NAME -u SNAP_COMMON -u SNAP_CONTEXT -u SNAP_COOKIE -u SNAP_DATA -u SNAP_USER_COMMON -u SNAP_USER_DATA` aufrufen (oder den Key über `GEMINI_API_KEY` setzen).
 
 ## 5. Qualitäts- und Komplexitätsgrenzen
 
@@ -96,7 +96,7 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v3):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,2** (`MAX_AVERAGE_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,15** (`MAX_AVERAGE_CC`)
    - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,6** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 

@@ -108,8 +108,8 @@ In Rust 2024 ist `std::env::set_var` aus Threadsicherheitsgründen `unsafe`. Da 
   - Konfiguration (inkl. optionaler `prices.toml`): `~/.config/ai-batch-rusty-ui/`
   - Daten (SQLite-DB, Artefakte, Logs): `~/.local/share/ai-batch-rusty-ui/`
   - Überschreibbar über Umgebungsvariable `AI_BATCH_RUSTY_UI_HOME` (entspricht `AI_BATCH_UI_HOME` in `ai-batch-ui`).
-- **API-Keys (`keyring` v3 mit `async-secret-service` + `async-io` + `crypto-rust`):**
-  - Pure-Rust-D-Bus-Anbindung (`zbus`) an den Ubuntu Secret Service (GNOME Keyring) ohne `libsecret-1-dev`- oder `libdbus-1-dev`-Build-Abhängigkeit.
+- **API-Keys (`keyring-core` v1 + `zbus-secret-service-keyring-store` v2 mit `secret-service` 6 / `zbus` 6, `crypto-rust` und `rt-default`):**
+  - Direkter modularer `keyring`-v4-Stack (statt des `keyring`-v4-Wrappers, der weiterhin `zbus` 5 einbindet) mit Pure-Rust-D-Bus-Anbindung an den Ubuntu Secret Service (GNOME Keyring) ohne `libsecret-1-dev`- oder `libdbus-1-dev`-Build-Abhängigkeit.
   - Lesender Fallback auf Umgebungsvariablen: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
   - API-Keys werden niemals geloggt oder in SQLite gespeichert.
 - **`.deb`-Packaging:**

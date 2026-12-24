@@ -4,14 +4,20 @@
 //! API-Keys werden niemals geloggt oder in SQLite gespeichert.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use keyring_core::api::CredentialStoreApi;
 use serde::{Deserialize, Serialize};
+use zbus_secret_service_keyring_store::Store as SecretServiceStore;
 
 use crate::CoreError;
 use crate::provider::Provider;
 
 const KEYRING_SERVICE: &str = "ai-batch-rusty-ui";
+
+/// Lazily initialisierte Secret-Service-Verbindung (ohne Lock während D-Bus-I/O
+/// und ohne dauerhaftes Cachen von Verbindungsfehlern, z. B. in Headless-CI).
+static SECRET_SERVICE_STORE: Mutex<Option<Arc<SecretServiceStore>>> = Mutex::new(None);
 
 /// Quelle eines aktiven API-Keys (für die Anzeige ohne Preisgabe des Schlüssels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,65 +56,123 @@ pub trait SecretStore: Send + Sync {
     }
 }
 
-/// Produktiver Speicher: Ubuntu Secret Service (`keyring`) + Env-Var-Fallback.
-#[derive(Debug, Default)]
-pub struct SystemSecretStore;
+fn non_empty_secret(value: String) -> Option<String> {
+    (!value.trim().is_empty()).then_some(value)
+}
 
-impl SystemSecretStore {
-    fn entry(provider: Provider) -> Result<keyring::Entry, CoreError> {
-        keyring::Entry::new(KEYRING_SERVICE, provider.keyring_account())
-            .map_err(|err| CoreError::Secret(format!("Schlüsselbund nicht erreichbar: {err}")))
+fn validate_api_key(value: &str) -> Result<&str, CoreError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation(
+            "API-Key darf nicht leer sein.".to_string(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn shared_secret_service_store() -> Result<Arc<SecretServiceStore>, CoreError> {
+    let guard = SECRET_SERVICE_STORE
+        .lock()
+        .map_err(|_| CoreError::Secret("Interner Sperrfehler.".to_string()))?;
+    if let Some(store) = guard.as_ref() {
+        return Ok(Arc::clone(store));
+    }
+    drop(guard);
+
+    let created = SecretServiceStore::new()
+        .map_err(|err| CoreError::Secret(format!("Schlüsselbund nicht erreichbar: {err}")))?;
+    let mut guard = SECRET_SERVICE_STORE
+        .lock()
+        .map_err(|_| CoreError::Secret("Interner Sperrfehler.".to_string()))?;
+    Ok(Arc::clone(guard.get_or_insert(created)))
+}
+
+fn entry_in_store(
+    store: &dyn CredentialStoreApi,
+    service: &str,
+    account: &str,
+) -> Result<keyring_core::Entry, CoreError> {
+    store
+        .build(service, account, None)
+        .map_err(|err| CoreError::Secret(format!("Schlüsselbund nicht erreichbar: {err}")))
+}
+
+fn read_keyring_password(
+    store: &dyn CredentialStoreApi,
+    service: &str,
+    account: &str,
+) -> Option<String> {
+    // Kein laufender Secret-Service (z. B. Headless-CI): sauber auf Env-Var zurückfallen.
+    entry_in_store(store, service, account)
+        .ok()?
+        .get_password()
+        .ok()
+        .and_then(non_empty_secret)
+}
+
+fn read_env_api_key(provider: Provider) -> Option<String> {
+    std::env::var(provider.env_var_name())
+        .ok()
+        .and_then(non_empty_secret)
+}
+
+fn write_keyring_password(
+    store: &dyn CredentialStoreApi,
+    service: &str,
+    provider: Provider,
+    value: &str,
+) -> Result<(), CoreError> {
+    let trimmed = validate_api_key(value)?;
+    let entry = entry_in_store(store, service, provider.keyring_account())?;
+    entry.set_password(trimmed).map_err(|err| {
+        CoreError::Secret(format!(
+            "API-Key für {} konnte nicht im Schlüsselbund gespeichert werden: {err}",
+            provider.display_name()
+        ))
+    })
+}
+
+fn delete_keyring_password(
+    store: &dyn CredentialStoreApi,
+    service: &str,
+    provider: Provider,
+) -> Result<(), CoreError> {
+    let entry = entry_in_store(store, service, provider.keyring_account())?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        Err(err) => Err(CoreError::Secret(format!(
+            "API-Key für {} konnte nicht entfernt werden: {err}",
+            provider.display_name()
+        ))),
     }
 }
 
+/// Produktiver Speicher: Ubuntu Secret Service (`keyring-core` + `zbus-secret-service-keyring-store`)
+/// + Env-Var-Fallback.
+#[derive(Debug, Default)]
+pub struct SystemSecretStore;
+
 impl SecretStore for SystemSecretStore {
     fn get_api_key(&self, provider: Provider) -> Result<Option<(String, KeySource)>, CoreError> {
-        if let Ok(entry) = Self::entry(provider) {
-            match entry.get_password() {
-                Ok(secret) if !secret.trim().is_empty() => {
-                    return Ok(Some((secret, KeySource::Keyring)));
-                }
-                Ok(_) | Err(keyring::Error::NoEntry) => {}
-                Err(_) => {
-                    // Kein laufender Secret-Service (z. B. Headless-CI): sauber auf Env-Var zurückfallen.
-                }
-            }
-        }
-
-        if let Ok(val) = std::env::var(provider.env_var_name())
-            && !val.trim().is_empty()
-        {
-            return Ok(Some((val, KeySource::Environment)));
-        }
-
-        Ok(None)
+        let found = shared_secret_service_store()
+            .ok()
+            .and_then(|store| {
+                read_keyring_password(store.as_ref(), KEYRING_SERVICE, provider.keyring_account())
+            })
+            .map(|secret| (secret, KeySource::Keyring))
+            .or_else(|| read_env_api_key(provider).map(|val| (val, KeySource::Environment)));
+        Ok(found)
     }
 
     fn set_api_key(&self, provider: Provider, value: &str) -> Result<(), CoreError> {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err(CoreError::Validation(
-                "API-Key darf nicht leer sein.".to_string(),
-            ));
-        }
-        let entry = Self::entry(provider)?;
-        entry.set_password(trimmed).map_err(|err| {
-            CoreError::Secret(format!(
-                "API-Key für {} konnte nicht im Schlüsselbund gespeichert werden: {err}",
-                provider.display_name()
-            ))
-        })
+        let trimmed = validate_api_key(value)?;
+        let store = shared_secret_service_store()?;
+        write_keyring_password(store.as_ref(), KEYRING_SERVICE, provider, trimmed)
     }
 
     fn delete_api_key(&self, provider: Provider) -> Result<(), CoreError> {
-        let entry = Self::entry(provider)?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(err) => Err(CoreError::Secret(format!(
-                "API-Key für {} konnte nicht entfernt werden: {err}",
-                provider.display_name()
-            ))),
-        }
+        let store = shared_secret_service_store()?;
+        delete_keyring_password(store.as_ref(), KEYRING_SERVICE, provider)
     }
 }
 
@@ -146,12 +210,7 @@ impl SecretStore for InMemorySecretStore {
     }
 
     fn set_api_key(&self, provider: Provider, value: &str) -> Result<(), CoreError> {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err(CoreError::Validation(
-                "API-Key darf nicht leer sein.".to_string(),
-            ));
-        }
+        let trimmed = validate_api_key(value)?;
         let mut guard = self
             .keys
             .lock()
@@ -197,6 +256,174 @@ mod tests {
         assert_eq!(
             store.key_status(Provider::Gemini).source,
             Some(KeySource::Environment)
+        );
+    }
+
+    #[test]
+    fn keyring_helpers_roundtrip_trim_and_idempotent_delete_with_mock_store() {
+        let store = keyring_core::mock::Store::new().unwrap();
+        assert_eq!(
+            read_keyring_password(
+                store.as_ref(),
+                KEYRING_SERVICE,
+                Provider::Gemini.keyring_account()
+            ),
+            None
+        );
+
+        let err = write_keyring_password(store.as_ref(), KEYRING_SERVICE, Provider::OpenAi, "   ")
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Validation(_)));
+
+        write_keyring_password(
+            store.as_ref(),
+            KEYRING_SERVICE,
+            Provider::Gemini,
+            "  mock-secret  ",
+        )
+        .unwrap();
+        assert_eq!(
+            read_keyring_password(
+                store.as_ref(),
+                KEYRING_SERVICE,
+                Provider::Gemini.keyring_account()
+            ),
+            Some("mock-secret".to_string())
+        );
+
+        delete_keyring_password(store.as_ref(), KEYRING_SERVICE, Provider::Gemini).unwrap();
+        assert_eq!(
+            read_keyring_password(
+                store.as_ref(),
+                KEYRING_SERVICE,
+                Provider::Gemini.keyring_account()
+            ),
+            None
+        );
+        // Zweites Löschen (NoEntry) bleibt idempotent erfolgreich.
+        delete_keyring_password(store.as_ref(), KEYRING_SERVICE, Provider::Gemini).unwrap();
+    }
+
+    #[test]
+    fn keyring_helpers_ignore_blank_values_and_handle_store_errors() {
+        let store = keyring_core::mock::Store::new().unwrap();
+        let entry = entry_in_store(
+            store.as_ref(),
+            KEYRING_SERVICE,
+            Provider::Claude.keyring_account(),
+        )
+        .unwrap();
+        entry.set_password("   ").unwrap();
+        assert_eq!(
+            read_keyring_password(
+                store.as_ref(),
+                KEYRING_SERVICE,
+                Provider::Claude.keyring_account()
+            ),
+            None
+        );
+
+        let mock_cred: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
+        mock_cred.set_error(keyring_core::Error::NoStorageAccess(Box::new(
+            std::io::Error::other("Schlüsselbund gesperrt"),
+        )));
+        assert_eq!(
+            read_keyring_password(
+                store.as_ref(),
+                KEYRING_SERVICE,
+                Provider::Claude.keyring_account()
+            ),
+            None
+        );
+
+        mock_cred.set_error(keyring_core::Error::NoStorageAccess(Box::new(
+            std::io::Error::other("Schlüsselbund gesperrt"),
+        )));
+        let write_err =
+            write_keyring_password(store.as_ref(), KEYRING_SERVICE, Provider::Claude, "abc")
+                .unwrap_err();
+        assert!(
+            matches!(write_err, CoreError::Secret(ref msg) if msg.contains("Claude")),
+            "Unerwarteter Fehler: {write_err:?}"
+        );
+
+        mock_cred.set_error(keyring_core::Error::NoStorageAccess(Box::new(
+            std::io::Error::other("Schlüsselbund gesperrt"),
+        )));
+        let delete_err =
+            delete_keyring_password(store.as_ref(), KEYRING_SERVICE, Provider::Claude).unwrap_err();
+        assert!(
+            matches!(delete_err, CoreError::Secret(ref msg) if msg.contains("Claude")),
+            "Unerwarteter Fehler: {delete_err:?}"
+        );
+    }
+
+    #[test]
+    fn system_secret_store_rejects_empty_key_without_accessing_keyring() {
+        let store = SystemSecretStore;
+        let err = store.set_api_key(Provider::OpenAi, "   ").unwrap_err();
+        assert!(matches!(err, CoreError::Validation(_)));
+    }
+
+    #[test]
+    #[ignore = "benötigt laufenden Ubuntu-Schlüsselbund (Secret Service)"]
+    fn live_ubuntu_secret_service_roundtrip_and_tokio_compat() {
+        const SELFTEST_SERVICE: &str = "ai-batch-rusty-ui-keyring-selftest";
+        struct Cleanup<'a> {
+            store: &'a SecretServiceStore,
+            account: &'a str,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if let Ok(entry) = self.store.build(SELFTEST_SERVICE, self.account, None) {
+                    let _ = entry.delete_credential();
+                }
+            }
+        }
+
+        let account = format!("selftest-{}", std::process::id());
+        let store = shared_secret_service_store().expect("Secret Service verbinden");
+        let _cleanup = Cleanup {
+            store: store.as_ref(),
+            account: &account,
+        };
+
+        let entry = entry_in_store(store.as_ref(), SELFTEST_SERVICE, &account)
+            .expect("Selftest-Entry erzeugen");
+        entry.set_password("sync-initial").expect("sync schreiben");
+        assert_eq!(
+            read_keyring_password(store.as_ref(), SELFTEST_SERVICE, &account),
+            Some("sync-initial".to_string())
+        );
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("Tokio-Runtime starten");
+        rt.block_on(async {
+            let store_async = shared_secret_service_store().expect("Store im Tokio-Kontext");
+            let entry_async = entry_in_store(store_async.as_ref(), SELFTEST_SERVICE, &account)
+                .expect("Entry im Tokio-Kontext");
+            entry_async
+                .set_password("tokio-updated")
+                .expect("unter Tokio überschreiben");
+            assert_eq!(
+                read_keyring_password(store_async.as_ref(), SELFTEST_SERVICE, &account),
+                Some("tokio-updated".to_string())
+            );
+            entry_async
+                .delete_credential()
+                .expect("unter Tokio löschen");
+            assert!(matches!(
+                entry_async.delete_credential(),
+                Err(keyring_core::Error::NoEntry)
+            ));
+        });
+
+        assert_eq!(
+            read_keyring_password(store.as_ref(), SELFTEST_SERVICE, &account),
+            None
         );
     }
 }
