@@ -15,7 +15,7 @@ use aibui_core::{
     SystemSecretStore, TokenUsage, estimate_run_cost, file_stem, finish_notice,
     model_pricing_overview, provider_specs, read_price_file, validate_files_for_provider,
 };
-use chrono::Local;
+use jiff::ZonedDateTime;
 use serde::Serialize;
 use tauri::{Manager, State};
 
@@ -175,7 +175,7 @@ fn list_providers() -> Vec<ProviderSpec> {
 
 #[tauri::command]
 fn list_models(provider: Provider, state: State<'_, AppState>) -> Vec<ModelItemDto> {
-    let today = Local::now().date_naive();
+    let today = ZonedDateTime::now().date();
     state
         .prices
         .selectable_models(provider, today)
@@ -196,7 +196,7 @@ fn model_pricing(
     model: String,
     state: State<'_, AppState>,
 ) -> Option<ModelPricingOverview> {
-    let today = Local::now().date_naive();
+    let today = ZonedDateTime::now().date();
     model_pricing_overview(&state.prices, provider, &model, today)
 }
 

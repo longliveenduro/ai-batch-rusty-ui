@@ -23,7 +23,7 @@ use aibui_core::{
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chrono::Utc;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -321,8 +321,8 @@ async fn files_api_reuploads_on_expired_ttl_remote_404_or_non_active() {
             remote_file_id: "files/old".to_string(),
             mime_type: "application/pdf".to_string(),
             original_name: "alt.pdf".to_string(),
-            created_at: Utc::now() - chrono::Duration::days(3),
-            expires_at: Some(Utc::now() - chrono::Duration::hours(1)),
+            created_at: Timestamp::now() - SignedDuration::from_hours(72),
+            expires_at: Some(Timestamp::now() - SignedDuration::from_hours(1)),
         })
         .unwrap();
     provider.upload_file("alt.pdf", bytes, "").await.unwrap();

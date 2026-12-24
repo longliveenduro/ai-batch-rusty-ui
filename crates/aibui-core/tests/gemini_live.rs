@@ -25,7 +25,7 @@ use aibui_core::{
     JobStatus, JobStore, KeySource, NAME_MAX_CHARS, Provider, SecretStore, SharedJobStoreCache,
     SystemSecretStore, sha256_hex,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 const DEFAULT_LIVE_MODEL: &str = "gemini-helium";
@@ -83,7 +83,7 @@ fn build_live_provider() -> (
 }
 
 fn unique_nonce() -> String {
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let stamp = Timestamp::now().strftime("%Y%m%d-%H%M%S");
     let short: String = Uuid::new_v4()
         .simple()
         .to_string()

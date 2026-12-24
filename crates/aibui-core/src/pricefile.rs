@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::str::FromStr;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use toml::Value;
 
@@ -17,7 +17,7 @@ use crate::provider::Provider;
 
 type PriceTriple = (Decimal, Decimal, Decimal);
 type TierMap = BTreeMap<Option<u64>, PriceTriple>;
-type DayTierMap = BTreeMap<Option<NaiveDate>, TierMap>;
+type DayTierMap = BTreeMap<Option<Date>, TierMap>;
 
 const REQUIRED_KEYS: &[&str] = &["provider", "model", "input", "output", "cache"];
 const OPTIONAL_KEYS: &[&str] = &["from", "up_to"];
@@ -255,20 +255,23 @@ fn parse_limit(value: &Value) -> Result<u64, String> {
     }
 }
 
-fn parse_day(value: &Value) -> Result<NaiveDate, String> {
+fn parse_toml_date(dt: &toml::value::Datetime) -> Result<Date, String> {
+    let date_part = dt
+        .date
+        .ok_or_else(|| "from muss ein Datum sein (zum Beispiel 2026-12-01)".to_string())?;
+    let year = i16::try_from(date_part.year)
+        .map_err(|_| "from muss ein gültiges Datum sein".to_string())?;
+    let month = i8::try_from(date_part.month)
+        .map_err(|_| "from muss ein gültiges Datum sein".to_string())?;
+    let day =
+        i8::try_from(date_part.day).map_err(|_| "from muss ein gültiges Datum sein".to_string())?;
+    Date::new(year, month, day).map_err(|_| "from muss ein gültiges Datum sein".to_string())
+}
+
+fn parse_day(value: &Value) -> Result<Date, String> {
     match value {
-        Value::Datetime(dt) => {
-            let date_part = dt
-                .date
-                .ok_or_else(|| "from muss ein Datum sein (zum Beispiel 2026-12-01)".to_string())?;
-            NaiveDate::from_ymd_opt(
-                i32::from(date_part.year),
-                u32::from(date_part.month),
-                u32::from(date_part.day),
-            )
-            .ok_or_else(|| "from muss ein gültiges Datum sein".to_string())
-        }
-        Value::String(s) => NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+        Value::Datetime(dt) => parse_toml_date(dt),
+        Value::String(s) => Date::strptime("%Y-%m-%d", s.trim())
             .map_err(|_| "from muss ein Datum sein (zum Beispiel 2026-12-01)".to_string()),
         _ => Err("from muss ein Datum sein (zum Beispiel 2026-12-01)".to_string()),
     }
@@ -307,7 +310,7 @@ fn validate_keys(raw: &toml::map::Map<String, Value>) -> Result<(), String> {
 type ParsedEntry = (
     Provider,
     String,
-    Option<NaiveDate>,
+    Option<Date>,
     Option<u64>,
     (Decimal, Decimal, Decimal),
 );
@@ -345,7 +348,7 @@ fn assemble_periods(by_day: DayTierMap) -> Result<Vec<PricePeriod>, String> {
         return Err("der erste Preisstand muss ohne from stehen (er gilt von jeher)".to_string());
     }
 
-    let mut days: Vec<Option<NaiveDate>> = by_day.keys().copied().collect();
+    let mut days: Vec<Option<Date>> = by_day.keys().copied().collect();
     days.sort_by_key(|d| (d.is_some(), *d));
 
     let mut periods = Vec::with_capacity(days.len());
@@ -353,7 +356,7 @@ fn assemble_periods(by_day: DayTierMap) -> Result<Vec<PricePeriod>, String> {
         let tier_map = &by_day[&since];
         if !tier_map.contains_key(&None) {
             let detail = since
-                .map(|d| format!(" (Preisstand ab {})", d.format("%d.%m.%Y")))
+                .map(|d| format!(" (Preisstand ab {})", d.strftime("%d.%m.%Y")))
                 .unwrap_or_default();
             return Err(format!(
                 "die letzte Stufe braucht einen Eintrag ohne up_to{detail}"
@@ -432,7 +435,74 @@ cache = 0.08
         assert_eq!(custom[0].tiers.len(), 2);
         assert_eq!(custom[0].tiers[0].up_to, Some(100_000));
         assert_eq!(custom[0].tiers[1].up_to, None);
-        assert_eq!(custom[1].since, NaiveDate::from_ymd_opt(2027, 1, 1));
+        assert_eq!(custom[1].since, Some(Date::constant(2027, 1, 1)));
+    }
+
+    #[test]
+    fn parses_string_dates_rejects_invalid_dates_and_formats_german_error() {
+        let toml = r#"
+[[price]]
+provider = "Gemini"
+model = "string-date-model"
+input = 1
+output = 2
+cache = 0.1
+
+[[price]]
+provider = "Gemini"
+model = "string-date-model"
+from = "2027-02-01"
+input = 2
+output = 4
+cache = 0.2
+
+[[price]]
+provider = "Gemini"
+model = "invalid-calendar-date"
+from = "2027-02-30"
+input = 1
+output = 2
+cache = 0.1
+
+[[price]]
+provider = "Gemini"
+model = "timestamp-not-date"
+from = "2027-02-01T10:00:00"
+input = 1
+output = 2
+cache = 0.1
+
+[[price]]
+provider = "OpenAI"
+model = "missing-open-tier"
+input = 1
+output = 2
+cache = 0.1
+
+[[price]]
+provider = "OpenAI"
+model = "missing-open-tier"
+from = 2026-12-01
+input = 1
+output = 2
+cache = 0.1
+up_to = 100000
+"#;
+        let res = parse_price_toml(toml, "conf/prices.toml");
+        assert_eq!(
+            res.overrides[&Provider::Gemini]["string-date-model"][1].since,
+            Some(Date::constant(2027, 2, 1))
+        );
+        assert!(!res.overrides[&Provider::Gemini].contains_key("invalid-calendar-date"));
+        assert!(!res.overrides[&Provider::Gemini].contains_key("timestamp-not-date"));
+        assert!(
+            res.problems
+                .iter()
+                .any(|p| p.contains("(Preisstand ab 01.12.2026)")),
+            "Probleme: {:?}",
+            res.problems
+        );
+        assert_eq!(res.problems.len(), 3);
     }
 
     #[test]

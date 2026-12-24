@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use directories::ProjectDirs;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -341,8 +341,8 @@ impl JobStore {
         &self,
         provider: Provider,
         sha256: &str,
-        now: DateTime<Utc>,
-        min_remaining: chrono::Duration,
+        now: Timestamp,
+        min_remaining: SignedDuration,
     ) -> Result<Option<CachedFile>, CoreError> {
         Ok(self
             .get_cached_file(provider, sha256)?
@@ -383,7 +383,7 @@ impl JobStore {
     }
 
     /// Entfernt alle abgelaufenen Datei-Cache-Einträge (`expires_at <= now`).
-    pub fn prune_expired_files(&self, now: DateTime<Utc>) -> Result<usize, CoreError> {
+    pub fn prune_expired_files(&self, now: Timestamp) -> Result<usize, CoreError> {
         let expired_keys = self.collect_expired_file_keys(now)?;
         let mut removed = 0usize;
         for (provider, sha256) in expired_keys {
@@ -397,7 +397,7 @@ impl JobStore {
 
     fn collect_expired_file_keys(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<(String, String)>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT provider, sha256, expires_at FROM file_upload_cache WHERE expires_at IS NOT NULL",
@@ -673,20 +673,14 @@ pub fn job_matches_query(job: &JobEntry, query: &str) -> bool {
         .all(|word| haystack.contains(&word.to_lowercase()))
 }
 
-fn format_utc(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn format_utc(ts: Timestamp) -> String {
+    format!("{ts:.0}")
 }
 
-fn parse_utc(raw: &str, col: usize) -> rusqlite::Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(
-                col,
-                rusqlite::types::Type::Text,
-                Box::new(err),
-            )
-        })
+fn parse_utc(raw: &str, col: usize) -> rusqlite::Result<Timestamp> {
+    raw.parse::<Timestamp>().map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(err))
+    })
 }
 
 fn read_cached_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedFile> {
@@ -908,7 +902,7 @@ mod tests {
         let legacy_job = store.get_job("batches/v1").unwrap().unwrap();
         assert!(legacy_job.file_paths.is_empty());
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let cached = CachedFile {
             provider: Provider::Gemini,
             sha256: "abc123".to_string(),
@@ -916,12 +910,12 @@ mod tests {
             mime_type: "application/pdf".to_string(),
             original_name: "test.pdf".to_string(),
             created_at: now,
-            expires_at: Some(now + chrono::Duration::hours(1)),
+            expires_at: Some(now + SignedDuration::from_hours(1)),
         };
         store.put_cached_file(&cached).unwrap();
         assert!(
             store
-                .get_valid_cached_file(Provider::Gemini, "abc123", now, chrono::Duration::zero())
+                .get_valid_cached_file(Provider::Gemini, "abc123", now, SignedDuration::ZERO)
                 .unwrap()
                 .is_some()
         );
@@ -1228,5 +1222,60 @@ mod tests {
             store.upsert_job(&overflow_size),
             Err(CoreError::Storage(_))
         ));
+    }
+
+    #[test]
+    fn file_upload_cache_formats_rfc3339_secs_and_parses_legacy_variants() {
+        let ts: Timestamp = "2026-12-19T10:15:30.987654Z".parse().unwrap();
+        assert_eq!(format_utc(ts), "2026-12-19T10:15:30Z");
+
+        let store = JobStore::open_in_memory().unwrap();
+        let cached = CachedFile {
+            provider: Provider::Gemini,
+            sha256: "fmt-check".to_string(),
+            remote_file_id: "files/fmt".to_string(),
+            mime_type: "application/pdf".to_string(),
+            original_name: "fmt.pdf".to_string(),
+            created_at: ts,
+            expires_at: Some("2026-12-21T10:15:30.5Z".parse().unwrap()),
+        };
+        store.put_cached_file(&cached).unwrap();
+
+        let (stored_created, stored_expires): (String, String) = store
+            .conn
+            .query_row(
+                "SELECT created_at, expires_at FROM file_upload_cache WHERE sha256 = 'fmt-check'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_created, "2026-12-19T10:15:30Z");
+        assert_eq!(stored_expires, "2026-12-21T10:15:30Z");
+
+        // Bestehende DB-Einträge mit Offset oder Subsekunden bleiben lesbar.
+        store
+            .conn
+            .execute(
+                r#"
+                INSERT INTO file_upload_cache (
+                    provider, sha256, remote_file_id, mime_type, original_name,
+                    created_at, expires_at
+                ) VALUES (
+                    'OpenAI', 'legacy-ts', 'file-1', 'application/pdf', 'a.pdf',
+                    '2026-12-19T12:15:30+02:00', '2026-12-20T10:15:30.123456Z'
+                )
+                "#,
+                [],
+            )
+            .unwrap();
+        let loaded = store
+            .get_cached_file(Provider::OpenAi, "legacy-ts")
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.created_at, "2026-12-19T10:15:30Z".parse().unwrap());
+        assert_eq!(
+            loaded.expires_at,
+            Some("2026-12-20T10:15:30.123456Z".parse().unwrap())
+        );
     }
 }

@@ -22,7 +22,7 @@ use aibui_desktop_lib::{
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chrono::Local;
+use jiff::ZonedDateTime;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::test::{INVOKE_KEY, MockRuntime, mock_builder, mock_context, noop_assets};
@@ -120,7 +120,7 @@ impl JobNamer for FakeNamer {
             typed,
             provider,
             mode,
-            Local::now(),
+            &ZonedDateTime::now(),
             auto_enabled,
             Some(generator),
         )

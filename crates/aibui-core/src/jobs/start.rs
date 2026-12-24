@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -151,7 +151,7 @@ fn prepare_files(
 fn resolve_label(typed: &str, provider: Provider, mode: ExecutionMode) -> (String, bool) {
     let cleaned = normalize_label_input(typed);
     if cleaned.is_empty() {
-        (default_label(provider, mode, Local::now()), false)
+        (default_label(provider, mode, &ZonedDateTime::now()), false)
     } else {
         (cleaned, true)
     }
@@ -224,7 +224,9 @@ pub fn placeholder_entry(prepared: &PreparedStart) -> JobEntry {
         code: prepared.code,
         interactions: None,
         description: None,
-        created: Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        created: ZonedDateTime::now()
+            .strftime("%Y-%m-%dT%H:%M:%S")
+            .to_string(),
         status: JobStatus::Submitting,
         provider_state: None,
         api_model: None,
@@ -305,6 +307,24 @@ mod tests {
         assert!(entry.name.starts_with("lokal/"));
         assert_eq!(entry.status, JobStatus::Submitting);
         assert_eq!(entry.prompts.len(), 2);
+        assert_eq!(entry.created.len(), 19);
+        assert!(jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", &entry.created).is_ok());
+        assert_eq!(
+            crate::pricing::run_day(&entry.created),
+            jiff::civil::Date::strptime("%Y-%m-%d", &entry.created[..10]).unwrap()
+        );
+        let md = crate::export::job_markdown(&crate::pricing::PriceBook::built_in(), &entry);
+        let expected_date = jiff::civil::Date::strptime("%Y-%m-%d", &entry.created[..10])
+            .unwrap()
+            .strftime("%d.%m.%Y")
+            .to_string();
+        assert!(
+            md.contains(&format!(
+                "- **Gestartet:** {expected_date}, {}",
+                &entry.created[11..16]
+            )),
+            "Unerwarteter Markdown-Export:\n{md}"
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -127,7 +127,7 @@ async fn cancel_interaction_ids(
 }
 
 fn generate_background_name() -> String {
-    let stamp = Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
     let short_hex: String = Uuid::new_v4()
         .simple()
         .to_string()

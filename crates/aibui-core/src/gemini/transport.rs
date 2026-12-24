@@ -8,7 +8,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ pub struct GeminiFileInfo {
     pub uri: Option<String>,
     pub mime_type: Option<String>,
     pub state: Option<String>,
-    pub expiration_time: Option<DateTime<Utc>>,
+    pub expiration_time: Option<Timestamp>,
 }
 
 impl GeminiFileInfo {
@@ -216,11 +216,9 @@ fn str_field<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn parse_expiration(obj: &Value) -> Option<DateTime<Utc>> {
+fn parse_expiration(obj: &Value) -> Option<Timestamp> {
     let raw = str_field(obj, &["expirationTime", "expiration_time"])?;
-    DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+    raw.parse().ok()
 }
 
 fn parse_file_info(value: &Value) -> Result<GeminiFileInfo, GeminiApiError> {
@@ -603,5 +601,44 @@ impl GeminiTransport for GeminiHttpTransport {
             .await
             .map_err(map_reqwest_err)?;
         read_json(response).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_expiration_and_file_info_serde_preserve_rfc3339_instants() {
+        let zulu = parse_expiration(&json!({ "expirationTime": "2026-12-21T10:15:30Z" }));
+        assert_eq!(zulu, Some("2026-12-21T10:15:30Z".parse().unwrap()));
+
+        let nanos =
+            parse_expiration(&json!({ "expiration_time": "2026-12-21T10:15:30.123456789Z" }));
+        assert_eq!(
+            nanos,
+            Some("2026-12-21T10:15:30.123456789Z".parse().unwrap())
+        );
+
+        let offset = parse_expiration(&json!({ "expirationTime": "2026-12-21T12:15:30+02:00" }));
+        assert_eq!(offset, zulu);
+        assert_eq!(
+            parse_expiration(&json!({ "expirationTime": "kein-zeitstempel" })),
+            None
+        );
+
+        let info = GeminiFileInfo {
+            name: "files/abc".to_string(),
+            uri: None,
+            mime_type: Some("application/pdf".to_string()),
+            state: Some("ACTIVE".to_string()),
+            expiration_time: zulu,
+        };
+        let encoded = serde_json::to_value(&info).unwrap();
+        assert_eq!(encoded["expiration_time"], "2026-12-21T10:15:30Z");
+        assert_eq!(
+            serde_json::from_value::<GeminiFileInfo>(encoded).unwrap(),
+            info
+        );
     }
 }

@@ -19,13 +19,8 @@ unmaintained = "all"
 unsound = "all"
 unused-ignored-advisory = "warn"
 
-# Bewusste, zeitlich begrenzte Ausnahme für das aktuell noch verbleibende unmaintained-Advisory.
-# Für den Abbau existiert das dedizierte Folgeticket #64.
-ignore = [
-    # Direkte Workspace-Abhängigkeit: chrono@0.4 (seit 14.09.2026 als unmaintained markiert).
-    # Ablösung durch jiff oder time erfolgt in einem separaten Folgeticket.
-    { id = "RUSTSEC-2026-0543", reason = "chrono@0.4 ist aktuell direkte Workspace-Abhängigkeit (Zeitstempel/Datum in aibui-core und aibui-desktop); Migration auf jiff oder time erfolgt in einem separaten Folgeticket." },
-]
+# Aktuell keine aktiven Ausnahmen: alle bisherigen unmaintained-Einträge (#63, #64) sind abgebaut.
+ignore = []
 
 [licenses]
 # Projektlizenz ist MIT; zugelassen werden kompatible permissive Lizenzen sowie das schwache,

@@ -11,7 +11,7 @@ use aibui_core::{
     StartJobRequest, TokenUsage, UploadedFile, choose_label, continue_conversation, reuse_inputs,
 };
 use async_trait::async_trait;
-use chrono::Local;
+use jiff::ZonedDateTime;
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -139,7 +139,7 @@ impl JobNamer for FakeNamer {
             typed,
             provider,
             mode,
-            Local::now(),
+            &ZonedDateTime::now(),
             auto_enabled,
             Some(generator),
         )

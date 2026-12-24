@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Local, NaiveDate};
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
+use jiff::fmt::temporal::Pieces;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
@@ -93,7 +95,7 @@ impl PriceBook {
     }
 
     /// Auswählbare Modelle eines Anbieters, teuerstes (Ausgabepreis Stufe 1) zuerst.
-    pub fn selectable_models(&self, provider: Provider, on_day: NaiveDate) -> Vec<ModelSpec> {
+    pub fn selectable_models(&self, provider: Provider, on_day: Date) -> Vec<ModelSpec> {
         let Some(map) = self.models.get(&provider) else {
             return Vec::new();
         };
@@ -112,7 +114,7 @@ impl PriceBook {
 }
 
 /// Wählt den Preisstand, der am Tag `on_day` gültig ist.
-pub fn active_period(periods: &[PricePeriod], on_day: NaiveDate) -> Option<&PricePeriod> {
+pub fn active_period(periods: &[PricePeriod], on_day: Date) -> Option<&PricePeriod> {
     periods
         .iter()
         .rfind(|p| p.since.is_none_or(|start| start <= on_day))
@@ -128,17 +130,11 @@ pub fn tier_for_prompt(period: &PricePeriod, prompt_tokens: u64) -> Option<&Pric
 }
 
 /// Extrahiert das Startdatum eines Laufs (Fallback: heutiges Datum).
-pub fn run_day(created: &str) -> NaiveDate {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(created) {
-        return dt.date_naive();
-    }
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(created, "%Y-%m-%dT%H:%M:%S") {
-        return dt.date();
-    }
-    if let Ok(date) = NaiveDate::parse_from_str(created.get(..10).unwrap_or(created), "%Y-%m-%d") {
-        return date;
-    }
-    Local::now().date_naive()
+pub fn run_day(created: &str) -> Date {
+    Pieces::parse(created)
+        .map(|pieces| pieces.date())
+        .or_else(|_| Date::strptime("%Y-%m-%d", created.get(..10).unwrap_or(created)))
+        .unwrap_or_else(|_| ZonedDateTime::now().date())
 }
 
 fn claude_cache_writes(usage: &TokenUsage) -> (u64, Decimal) {
@@ -192,7 +188,7 @@ pub fn estimate_row_cost(
     provider: Provider,
     model: &str,
     mode: ExecutionMode,
-    on_day: NaiveDate,
+    on_day: Date,
     usage: &TokenUsage,
 ) -> Option<Decimal> {
     if !usage.has_billable_tokens() {
@@ -214,7 +210,7 @@ pub fn estimate_row_cost(
 pub struct RunCostEstimate {
     pub model: String,
     pub mode: ExecutionMode,
-    pub day: NaiveDate,
+    pub day: Date,
     pub custom: bool,
     #[serde(with = "rust_decimal::serde::str")]
     pub total_usd: Decimal,
@@ -303,7 +299,7 @@ pub struct PricingRow {
 /// Ein zukünftiger Preisstand für die Seitenleiste.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeriodPricingOverview {
-    pub since: NaiveDate,
+    pub since: Date,
     pub rows: Vec<PricingRow>,
 }
 
@@ -368,7 +364,7 @@ pub fn model_pricing_overview(
     book: &PriceBook,
     provider: Provider,
     raw_model: &str,
-    on_day: NaiveDate,
+    on_day: Date,
 ) -> Option<ModelPricingOverview> {
     let key = book.find_model(provider, raw_model)?;
     let spec = book.get_model(provider, &key)?;
@@ -426,8 +422,8 @@ mod tests {
             raw: serde_json::Value::Null,
         };
 
-        let nov = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
-        let dec = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let nov = Date::constant(2026, 11, 15);
+        let dec = Date::constant(2026, 12, 1);
 
         // Nov 2026: (2 + 10) * 0.5 = 6 USD Batch
         assert_eq!(
@@ -477,7 +473,7 @@ mod tests {
             tool: 500_000,
             raw: serde_json::Value::Null,
         };
-        let dec = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let dec = Date::constant(2026, 12, 10);
         // fresh = (1M - 0.5M) + 0.5M tool = 1M * 4 = 4
         // cached = 0.5M * 0.20 = 0.10
         // output = 0.5M * 20 = 10
@@ -498,7 +494,7 @@ mod tests {
     #[test]
     fn openai_applies_long_prompt_tier() {
         let book = PriceBook::built_in();
-        let day = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let day = Date::constant(2026, 12, 10);
         let usage = TokenUsage {
             input: 300_000, // > 272.000 -> zweite Stufe (16 / 60 / 0.80)
             cached: 0,
@@ -524,7 +520,7 @@ mod tests {
     #[test]
     fn claude_includes_cache_write_weights() {
         let book = PriceBook::built_in();
-        let day = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let day = Date::constant(2026, 12, 10);
         let usage = TokenUsage {
             input: 1_000_000,
             cached: 0,
@@ -574,5 +570,48 @@ cache = 0.05
         assert_eq!(spec.default_effort.as_deref(), Some("high"));
         assert!(book.is_custom(Provider::Gemini, "gemini-4-carbon"));
         assert_eq!(spec.periods[0].tiers[0].input, dec!(1));
+    }
+
+    #[test]
+    fn run_day_preserves_local_date_formats_and_falls_back_to_today() {
+        let today = ZonedDateTime::now().date();
+        assert_eq!(run_day("2026-12-01T00:30:00Z"), Date::constant(2026, 12, 1));
+        assert_eq!(
+            run_day("2026-12-01T00:30:00+02:00"),
+            Date::constant(2026, 12, 1)
+        );
+        assert_eq!(
+            run_day("2026-12-01T23:45:12.345Z"),
+            Date::constant(2026, 12, 1)
+        );
+        assert_eq!(run_day("2026-11-15T18:30:00"), Date::constant(2026, 11, 15));
+        assert_eq!(run_day("2026-11-15"), Date::constant(2026, 11, 15));
+        assert_eq!(run_day("2026-11-15 extra"), Date::constant(2026, 11, 15));
+        assert_eq!(run_day(""), today);
+        assert_eq!(run_day("ungültig-äää"), today);
+    }
+
+    #[test]
+    fn pricing_dtos_serialize_iso_dates() {
+        let period = PeriodPricingOverview {
+            since: Date::constant(2026, 12, 1),
+            rows: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&period).unwrap()["since"],
+            "2026-12-01"
+        );
+
+        let est = RunCostEstimate {
+            model: "gemini-4-carbon".to_string(),
+            mode: ExecutionMode::Batch,
+            day: Date::constant(2026, 12, 18),
+            custom: false,
+            total_usd: dec!(1.5),
+            rows_usd: BTreeMap::new(),
+            comparison_label: None,
+            comparison_usd: None,
+        };
+        assert_eq!(serde_json::to_value(&est).unwrap()["day"], "2026-12-18");
     }
 }
