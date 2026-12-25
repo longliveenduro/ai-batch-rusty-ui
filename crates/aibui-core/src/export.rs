@@ -418,6 +418,7 @@ mod tests {
             key: key.to_string(),
             prompt: format!("Frage zu {key}"),
             text: text.to_string(),
+            thinking: None,
             model: "gemini-4-carbon".to_string(),
             finish: finish.to_string(),
             usage: TokenUsage {

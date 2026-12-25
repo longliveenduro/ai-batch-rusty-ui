@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS job_rows (
     row_key TEXT NOT NULL,
     prompt TEXT NOT NULL,
     text TEXT NOT NULL,
+    thinking TEXT,
     model TEXT NOT NULL,
     finish TEXT NOT NULL,
     in_tokens INTEGER NOT NULL,
@@ -181,8 +182,9 @@ impl JobStore {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA_SQL)?;
         migrate_jobs_columns(&conn)?;
+        migrate_job_rows_columns(&conn)?;
         conn.execute(
-            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '3')",
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '4')",
             [],
         )?;
         Ok(Self { conn })
@@ -440,7 +442,7 @@ impl JobStore {
     fn load_rows(&self, job_name: &str) -> Result<Vec<JobRow>, CoreError> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT row_key, prompt, text, model, finish,
+            SELECT row_key, prompt, text, thinking, model, finish,
                    in_tokens, cached_tokens, think_tokens, out_tokens, tool_tokens,
                    usage_json, error_json, secs
             FROM job_rows
@@ -452,8 +454,8 @@ impl JobStore {
         let mut rows = Vec::new();
         let mapped = stmt.query_map(params![job_name], |row| {
             let row_key: String = row.get(0)?;
-            let usage_str: String = row.get(10)?;
-            let error_str: Option<String> = row.get(11)?;
+            let usage_str: String = row.get(11)?;
+            let error_str: Option<String> = row.get(12)?;
             let raw = serde_json::from_str(&usage_str).unwrap_or(serde_json::Value::Null);
             let error = error_str
                 .as_deref()
@@ -462,18 +464,19 @@ impl JobStore {
                 key: row_key,
                 prompt: row.get(1)?,
                 text: row.get(2)?,
-                model: row.get(3)?,
-                finish: row.get(4)?,
+                thinking: row.get(3)?,
+                model: row.get(4)?,
+                finish: row.get(5)?,
                 usage: TokenUsage {
-                    input: row.get(5)?,
-                    cached: row.get(6)?,
-                    thinking: row.get(7)?,
-                    output: row.get(8)?,
-                    tool: row.get(9)?,
+                    input: row.get(6)?,
+                    cached: row.get(7)?,
+                    thinking: row.get(8)?,
+                    output: row.get(9)?,
+                    tool: row.get(10)?,
                     raw,
                 },
                 error,
-                secs: row.get(12)?,
+                secs: row.get(13)?,
                 files: Vec::new(),
             })
         })?;
@@ -513,18 +516,27 @@ impl JobStore {
     }
 }
 
-fn migrate_jobs_columns(conn: &Connection) -> Result<(), CoreError> {
-    let mut stmt = conn.prepare("PRAGMA table_info(jobs)")?;
-    let mut has_file_paths = false;
+fn table_has_column(conn: &Connection, table: &str, target: &str) -> Result<bool, CoreError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
     for col in cols {
-        if col? == "file_paths_json" {
-            has_file_paths = true;
-            break;
+        if col? == target {
+            return Ok(true);
         }
     }
-    if !has_file_paths {
+    Ok(false)
+}
+
+fn migrate_jobs_columns(conn: &Connection) -> Result<(), CoreError> {
+    if !table_has_column(conn, "jobs", "file_paths_json")? {
         conn.execute("ALTER TABLE jobs ADD COLUMN file_paths_json TEXT", [])?;
+    }
+    Ok(())
+}
+
+fn migrate_job_rows_columns(conn: &Connection) -> Result<(), CoreError> {
+    if !table_has_column(conn, "job_rows", "thinking")? {
+        conn.execute("ALTER TABLE job_rows ADD COLUMN thinking TEXT", [])?;
     }
     Ok(())
 }
@@ -608,16 +620,17 @@ fn insert_job_rows(tx: &rusqlite::Transaction<'_>, job: &JobEntry) -> Result<(),
         tx.execute(
             r#"
             INSERT INTO job_rows (
-                job_name, row_key, prompt, text, model, finish,
+                job_name, row_key, prompt, text, thinking, model, finish,
                 in_tokens, cached_tokens, think_tokens, out_tokens, tool_tokens,
                 usage_json, error_json, secs
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             "#,
             params![
                 job.name,
                 row.key,
                 row.prompt,
                 row.text,
+                row.thinking,
                 row.model,
                 row.finish,
                 row.usage.input,
@@ -899,7 +912,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "3");
+        assert_eq!(version, "4");
         let legacy_job = store.get_job("batches/v1").unwrap().unwrap();
         assert!(legacy_job.file_paths.is_empty());
 
@@ -1046,6 +1059,7 @@ mod tests {
                 key: "prompt-1".to_string(),
                 prompt: prompt.to_string(),
                 text: "Antwort bleibt erhalten".to_string(),
+                thinking: None,
                 model: "gemini-4-carbon".to_string(),
                 finish: "STOP".to_string(),
                 usage: TokenUsage::default(),
@@ -1287,6 +1301,7 @@ mod tests {
             key: key.to_string(),
             prompt: format!("Frage {key}"),
             text: format!("Antwort {key}"),
+            thinking: None,
             model: "claude-sonnet-5-5".to_string(),
             finish: "STOP".to_string(),
             usage: TokenUsage {
@@ -1337,5 +1352,123 @@ mod tests {
         assert_eq!(loaded.rows[2].usage.raw, serde_json::Value::Null);
         assert_eq!(loaded.files, vec!["zuerst.pdf", "danach.csv"]);
         assert_eq!(loaded.system, "Systemanweisung im Wortlaut.");
+    }
+
+    #[test]
+    fn migrates_v3_database_without_thinking_and_roundtrips_live_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy-v3.sqlite");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3');
+                CREATE TABLE jobs (
+                    name TEXT PRIMARY KEY, provider TEXT NOT NULL, mode TEXT NOT NULL,
+                    label TEXT NOT NULL, model TEXT NOT NULL, files_json TEXT NOT NULL,
+                    file_paths_json TEXT, prompts_json TEXT NOT NULL, system_prompt TEXT NOT NULL,
+                    think TEXT NOT NULL, max_out INTEGER NOT NULL, cache_enabled INTEGER,
+                    code_enabled INTEGER, interactions_json TEXT, description TEXT,
+                    created TEXT NOT NULL, status TEXT NOT NULL, provider_state TEXT,
+                    api_model TEXT, error_json TEXT
+                );
+                CREATE TABLE job_rows (
+                    job_name TEXT NOT NULL, row_key TEXT NOT NULL, prompt TEXT NOT NULL,
+                    text TEXT NOT NULL, model TEXT NOT NULL, finish TEXT NOT NULL,
+                    in_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL,
+                    think_tokens INTEGER NOT NULL, out_tokens INTEGER NOT NULL,
+                    tool_tokens INTEGER NOT NULL, usage_json TEXT NOT NULL,
+                    error_json TEXT, secs INTEGER,
+                    PRIMARY KEY (job_name, row_key)
+                );
+                CREATE TABLE row_files (
+                    job_name TEXT NOT NULL, row_key TEXT NOT NULL, file_id TEXT NOT NULL,
+                    name TEXT, path TEXT, size INTEGER, error TEXT,
+                    PRIMARY KEY (job_name, row_key, file_id)
+                );
+                INSERT INTO jobs (
+                    name, provider, mode, label, model, files_json, prompts_json,
+                    system_prompt, think, max_out, created, status
+                ) VALUES (
+                    'batches/old-v3', 'Gemini', 'batch', 'Alt v3', 'gemini-4-carbon',
+                    '[]', '{"prompt-1":"Alt"}', '', 'high', 32768, '2026-12-20T10:00:00', 'succeeded'
+                );
+                INSERT INTO job_rows (
+                    job_name, row_key, prompt, text, model, finish,
+                    in_tokens, cached_tokens, think_tokens, out_tokens, tool_tokens, usage_json
+                ) VALUES (
+                    'batches/old-v3', 'prompt-1', 'Alt', 'Antwort alt', 'gemini-4-carbon', 'STOP',
+                    10, 0, 0, 5, 0, 'null'
+                );
+                "#,
+            )
+            .unwrap();
+        }
+
+        let store = JobStore::open(&db_path).unwrap();
+        let version: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "4");
+        let old = store.get_job("batches/old-v3").unwrap().unwrap();
+        assert_eq!(old.rows[0].text, "Antwort alt");
+        assert_eq!(old.rows[0].thinking, None);
+    }
+
+    #[test]
+    fn roundtrips_live_chat_rows_with_thinking_and_cancelled_finish() {
+        let mut store = JobStore::open_in_memory().unwrap();
+        let mut chat = make_search_job(
+            "live/chat-1",
+            "Live-Chat Test",
+            None,
+            vec!["doc.pdf"],
+            "Frage 1",
+            "2026-12-25T10:00:00",
+        );
+        chat.mode = ExecutionMode::LiveChat;
+        chat.prompts
+            .insert("prompt-2".to_string(), "Frage 2".to_string());
+        chat.rows = vec![
+            JobRow {
+                key: "prompt-1".to_string(),
+                prompt: "Frage 1".to_string(),
+                text: "Antwort 1".to_string(),
+                thinking: Some("Überlegung 1".to_string()),
+                model: "gemini-4-carbon".to_string(),
+                finish: "STOP".to_string(),
+                usage: TokenUsage::default(),
+                error: None,
+                secs: Some(2),
+                files: Vec::new(),
+            },
+            JobRow {
+                key: "prompt-2".to_string(),
+                prompt: "Frage 2".to_string(),
+                text: "Teilantwort".to_string(),
+                thinking: Some("Überlegung 2".to_string()),
+                model: "gemini-4-carbon".to_string(),
+                finish: "CANCELLED".to_string(),
+                usage: TokenUsage::default(),
+                error: None,
+                secs: Some(1),
+                files: Vec::new(),
+            },
+        ];
+        chat.status = JobStatus::Cancelled;
+        store.upsert_job(&chat).unwrap();
+
+        let loaded = store.get_job("live/chat-1").unwrap().unwrap();
+        assert_eq!(loaded.mode, ExecutionMode::LiveChat);
+        assert_eq!(loaded.rows.len(), 2);
+        assert_eq!(loaded.rows[0].thinking.as_deref(), Some("Überlegung 1"));
+        assert_eq!(loaded.rows[1].thinking.as_deref(), Some("Überlegung 2"));
+        assert_eq!(loaded.rows[1].finish, "CANCELLED");
     }
 }

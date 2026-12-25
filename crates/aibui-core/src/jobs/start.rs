@@ -113,7 +113,7 @@ fn validate_prompts(prompts_text: &str) -> Result<Vec<String>, CoreError> {
     Ok(prompts)
 }
 
-fn prepare_files(
+pub(crate) fn prepare_files(
     provider: Provider,
     raw_paths: &[String],
 ) -> Result<(Vec<String>, Vec<String>), CoreError> {

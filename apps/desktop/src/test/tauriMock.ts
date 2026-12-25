@@ -4,6 +4,7 @@ import type {
   JobEntry,
   JobEvent,
   KeyStatus,
+  LiveChatEvent,
   ModelItem,
   ModelPricingOverview,
   ProviderId,
@@ -70,6 +71,7 @@ export function defaultProviders(): ProviderSpec[] {
       supported_modes: ['batch', 'background', 'live_chat'],
       has_background: true,
       batch_ready: true,
+      live_chat_ready: true,
       supports_prompt_cache: false,
       supports_code_execution: true,
       code_execution_label: 'Bilder erzeugen lassen (Code-Ausführung / Matplotlib)',
@@ -86,6 +88,7 @@ export function defaultProviders(): ProviderSpec[] {
       supported_modes: ['batch', 'live_chat'],
       has_background: false,
       batch_ready: false,
+      live_chat_ready: true,
       supports_prompt_cache: false,
       supports_code_execution: false,
       code_execution_label: null,
@@ -102,6 +105,7 @@ export function defaultProviders(): ProviderSpec[] {
       supported_modes: ['batch', 'live_chat'],
       has_background: false,
       batch_ready: false,
+      live_chat_ready: true,
       supports_prompt_cache: true,
       supports_code_execution: true,
       code_execution_label: 'Dateien erzeugen lassen (Code-Ausführung)',
@@ -249,6 +253,7 @@ export interface SetupTauriOptions {
 export interface TauriMockController {
   calls: InvokeCall[];
   emitJobEvent: (payload: JobEvent) => void;
+  emitLiveChatEvent: (payload: LiveChatEvent) => void;
   setJobs: (next: JobEntry[]) => void;
   setDialogResult: (next: string | string[] | null) => void;
   setSaveDialogResult: (next: string | null) => void;
@@ -333,6 +338,14 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
       const id = nextListenerId++;
       for (const handler of handlers) {
         handler({ event: 'job-event', id, payload });
+      }
+    },
+    emitLiveChatEvent(payload: LiveChatEvent) {
+      const handlers = listeners.get('live-chat-event');
+      if (!handlers) return;
+      const id = nextListenerId++;
+      for (const handler of handlers) {
+        handler({ event: 'live-chat-event', id, payload });
       }
     },
     setJobs(next: JobEntry[]) {

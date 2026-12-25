@@ -2,11 +2,13 @@
   import { onMount } from 'svelte';
   import JobDetail, { type PollErrorInfo } from './lib/JobDetail.svelte';
   import JobList from './lib/JobList.svelte';
+  import LiveChatView from './lib/LiveChatView.svelte';
   import NewJobForm from './lib/NewJobForm.svelte';
   import SettingsPanel from './lib/SettingsPanel.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import {
     cancelJob,
+    cancelLiveChat,
     continueJobConversation,
     deleteApiKey,
     deleteJob,
@@ -14,14 +16,18 @@
     generateJobLabel,
     getApiKeyStatuses,
     getAppInfo,
+    getJob,
     getModelPricing,
     importLegacyJobs,
     listJobs,
     listModels,
     listProviders,
     onJobEvent,
+    onLiveChatEvent,
     pollJobNow,
+    prepareLiveChatFromRow,
     reuseJobInputs,
+    sendLiveChatMessage,
     setApiKey,
     startJob,
     updateJobDetails,
@@ -31,6 +37,8 @@
     type JobEntry,
     type JobEvent,
     type KeyStatus,
+    type LiveChatEvent,
+    type LiveChatSeed,
     type ModelItem,
     type ModelPricingOverview,
     type ProviderId,
@@ -50,6 +58,18 @@
     type StatusMessage,
   } from './lib/jobState';
   import {
+    applyLiveChatEvent,
+    bindStartedTurn,
+    emptyLiveChatSnapshot,
+    failPendingTurn,
+    replayLiveChatEvents,
+    startPendingTurn,
+    toSeedTurns,
+    turnsFromJob,
+    turnsFromSeed,
+    type LiveChatSnapshot,
+  } from './lib/liveChatState';
+  import {
     DEFAULT_NAME_MODEL,
     NAME_SOURCE_CHARS,
     NAME_THINK_LEVELS,
@@ -58,13 +78,14 @@
   } from './lib/naming';
   import { basenameOf } from './lib/status';
 
-  type TabId = 'new' | 'jobs' | 'settings';
+  type TabId = 'new' | 'live_chat' | 'jobs' | 'settings';
 
   let activeTab = $state<TabId>('new');
   let appInfo = $state<AppInfo | null>(null);
   let providers = $state<ProviderSpec[]>([]);
   let selectedProvider = $state<ProviderId>('gemini');
   let selectedMode = $state<ExecutionMode>('batch');
+  let lastBatchMode = $state<'batch' | 'background'>('batch');
   let models = $state<ModelItem[]>([]);
   let selectedModel = $state('');
   let pricing = $state<ModelPricingOverview | null>(null);
@@ -101,6 +122,12 @@
   let selectedJobName = $state<string>(DEMO_JOB.name);
   let jobActionBusy = $state(false);
   let jobActionMessage = $state<StatusMessage | null>(null);
+
+  // Live-Chat-Zustand
+  let liveChat = $state<LiveChatSnapshot>(emptyLiveChatSnapshot());
+  let liveChatDraft = $state('');
+  let awaitingLiveStart = false;
+  let pendingLiveEvents: LiveChatEvent[] = [];
 
   // Tab „Import & Einstellungen“
   let settingsMessage = $state<SettingsNotice | null>(null);
@@ -249,6 +276,30 @@
     }
   }
 
+  function handleLiveChatEvent(event: LiveChatEvent) {
+    if (awaitingLiveStart) {
+      pendingLiveEvents.push(event);
+      return;
+    }
+    liveChat = applyLiveChatEvent(liveChat, event);
+  }
+
+  async function subscribeEvents(isDisposed: () => boolean): Promise<(() => void) | undefined> {
+    const [stopJobs, stopChat] = await Promise.all([
+      onJobEvent((event) => void handleJobEvent(event)),
+      onLiveChatEvent(handleLiveChatEvent),
+    ]);
+    const stopAll = () => {
+      stopJobs();
+      stopChat();
+    };
+    if (isDisposed()) {
+      stopAll();
+      return undefined;
+    }
+    return stopAll;
+  }
+
   async function loadInitialData(isDisposed: () => boolean): Promise<(() => void) | undefined> {
     const [info, specs, keys] = await Promise.all([
       getAppInfo(),
@@ -261,14 +312,7 @@
     keyStatuses = keys;
     await refreshProviderData(selectedProvider);
     await refreshJobs();
-    const stop = await onJobEvent((event) => {
-      void handleJobEvent(event);
-    });
-    if (isDisposed()) {
-      stop();
-      return undefined;
-    }
-    return stop;
+    return subscribeEvents(isDisposed);
   }
 
   onMount(() => {
@@ -288,6 +332,10 @@
   async function onProviderChange(provider: ProviderId) {
     selectedProvider = provider;
     submitStatus = null;
+    if (liveChat.sessionId && !liveChat.streaming) {
+      liveChat = emptyLiveChatSnapshot();
+      jobLabel = '';
+    }
     await refreshProviderData(provider);
   }
 
@@ -301,7 +349,31 @@
 
   function onModeChange(mode: ExecutionMode) {
     selectedMode = mode;
+    if (mode === 'live_chat') {
+      activeTab = 'live_chat';
+    } else {
+      lastBatchMode = mode;
+      if (activeTab === 'live_chat') activeTab = 'new';
+    }
     applyMaxOutputTokens(currentProvider ?? undefined, mode);
+  }
+
+  function enterLiveChatTab() {
+    if (selectedMode === 'live_chat') return;
+    selectedMode = 'live_chat';
+    applyMaxOutputTokens(currentProvider ?? undefined, 'live_chat');
+  }
+
+  function leaveLiveChatToNew() {
+    if (selectedMode !== 'live_chat') return;
+    selectedMode = currentProvider?.has_background ? lastBatchMode : 'batch';
+    applyMaxOutputTokens(currentProvider ?? undefined, selectedMode);
+  }
+
+  function selectTab(tab: TabId) {
+    activeTab = tab;
+    if (tab === 'live_chat') enterLiveChatTab();
+    if (tab === 'new') leaveLiveChatToNew();
   }
 
   async function onFilesChange(next: string[]) {
@@ -345,18 +417,22 @@
     }
   }
 
-  async function applyReusedInputs(reused: ReusedInputs) {
-    selectedProvider = reused.provider;
-    await refreshProviderData(reused.provider, false);
-    selectedMode = reused.mode;
-    if (reused.model && !models.some((m) => m.name === reused.model)) {
+  async function syncProviderAndModel(provider: ProviderId, modelName: string) {
+    selectedProvider = provider;
+    await refreshProviderData(provider, false);
+    if (modelName && !models.some((m) => m.name === modelName)) {
       models = [
         ...models,
-        { name: reused.model, best: false, custom: true, efforts: [], default_effort: null },
+        { name: modelName, best: false, custom: true, efforts: [], default_effort: null },
       ];
     }
-    selectedModel = reused.model || selectedModel;
-    pricing = selectedModel ? await getModelPricing(reused.provider, selectedModel) : null;
+    selectedModel = modelName || selectedModel;
+    pricing = selectedModel ? await getModelPricing(provider, selectedModel) : null;
+  }
+
+  async function applyReusedInputs(reused: ReusedInputs) {
+    await syncProviderAndModel(reused.provider, reused.model);
+    selectedMode = reused.mode === 'live_chat' ? 'batch' : reused.mode;
     selectedEffort = reused.think || defaultEffortForModel(models, selectedModel);
     maxOutputTokens = reused.max_out;
     systemPrompt = reused.system;
@@ -368,6 +444,101 @@
     jobLabel = '';
     submitStatus = { kind: 'ok', text: reused.note };
     activeTab = 'new';
+  }
+
+  async function applyLiveChatSeed(seed: LiveChatSeed) {
+    await syncProviderAndModel(seed.provider, seed.model);
+    selectedMode = 'live_chat';
+    selectedEffort = seed.think || defaultEffortForModel(models, selectedModel);
+    maxOutputTokens = seed.max_out;
+    systemPrompt = seed.system;
+    jobLabel = seed.label;
+    selectedFiles = seed.file_paths;
+    fileProblems = await validateFiles(seed.provider, seed.file_paths.map(basenameOf));
+    liveChat = {
+      sessionId: null,
+      turns: turnsFromSeed(seed),
+      streaming: false,
+      progress: '',
+      notice: { kind: 'ok', text: seed.note },
+    };
+    liveChatDraft = '';
+    activeTab = 'live_chat';
+  }
+
+  async function openLiveChatJob(entry: JobEntry) {
+    await syncProviderAndModel(entry.provider, entry.model);
+    selectedMode = 'live_chat';
+    selectedEffort = entry.think || defaultEffortForModel(models, selectedModel);
+    maxOutputTokens = entry.max_out || defaultMaxOutputTokens(currentProvider ?? undefined, 'live_chat') || 32768;
+    systemPrompt = entry.system;
+    jobLabel = entry.label;
+    selectedFiles = entry.file_paths;
+    fileProblems = await validateFiles(entry.provider, entry.file_paths.map(basenameOf));
+    liveChat = {
+      sessionId: entry.name,
+      turns: turnsFromJob(entry),
+      streaming: false,
+      progress: '',
+      notice: null,
+    };
+    liveChatDraft = '';
+    activeTab = 'live_chat';
+  }
+
+  function flushPendingLiveEvents(pendingKey: string, sessionId: string, rowKey: string) {
+    const queued = pendingLiveEvents;
+    awaitingLiveStart = false;
+    pendingLiveEvents = [];
+    const bound = bindStartedTurn(liveChat, pendingKey, sessionId, rowKey);
+    liveChat = replayLiveChatEvents(bound, queued);
+  }
+
+  async function onSendLiveChat() {
+    const prompt = liveChatDraft.trim();
+    if (!prompt || liveChat.streaming) return;
+    const pendingKey = `pending-${liveChat.turns.length + 1}`;
+    const seedTurns = liveChat.sessionId ? [] : toSeedTurns(liveChat.turns);
+    liveChatDraft = '';
+    awaitingLiveStart = true;
+    pendingLiveEvents = [];
+    liveChat = startPendingTurn(liveChat, pendingKey, prompt, selectedModel);
+    try {
+      const started = await sendLiveChatMessage({
+        session_id: liveChat.sessionId,
+        provider: selectedProvider,
+        model: selectedModel,
+        label: jobLabel,
+        system: systemPrompt,
+        file_paths: selectedFiles,
+        think: selectedEffort,
+        max_out: Number(maxOutputTokens),
+        seed_turns: seedTurns,
+        prompt,
+      });
+      flushPendingLiveEvents(pendingKey, started.session_id, started.row_key);
+      await refreshJobs();
+    } catch (err) {
+      awaitingLiveStart = false;
+      pendingLiveEvents = [];
+      liveChat = failPendingTurn(liveChat, pendingKey, String(err));
+      liveChatDraft = prompt;
+    }
+  }
+
+  async function onCancelLiveChat() {
+    if (!liveChat.sessionId) return;
+    try {
+      await cancelLiveChat(liveChat.sessionId);
+    } catch (err) {
+      liveChat = { ...liveChat, notice: { kind: 'err', text: String(err) } };
+    }
+  }
+
+  function onNewLiveChat() {
+    liveChat = emptyLiveChatSnapshot();
+    liveChatDraft = '';
+    jobLabel = '';
   }
 
   async function runJobAction(action: () => Promise<void>, errorKind: 'err' | 'warn' = 'err') {
@@ -413,6 +584,16 @@
   const onContinueJob = (name: string, rowKey: string) =>
     runJobAction(async () => {
       await applyReusedInputs(await continueJobConversation(name, rowKey));
+    });
+
+  const onStartLiveChatFromRow = (name: string, rowKey: string) =>
+    runJobAction(async () => {
+      await applyLiveChatSeed(await prepareLiveChatFromRow(name, rowKey));
+    });
+
+  const onOpenLiveChatSession = (name: string) =>
+    runJobAction(async () => {
+      await openLiveChatJob(await getJob(name));
     });
 
   const onUpdateJobDetails = (name: string, label: string, description: string) =>
@@ -520,21 +701,28 @@
         <button
           type="button"
           class={['tab-btn', { active: activeTab === 'new' }]}
-          onclick={() => (activeTab = 'new')}
+          onclick={() => selectTab('new')}
         >
           Neue Anfrage
         </button>
         <button
           type="button"
+          class={['tab-btn', { active: activeTab === 'live_chat' }]}
+          onclick={() => selectTab('live_chat')}
+        >
+          Live-Chat
+        </button>
+        <button
+          type="button"
           class={['tab-btn', { active: activeTab === 'jobs' }]}
-          onclick={() => (activeTab = 'jobs')}
+          onclick={() => selectTab('jobs')}
         >
           Jobs & Ergebnisse
         </button>
         <button
           type="button"
           class={['tab-btn', { active: activeTab === 'settings' }]}
-          onclick={() => (activeTab = 'settings')}
+          onclick={() => selectTab('settings')}
         >
           Import & Einstellungen
         </button>
@@ -546,7 +734,12 @@
       </div>
     </header>
 
-    <section class={['content', { 'content-jobs': activeTab === 'jobs' }]}>
+    <section
+      class={[
+        'content',
+        { 'content-jobs': activeTab === 'jobs', 'content-live-chat': activeTab === 'live_chat' },
+      ]}
+    >
       {#if appInfo && appInfo.price_problems.length > 0}
         <div class="notice warn">
           <strong>Hinweise zu <code>prices.toml</code>:</strong>
@@ -584,6 +777,26 @@
           {onFilesChange}
           {onStartJob}
         />
+      {:else if activeTab === 'live_chat'}
+        <LiveChatView
+          {selectedProvider}
+          {currentProvider}
+          {currentModel}
+          {currentKeyStatus}
+          {selectedFiles}
+          {fileProblems}
+          effortsAsOf={appInfo?.efforts_as_of ?? '18.12.2026'}
+          snapshot={liveChat}
+          bind:chatLabel={jobLabel}
+          bind:systemPrompt
+          bind:selectedEffort
+          bind:maxOutputTokens
+          bind:draftMessage={liveChatDraft}
+          {onFilesChange}
+          onSend={onSendLiveChat}
+          onCancel={onCancelLiveChat}
+          onNewChat={onNewLiveChat}
+        />
       {:else if activeTab === 'jobs'}
         <div class="jobs-layout">
           <JobList
@@ -615,6 +828,8 @@
                 onPollNow={onPollJobNow}
                 onReuse={onReuseJob}
                 onContinue={onContinueJob}
+                onStartLiveChat={onStartLiveChatFromRow}
+                onOpenLiveChat={onOpenLiveChatSession}
                 onUpdateDetails={onUpdateJobDetails}
                 onGenerateLabel={onGenerateJobLabel}
                 onExportMarkdown={onExportJobMarkdown}

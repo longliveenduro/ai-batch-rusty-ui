@@ -22,8 +22,8 @@ use crate::naming::{
     normalize_label_input, resolve_auto_name_config,
 };
 use crate::provider::{
-    BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, Provider, UploadedFile,
-    classify_file,
+    BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, ExecutionMode, Provider,
+    UploadedFile, classify_file,
 };
 use crate::records::{JobEntry, JobStatus, keyed_prompts, ordered_prompts, sort_rows};
 use crate::storage::JobStore;
@@ -392,7 +392,7 @@ impl JobRunner {
         let Some(entry) = self.lock_store()?.get_job(name)? else {
             return Ok(());
         };
-        if entry.status != JobStatus::Running {
+        if entry.status != JobStatus::Running || entry.mode == ExecutionMode::LiveChat {
             return Ok(());
         }
         let provider = match self.create_provider(entry.provider).await {
@@ -489,7 +489,8 @@ impl JobRunner {
         entry: &JobEntry,
         cached: &mut HashMap<Provider, Result<Arc<dyn BatchProvider>, CoreError>>,
     ) {
-        if self.error_count(&entry.name) >= MAX_POLL_ERRORS {
+        if self.error_count(&entry.name) >= MAX_POLL_ERRORS || entry.mode == ExecutionMode::LiveChat
+        {
             return;
         }
         if let std::collections::hash_map::Entry::Vacant(slot) = cached.entry(entry.provider) {
@@ -527,6 +528,11 @@ impl JobRunner {
             .lock_store()?
             .get_job(name)?
             .ok_or_else(|| CoreError::Validation(format!("Job „{name}“ wurde nicht gefunden.")))?;
+        if entry.mode == ExecutionMode::LiveChat {
+            return Err(CoreError::Validation(
+                "Live-Chats werden direkt in der Chat-Ansicht abgebrochen.".to_string(),
+            ));
+        }
         if entry.status != JobStatus::Running {
             return Err(CoreError::Validation(
                 "Nur laufende Jobs können abgebrochen werden.".to_string(),

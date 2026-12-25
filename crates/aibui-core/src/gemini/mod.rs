@@ -274,7 +274,7 @@ fn validate_start_request(request: &BatchStartRequest) -> Result<(), CoreError> 
 }
 
 /// Kleiner Adapter von `Arc<dyn FileCacheStore>` auf `FileCacheStore` für `get_or_upload_file`.
-struct SharedCacheRef(Arc<dyn FileCacheStore>);
+pub(crate) struct SharedCacheRef(pub(crate) Arc<dyn FileCacheStore>);
 
 impl FileCacheStore for SharedCacheRef {
     fn get_cached_file(

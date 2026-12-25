@@ -105,4 +105,19 @@ describe('MarkdownView', () => {
     expect(container.querySelector('.katex')).not.toBeNull();
     expect(container.textContent).toContain('$5 bis $10');
   });
+
+  it('rendert ungeschlossene Code-Blöcke während streaming=true und verzögert Mermaid bis streaming=false', async () => {
+    renderMermaidMock.mockResolvedValue('<svg data-test="delayed-mmd"><text>OK</text></svg>');
+    const md = '```rust\nlet x = 1;\n```\n\n```mermaid\nflowchart LR\n  A --> B\n```';
+    const { container, rerender } = render(MarkdownView, { markdown: md, streaming: true });
+
+    expect(container.querySelector('.code-box code.language-rust')).not.toBeNull();
+    expect(renderMermaidMock).not.toHaveBeenCalled();
+
+    await rerender({ markdown: md, streaming: false });
+    await waitFor(() => {
+      expect(renderMermaidMock).toHaveBeenCalledTimes(1);
+    });
+    expect(container.querySelector('svg[data-test="delayed-mmd"]')).not.toBeNull();
+  });
 });

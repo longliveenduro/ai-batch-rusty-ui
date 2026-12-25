@@ -117,6 +117,7 @@ fn parse_row(value: &Value) -> Option<JobRow> {
         key,
         prompt: opt_string(obj, "prompt").unwrap_or_default(),
         text: opt_string(obj, "text").unwrap_or_default(),
+        thinking: opt_string(obj, "thinking"),
         model: opt_string(obj, "model").unwrap_or_else(|| "unbekannt".to_string()),
         finish: opt_string(obj, "finish").unwrap_or_default(),
         usage,

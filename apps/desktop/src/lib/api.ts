@@ -30,6 +30,7 @@ export interface ProviderSpec {
   supported_modes: ExecutionMode[];
   has_background: boolean;
   batch_ready: boolean;
+  live_chat_ready: boolean;
   supports_prompt_cache: boolean;
   supports_code_execution: boolean;
   code_execution_label: string | null;
@@ -109,6 +110,7 @@ export interface JobRow {
   key: string;
   prompt: string;
   text: string;
+  thinking?: string | null;
   model: string;
   finish: string;
   finish_notice: FinishNotice | null;
@@ -192,6 +194,52 @@ export type JobEvent =
     }
   | { kind: 'removed'; name: string };
 
+export interface LiveChatSeedTurn {
+  prompt: string;
+  text: string;
+  thinking: string | null;
+  model: string;
+}
+
+export interface LiveChatSeed {
+  provider: ProviderId;
+  model: string;
+  label: string;
+  system: string;
+  think: string;
+  max_out: number;
+  file_paths: string[];
+  missing_files: string[];
+  turns: LiveChatSeedTurn[];
+  note: string;
+}
+
+export interface SendLiveChatRequest {
+  session_id: string | null;
+  provider: ProviderId;
+  model: string;
+  label: string;
+  system: string;
+  file_paths: string[];
+  think: string;
+  max_out: number;
+  seed_turns: LiveChatSeedTurn[];
+  prompt: string;
+}
+
+export interface StartedLiveChatTurn {
+  session_id: string;
+  row_key: string;
+}
+
+export type LiveChatEvent =
+  | { kind: 'progress'; session_id: string; step: string }
+  | { kind: 'thinking_delta'; session_id: string; row_key: string; text: string }
+  | { kind: 'text_delta'; session_id: string; row_key: string; text: string }
+  | { kind: 'completed'; session_id: string; row_key: string; row: JobRow }
+  | { kind: 'cancelled'; session_id: string; row_key: string; row: JobRow }
+  | { kind: 'failed'; session_id: string; row_key: string; row: JobRow; message: string };
+
 export interface ImportReport {
   imported: number;
   updated: number;
@@ -213,6 +261,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supported_modes: ['batch', 'background', 'live_chat'],
     has_background: true,
     batch_ready: true,
+    live_chat_ready: true,
     supports_prompt_cache: false,
     supports_code_execution: true,
     code_execution_label: 'Bilder erzeugen lassen (Code-Ausführung / Matplotlib)',
@@ -229,6 +278,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supported_modes: ['batch', 'live_chat'],
     has_background: false,
     batch_ready: false,
+    live_chat_ready: true,
     supports_prompt_cache: false,
     supports_code_execution: false,
     code_execution_label: null,
@@ -245,6 +295,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supported_modes: ['batch', 'live_chat'],
     has_background: false,
     batch_ready: false,
+    live_chat_ready: true,
     supports_prompt_cache: true,
     supports_code_execution: true,
     code_execution_label: 'Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)',
@@ -576,4 +627,46 @@ export async function onJobEvent(callback: (event: JobEvent) => void): Promise<U
     return () => {};
   }
   return listen<JobEvent>('job-event', (event) => callback(event.payload));
+}
+
+export async function sendLiveChatMessage(
+  request: SendLiveChatRequest,
+): Promise<StartedLiveChatTurn> {
+  if (isTauriRuntime()) {
+    return invoke<StartedLiveChatTurn>('send_live_chat_message', { request });
+  }
+  throw new Error('Live-Chat ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function cancelLiveChat(sessionId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>('cancel_live_chat', { sessionId });
+  }
+  throw new Error('Live-Chat-Abbruch ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function prepareLiveChatFromRow(
+  name: string,
+  rowKey: string,
+): Promise<LiveChatSeed> {
+  if (isTauriRuntime()) {
+    return invoke<LiveChatSeed>('prepare_live_chat_from_row', { name, rowKey });
+  }
+  throw new Error('Live-Chat aus Batch-Antwort ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function getJob(name: string): Promise<JobEntry> {
+  if (isTauriRuntime()) {
+    return invoke<JobEntry>('get_job', { name });
+  }
+  throw new Error('Laden einzelner Einträge ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function onLiveChatEvent(
+  callback: (event: LiveChatEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<LiveChatEvent>('live-chat-event', (event) => callback(event.payload));
 }

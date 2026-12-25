@@ -1,0 +1,96 @@
+<script lang="ts">
+  import MarkdownView from './MarkdownView.svelte';
+  import { copyToClipboard } from './clipboard';
+  import { formatDuration, formatInteger } from './format';
+  import type { LiveChatTurn } from './liveChatState';
+  import { markdownToPlainText } from './plaintext';
+
+  let { turn }: { turn: LiveChatTurn } = $props();
+
+  let copyLabel = $state('Als Text kopieren');
+  let thinkingOpen = $state(false);
+
+  const hasThinking = $derived(turn.thinking.trim().length > 0);
+  const isOnlyThinking = $derived(turn.streaming && hasThinking && !turn.text);
+  const isCancelled = $derived(turn.finish === 'CANCELLED');
+  const showFooter = $derived(!turn.streaming && (turn.usage !== null || turn.secs !== null));
+
+  $effect(() => {
+    if (isOnlyThinking) {
+      thinkingOpen = true;
+    }
+  });
+
+  async function onCopyPlain() {
+    const ok = await copyToClipboard(markdownToPlainText(turn.text));
+    copyLabel = ok ? 'Kopiert ✓' : 'Fehler';
+    setTimeout(() => {
+      copyLabel = 'Als Text kopieren';
+    }, 1600);
+  }
+</script>
+
+<article class="chat-turn" data-turn-key={turn.key}>
+  <div class="chat-bubble-user">
+    <div class="chat-role">Du · {turn.key}</div>
+    <div class="chat-user-text">{turn.prompt}</div>
+  </div>
+
+  <div class="chat-bubble-assistant">
+    <div class="chat-assistant-head">
+      <div class="row" style="gap: 8px;">
+        <span class="chat-role">{turn.model || 'Assistent'}</span>
+        {#if turn.streaming}
+          <span class="badge accent">{isOnlyThinking ? 'Denkt …' : 'Streamt …'}</span>
+        {:else if isCancelled}
+          <span class="badge warn">Abgebrochen</span>
+        {/if}
+      </div>
+      {#if turn.text.trim() && !turn.streaming}
+        <button type="button" class="copy-btn" onclick={onCopyPlain}>
+          {copyLabel}
+        </button>
+      {/if}
+    </div>
+
+    {#if hasThinking}
+      <details class="thinking-box" bind:open={thinkingOpen}>
+        <summary class="thinking-summary">
+          <span class="details-title">Denkprozess</span>
+          <span class="muted">{formatInteger(turn.thinking.length)} Zeichen</span>
+        </summary>
+        <div class="thinking-body">{turn.thinking}</div>
+      </details>
+    {/if}
+
+    {#if turn.text}
+      <MarkdownView markdown={turn.text} streaming={turn.streaming} />
+    {:else if turn.streaming && !hasThinking}
+      <p class="muted" style="margin: 0;">Warte auf Antwort …</p>
+    {/if}
+
+    {#if isCancelled}
+      <div class="notice warn" style="margin-top: 8px;">
+        Die Antwort wurde abgebrochen und enthält den Stand bis zum Abbruch.
+      </div>
+    {/if}
+
+    {#if turn.error}
+      <div class="notice err" style="margin-top: 8px;">
+        {turn.error}
+      </div>
+    {/if}
+
+    {#if showFooter}
+      <p class="muted chat-turn-meta">
+        {#if turn.usage}
+          Token: In {formatInteger(turn.usage.input)} · Cache {formatInteger(turn.usage.cached)} ·
+          Denk {formatInteger(turn.usage.thinking)} · Out {formatInteger(turn.usage.output)}
+        {/if}
+        {#if turn.secs !== null}
+          {turn.usage ? ' · ' : ''}Dauer {formatDuration(turn.secs)}
+        {/if}
+      </p>
+    {/if}
+  </div>
+</article>
