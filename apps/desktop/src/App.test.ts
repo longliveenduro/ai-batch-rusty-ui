@@ -1420,4 +1420,127 @@ describe('App – Live-Chat (Tab-Sync, Streaming, Abbruch & Batch-Übergabe)', (
     await user.click(await screen.findByRole('button', { name: 'Live-Chat starten' }));
     expect(await screen.findByText(/Denktiefe: high · Code-Ausführung/)).toBeInTheDocument();
   });
+
+  it('lädt fehlgeschlagene Claude-Artefakte im Live-Chat und in „Jobs & Ergebnisse“ synchron nach', async () => {
+    const user = userEvent.setup();
+    const failedImg = {
+      id: 'f-img',
+      name: 'plot.png',
+      path: null,
+      size: null,
+      error: 'HTTP 500: Timeout',
+    };
+    const failedPdf = {
+      id: 'f-pdf',
+      name: 'bericht.pdf',
+      path: null,
+      size: null,
+      error: 'HTTP 500: Kurzzeitfehler',
+    };
+    const sibling = {
+      id: 'f-sib',
+      name: 'notiz.txt',
+      path: 'artifacts/live/cl-retry/prompt-1/f-sib/notiz.txt',
+      size: 12,
+      error: null,
+    };
+    const healedImg = {
+      id: 'f-img',
+      name: 'plot.png',
+      path: 'artifacts/live/cl-retry/prompt-1/f-img/plot.png',
+      size: 2048,
+      error: null,
+    };
+    const healedPdf = {
+      id: 'f-pdf',
+      name: 'bericht.pdf',
+      path: 'artifacts/live/cl-retry/prompt-1/f-pdf/bericht.pdf',
+      size: 4096,
+      error: null,
+    };
+    const savedClaude = makeJobEntry({
+      name: 'live/cl-retry',
+      provider: 'claude',
+      mode: 'live_chat',
+      model: 'claude-fable-5-2',
+      label: 'Claude Retry Chat',
+      cache: true,
+      code: true,
+      rows: [
+        {
+          key: 'prompt-1',
+          prompt: 'Erstelle Dateien',
+          text: 'Antwort bleibt gleich.',
+          thinking: null,
+          model: 'claude-fable-5-2',
+          finish: 'STOP',
+          finish_notice: null,
+          usage: { input: 50, cached: 0, thinking: 0, output: 10, tool: 0 },
+          error: null,
+          secs: 2,
+          files: [failedImg, failedPdf, sibling],
+        },
+      ],
+    });
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: () => 'blob:app-retry-img',
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: () => {},
+    });
+    try {
+      const tauri = setupTauriMocks({
+        keyStatuses: defaultKeyStatuses({ claude: true }),
+        jobs: [savedClaude],
+        onInvoke(cmd, args) {
+          if (cmd === 'get_job' && args?.name === 'live/cl-retry') return savedClaude;
+          if (cmd === 'retry_artifact_download' && args?.fileId === 'f-img') return healedImg;
+          if (cmd === 'retry_artifact_download' && args?.fileId === 'f-pdf') return healedPdf;
+          if (cmd === 'read_artifact_preview' && args?.fileId === 'f-img') {
+            return {
+              name: 'plot.png',
+              kind: 'image',
+              mime_type: 'image/png',
+              size: 3,
+              data_base64: btoa('PNG'),
+            };
+          }
+          return undefined;
+        },
+      });
+      render(App);
+
+      await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+      await user.click(await screen.findByRole('button', { name: 'Im Live-Chat öffnen' }));
+      expect(await screen.findByText('Antwort bleibt gleich.')).toBeInTheDocument();
+
+      const retryBtns = screen.getAllByRole('button', { name: 'Erneut herunterladen' });
+      expect(retryBtns).toHaveLength(2);
+      await user.click(retryBtns[0]);
+      expect(await screen.findByRole('img', { name: 'plot.png' })).toHaveAttribute(
+        'src',
+        'blob:app-retry-img',
+      );
+      expect(screen.getByText('notiz.txt')).toBeInTheDocument();
+      expect(screen.getByText('Antwort bleibt gleich.')).toBeInTheDocument();
+
+      // Synchron in „Jobs & Ergebnisse“ sichtbar; dort PDF nachladen
+      await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+      expect(await screen.findByRole('img', { name: 'plot.png' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Erneut herunterladen' }));
+      expect(await screen.findByRole('button', { name: 'Schnellansicht' })).toBeEnabled();
+
+      // Synchron zurück im Live-Chat sichtbar
+      await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+      expect(await screen.findByRole('button', { name: 'Schnellansicht' })).toBeEnabled();
+      expect(tauri.calls.filter((c) => c.cmd === 'retry_artifact_download')).toHaveLength(2);
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: origCreate });
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: origRevoke });
+    }
+  });
 });

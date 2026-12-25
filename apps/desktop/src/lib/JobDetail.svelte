@@ -4,7 +4,7 @@
   import JobMetaBar from './JobMetaBar.svelte';
   import JobRequestDetails from './JobRequestDetails.svelte';
   import JobRowCard from './JobRowCard.svelte';
-  import type { JobEntry } from './api';
+  import type { JobEntry, RowFile } from './api';
   import { formatJobError } from './status';
 
   export interface PollErrorInfo {
@@ -31,6 +31,7 @@
     onUpdateDetails,
     onGenerateLabel,
     onExportMarkdown,
+    onArtifactUpdated,
   }: {
     job: JobEntry;
     isDemo: boolean;
@@ -49,6 +50,7 @@
     onUpdateDetails: (name: string, label: string, description: string) => void;
     onGenerateLabel: (name: string) => void;
     onExportMarkdown: (name: string, fileStem: string) => void;
+    onArtifactUpdated?: (jobName: string, rowKey: string, file: RowFile) => void;
   } = $props();
 
   let confirmingDelete = $state(false);
@@ -195,6 +197,8 @@
 {#each job.rows as row (`${job.name}:${row.key}`)}
   <JobRowCard
     jobName={job.name}
+    provider={job.provider}
+    canRetryArtifacts={job.provider === 'claude' && job.status !== 'submitting' && job.status !== 'running'}
     {row}
     fallbackPrompt={job.prompts[row.key] ?? ''}
     rowUsd={job.rows_usd[row.key]}
@@ -202,5 +206,6 @@
     {actionBusy}
     onContinue={(rowKey) => onContinue(job.name, rowKey)}
     onStartLiveChat={(rowKey) => onStartLiveChat(job.name, rowKey)}
+    onArtifactUpdated={(file) => onArtifactUpdated?.(job.name, row.key, file)}
   />
 {/each}

@@ -19,8 +19,8 @@ use aibui_core::{
     JobRow, JobRunner, JobStatus, JobStore, LabelChoice, LiveChatEvent, LiveChatEventSink,
     LiveChatMessage, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest, LiveChatRole,
     LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
-    RetryLiveChatRequest, SendLiveChatRequest, SharedJobStoreCache, TokenUsage, UploadedFile,
-    choose_label, estimate_run_cost, live_chat_seed_from_job,
+    RetryLiveChatRequest, RowFile, SendLiveChatRequest, SharedJobStoreCache, TokenUsage,
+    UploadedFile, choose_label, estimate_run_cost, live_chat_seed_from_job,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -301,6 +301,7 @@ impl ProviderFactory for RecordingBatchFactory {
 }
 
 struct RunnerHarness {
+    _tmp: tempfile::TempDir,
     runner: Arc<LiveChatRunner>,
     store: Arc<Mutex<JobStore>>,
     state: Arc<Mutex<FakeLiveChatState>>,
@@ -310,6 +311,7 @@ struct RunnerHarness {
 }
 
 fn make_runner(provider: Provider, behaviors: Vec<FakeStreamBehavior>) -> RunnerHarness {
+    let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
     let state = Arc::new(Mutex::new(FakeLiveChatState {
         behaviors: VecDeque::from(behaviors),
@@ -332,8 +334,10 @@ fn make_runner(provider: Provider, behaviors: Vec<FakeStreamBehavior>) -> Runner
         Arc::clone(&factory) as Arc<dyn LiveChatProviderFactory>,
         job_sink.clone(),
         chat_sink.clone(),
+        ArtifactStore::new(tmp.path()),
     ));
     RunnerHarness {
+        _tmp: tmp,
         runner,
         store,
         state,
@@ -2333,4 +2337,416 @@ async fn runner_persists_provider_flags_retry_and_legacy_compat() {
     assert_eq!(oa_saved.cache, None);
     assert_eq!(oa_saved.code, None);
     assert_eq!(oa_saved.rows.len(), 2);
+}
+
+struct CountingProviderFactory {
+    provider: Option<Arc<dyn LiveChatProvider>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl LiveChatProviderFactory for CountingProviderFactory {
+    fn create_live_chat(
+        &self,
+        _provider: Provider,
+    ) -> Result<Arc<dyn LiveChatProvider>, CoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.provider
+            .clone()
+            .ok_or_else(|| CoreError::Validation("Claude-API-Key fehlt.".to_string()))
+    }
+}
+
+fn make_claude_retry_runner(
+    base_url: Option<String>,
+    secret: &str,
+    data_dir: &Path,
+) -> (
+    Arc<LiveChatRunner>,
+    Arc<Mutex<JobStore>>,
+    Arc<RecordingJobSink>,
+    Arc<AtomicUsize>,
+) {
+    let provider: Option<Arc<dyn LiveChatProvider>> = base_url.map(|url| {
+        Arc::new(
+            ClaudeLiveChatProvider::with_config(
+                secret,
+                ClaudeLiveChatConfig {
+                    base_url: url,
+                    http: HttpClientConfig::quick().without_ipv4_first(),
+                    streaming_http: HttpClientConfig::streaming().without_ipv4_first(),
+                },
+                make_cache(),
+                data_dir,
+            )
+            .unwrap(),
+        ) as Arc<dyn LiveChatProvider>
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
+    let job_sink = Arc::new(RecordingJobSink::default());
+    let runner = Arc::new(LiveChatRunner::new(
+        Arc::clone(&store),
+        Arc::new(CountingProviderFactory {
+            provider,
+            calls: Arc::clone(&calls),
+        }),
+        job_sink.clone(),
+        Arc::new(RecordingChatSink::default()),
+        ArtifactStore::new(data_dir),
+    ));
+    (runner, store, job_sink, calls)
+}
+
+fn claude_retry_entry(name: &str, provider: Provider, files: Vec<RowFile>) -> JobEntry {
+    JobEntry {
+        name: name.to_string(),
+        provider,
+        mode: ExecutionMode::LiveChat,
+        label: "Artefakt-Retry".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+        files: Vec::new(),
+        file_paths: Vec::new(),
+        prompts: BTreeMap::from([("prompt-1".to_string(), "Erstelle Datei".to_string())]),
+        system: String::new(),
+        think: "Standard".to_string(),
+        max_out: 4096,
+        cache: Some(true),
+        code: Some(true),
+        interactions: None,
+        description: Some("Unverändert".to_string()),
+        created: "2026-12-25T10:00:00".to_string(),
+        status: JobStatus::Succeeded,
+        provider_state: Some("completed".to_string()),
+        api_model: None,
+        error: None,
+        rows: vec![JobRow {
+            key: "prompt-1".to_string(),
+            prompt: "Erstelle Datei".to_string(),
+            text: "Antwort bleibt unverändert.".to_string(),
+            thinking: Some("Skizze".to_string()),
+            model: "claude-sonnet-5-5".to_string(),
+            finish: "STOP".to_string(),
+            usage: TokenUsage::default(),
+            error: None,
+            secs: Some(3),
+            files,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn claude_retry_artifact_download_succeeds_and_preserves_other_data() {
+    let secret = "sk-ant-RetrySecret1234567890";
+    let svg_bytes = b"<svg><text>retried</text></svg>";
+    let (base_url, captured) = spawn_mock_server(vec![
+        (
+            200,
+            "application/json",
+            json!({ "id": "f_fail", "filename": "chart.svg", "downloadable": true }).to_string(),
+        ),
+        (
+            200,
+            "image/svg+xml",
+            String::from_utf8(svg_bytes.to_vec()).unwrap(),
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = ArtifactStore::new(dir.path());
+    let sibling = artifacts
+        .save_artifact("live/cl-retry", "prompt-1", "f_ok", "ok.txt", b"ok")
+        .unwrap();
+    let (runner, store, job_sink, calls) =
+        make_claude_retry_runner(Some(base_url), secret, dir.path());
+    let entry = claude_retry_entry(
+        "live/cl-retry",
+        Provider::Claude,
+        vec![
+            RowFile {
+                id: "f_fail".to_string(),
+                name: Some("alt.svg".to_string()),
+                path: None,
+                size: None,
+                error: Some("HTTP 500".to_string()),
+            },
+            sibling.clone(),
+        ],
+    );
+    store.lock().unwrap().upsert_job(&entry).unwrap();
+
+    let updated = runner
+        .retry_artifact_download("live/cl-retry", "prompt-1", "f_fail")
+        .await
+        .unwrap();
+    assert_eq!(updated.id, "f_fail");
+    assert_eq!(updated.name.as_deref(), Some("chart.svg"));
+    assert_eq!(updated.error, None);
+    assert_eq!(updated.size, Some(svg_bytes.len() as u64));
+    assert_eq!(
+        std::fs::read(artifacts.resolve_artifact_file(&updated).unwrap()).unwrap(),
+        svg_bytes
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(captured.lock().unwrap().len(), 2);
+
+    let reloaded = store
+        .lock()
+        .unwrap()
+        .get_job("live/cl-retry")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded.rows[0].text, "Antwort bleibt unverändert.");
+    assert_eq!(
+        reloaded.rows[0].files.iter().find(|f| f.id == "f_fail"),
+        Some(&updated)
+    );
+    assert_eq!(
+        reloaded.rows[0].files.iter().find(|f| f.id == "f_ok"),
+        Some(&sibling)
+    );
+    assert!(job_sink.0.lock().unwrap().iter().any(|ev| matches!(
+        ev,
+        JobEvent::Updated { name, status: JobStatus::Succeeded, .. } if name == "live/cl-retry"
+    )));
+}
+
+#[tokio::test]
+async fn claude_retry_artifact_download_handles_reerrors_and_masks_secrets() {
+    let secret = "sk-ant-ReErrorSecret9876543210";
+    let (base_url, _) = spawn_mock_server(vec![
+        (
+            500,
+            "application/json",
+            json!({ "error": { "type": "api_error", "message": format!("boom {secret}") } })
+                .to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "f_content", "filename": "bericht.pdf", "downloadable": true })
+                .to_string(),
+        ),
+        (
+            404,
+            "application/json",
+            json!({ "error": { "type": "not_found_error", "message": format!("gone {secret}") } })
+                .to_string(),
+        ),
+        (
+            400,
+            "application/json",
+            json!({ "error": { "type": "invalid_request_error", "message": format!("no {secret}"), "details": { "error_code": "file_not_downloadable" } } }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "f_not_dl", "filename": "upload.txt", "downloadable": false }).to_string(),
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (runner, store, _, _) = make_claude_retry_runner(Some(base_url), secret, dir.path());
+    let fail = |id: &str, name: Option<&str>| RowFile {
+        id: id.to_string(),
+        name: name.map(ToOwned::to_owned),
+        path: None,
+        size: None,
+        error: Some("Vorheriger Fehler".to_string()),
+    };
+    store
+        .lock()
+        .unwrap()
+        .upsert_job(&claude_retry_entry(
+            "live/cl-errs",
+            Provider::Claude,
+            vec![
+                fail("f_meta", Some("alter-name.xlsx")),
+                fail("f_content", None),
+                fail("f_400", None),
+                fail("f_not_dl", None),
+            ],
+        ))
+        .unwrap();
+
+    let r500 = runner
+        .retry_artifact_download("live/cl-errs", "prompt-1", "f_meta")
+        .await
+        .unwrap();
+    assert_eq!(r500.name.as_deref(), Some("alter-name.xlsx"));
+    let err500 = r500.error.as_deref().unwrap();
+    assert!(err500.contains("HTTP 500") && !err500.contains(secret));
+
+    let r404 = runner
+        .retry_artifact_download("live/cl-errs", "prompt-1", "f_content")
+        .await
+        .unwrap();
+    assert_eq!(r404.name.as_deref(), Some("bericht.pdf"));
+    let err404 = r404.error.as_deref().unwrap();
+    assert!(
+        err404.contains("HTTP 404") && err404.contains("abgelaufen") && !err404.contains(secret)
+    );
+
+    let r400 = runner
+        .retry_artifact_download("live/cl-errs", "prompt-1", "f_400")
+        .await
+        .unwrap();
+    let err400 = r400.error.as_deref().unwrap();
+    assert!(
+        err400.contains("HTTP 400")
+            && err400.contains("nicht zum Herunterladen")
+            && !err400.contains(secret)
+    );
+
+    let r_not_dl = runner
+        .retry_artifact_download("live/cl-errs", "prompt-1", "f_not_dl")
+        .await
+        .unwrap();
+    let err_not_dl = r_not_dl.error.as_deref().unwrap();
+    assert!(err_not_dl.contains("HTTP 400") && err_not_dl.contains("nicht zum Herunterladen"));
+}
+
+async fn assert_retry_validation_errors(runner: &LiveChatRunner, calls: &AtomicUsize) {
+    for (job, row, file) in [
+        (" ", "prompt-1", "f_ok"),
+        ("live/cache", "", "f_ok"),
+        ("live/cache", "prompt-1", " "),
+        ("live/fehlt", "prompt-1", "f_ok"),
+        ("live/cache", "prompt-9", "f_ok"),
+        ("live/cache", "prompt-1", "f_x"),
+    ] {
+        assert!(
+            runner
+                .retry_artifact_download(job, row, file)
+                .await
+                .is_err()
+        );
+    }
+    let gem_err = runner
+        .retry_artifact_download("live/gemini", "prompt-1", "g_1")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(gem_err.contains("Claude"));
+    let key_err = runner
+        .retry_artifact_download("live/cache", "prompt-1", "f_missing_key")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(key_err.contains("API-Key"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn claude_retry_artifact_download_uses_local_cache_and_validates_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = ArtifactStore::new(dir.path());
+    let saved_ok = artifacts
+        .save_artifact("live/cache", "prompt-1", "f_ok", "da.png", b"PNG")
+        .unwrap();
+    let saved_stale = artifacts
+        .save_artifact("live/cache", "prompt-1", "f_stale", "stale.pdf", b"%PDF")
+        .unwrap();
+
+    // Kein Provider / API-Key nötig bei Cache-Hit!
+    let (runner, store, _, calls) = make_claude_retry_runner(None, "unused", dir.path());
+    store
+        .lock()
+        .unwrap()
+        .upsert_job(&claude_retry_entry(
+            "live/cache",
+            Provider::Claude,
+            vec![
+                saved_ok.clone(),
+                RowFile {
+                    id: "f_stale".to_string(),
+                    name: Some("stale.pdf".to_string()),
+                    path: None,
+                    size: None,
+                    error: Some("Veralteter Fehler".to_string()),
+                },
+                RowFile {
+                    id: "f_missing_key".to_string(),
+                    name: None,
+                    path: None,
+                    size: None,
+                    error: Some("HTTP 500".to_string()),
+                },
+            ],
+        ))
+        .unwrap();
+    store
+        .lock()
+        .unwrap()
+        .upsert_job(&claude_retry_entry(
+            "live/gemini",
+            Provider::Gemini,
+            vec![RowFile {
+                id: "g_1".to_string(),
+                name: None,
+                path: None,
+                size: None,
+                error: Some("Fehler".to_string()),
+            }],
+        ))
+        .unwrap();
+
+    assert_eq!(
+        runner
+            .retry_artifact_download("live/cache", "prompt-1", "f_ok")
+            .await
+            .unwrap(),
+        saved_ok
+    );
+    assert_eq!(
+        runner
+            .retry_artifact_download("live/cache", "prompt-1", "f_stale")
+            .await
+            .unwrap(),
+        saved_stale
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let healed = store
+        .lock()
+        .unwrap()
+        .get_job("live/cache")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        healed.rows[0].files.iter().find(|f| f.id == "f_stale"),
+        Some(&saved_stale)
+    );
+
+    assert_retry_validation_errors(&runner, &calls).await;
+}
+
+#[tokio::test]
+async fn claude_retry_artifact_download_rejects_active_stream() {
+    let h = make_runner(
+        Provider::Claude,
+        vec![FakeStreamBehavior::HangAfterPartial {
+            thinking: Vec::new(),
+            text: vec!["Läuft"],
+            dropped: Arc::new(AtomicBool::new(false)),
+            sent_partial: Arc::new(tokio::sync::Notify::new()),
+        }],
+    );
+    let task = h
+        .runner
+        .start_turn(simple_send_req(
+            None,
+            Provider::Claude,
+            "claude-sonnet-5-5",
+            "Aktiv",
+            "Warte",
+        ))
+        .await
+        .unwrap();
+    let session_id = task.session_id.clone();
+    let err = h
+        .runner
+        .retry_artifact_download(&session_id, "prompt-1", "f_1")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("läuft bereits"));
 }

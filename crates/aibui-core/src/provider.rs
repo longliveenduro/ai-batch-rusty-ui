@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::CoreError;
-use crate::records::{JobEntry, JobRow, JobStatus};
+use crate::records::{JobEntry, JobRow, JobStatus, RowFile};
 
 /// Unterstützte Online-Anbieter (keine lokalen Modelle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -600,6 +600,19 @@ pub trait LiveChatProvider: Send + Sync {
         request: LiveChatRequest,
         events: UnboundedSender<LiveChatStreamEvent>,
     ) -> Result<(), CoreError>;
+
+    /// Lädt eine einzelne erzeugte Datei gezielt nach (standardmäßig nur für Claude unterstützt).
+    async fn download_artifact(
+        &self,
+        _entry_name: &str,
+        _row_key: &str,
+        _file_id: &str,
+    ) -> Result<RowFile, CoreError> {
+        Err(CoreError::Validation(format!(
+            "Gezieltes Nachladen einzelner Artefakte wird für {} nicht unterstützt.",
+            self.provider().display_name()
+        )))
+    }
 }
 
 #[cfg(test)]

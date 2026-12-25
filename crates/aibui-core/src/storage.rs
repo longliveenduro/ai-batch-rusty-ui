@@ -263,6 +263,26 @@ impl JobStore {
         Ok(jobs)
     }
 
+    /// Aktualisiert gezielt eine einzelne Datei-Zeile in `row_files`, ohne Job, Text oder andere Dateien zu ändern.
+    pub fn update_row_file(
+        &self,
+        job_name: &str,
+        row_key: &str,
+        file: &RowFile,
+    ) -> Result<bool, CoreError> {
+        let updated = self.conn.execute(
+            r#"
+            UPDATE row_files
+            SET name = ?1, path = ?2, size = ?3, error = ?4
+            WHERE job_name = ?5 AND row_key = ?6 AND file_id = ?7
+            "#,
+            params![
+                file.name, file.path, file.size, file.error, job_name, row_key, file.id
+            ],
+        )?;
+        Ok(updated > 0)
+    }
+
     /// Aktualisiert gezielt Titel und Beschreibung eines Jobs (ohne Zeilen/Status zu berühren).
     pub fn update_job_details(
         &self,
@@ -1470,5 +1490,111 @@ mod tests {
         assert_eq!(loaded.rows[0].thinking.as_deref(), Some("Überlegung 1"));
         assert_eq!(loaded.rows[1].thinking.as_deref(), Some("Überlegung 2"));
         assert_eq!(loaded.rows[1].finish, "CANCELLED");
+    }
+
+    #[test]
+    fn update_row_file_updates_single_artifact_atomically_without_touching_others() {
+        let mut store = JobStore::open_in_memory().unwrap();
+        let mut chat = make_search_job(
+            "live/art-retry",
+            "Artefakt-Retry",
+            Some("Notiz bleibt"),
+            vec!["input.pdf"],
+            "Erstelle Dateien",
+            "2026-12-25T10:00:00",
+        );
+        chat.mode = ExecutionMode::LiveChat;
+        chat.provider = Provider::Claude;
+        chat.prompts
+            .insert("prompt-2".to_string(), "Zweite Frage".to_string());
+        chat.rows = vec![
+            JobRow {
+                key: "prompt-1".to_string(),
+                prompt: "Erstelle Dateien".to_string(),
+                text: "Hier sind die Dateien.".to_string(),
+                thinking: Some("Skizze".to_string()),
+                model: "claude-sonnet-5-5".to_string(),
+                finish: "STOP".to_string(),
+                usage: TokenUsage::default(),
+                error: None,
+                secs: Some(4),
+                files: vec![
+                    RowFile {
+                        id: "f_fail".to_string(),
+                        name: Some("bericht.pdf".to_string()),
+                        path: None,
+                        size: None,
+                        error: Some("HTTP 500".to_string()),
+                    },
+                    RowFile {
+                        id: "f_ok".to_string(),
+                        name: Some("chart.png".to_string()),
+                        path: Some("artifacts/live-art-retry/prompt-1/f_ok/chart.png".to_string()),
+                        size: Some(42),
+                        error: None,
+                    },
+                ],
+            },
+            JobRow {
+                key: "prompt-2".to_string(),
+                prompt: "Zweite Frage".to_string(),
+                text: "Zweite Antwort".to_string(),
+                thinking: None,
+                model: "claude-sonnet-5-5".to_string(),
+                finish: "STOP".to_string(),
+                usage: TokenUsage::default(),
+                error: None,
+                secs: Some(2),
+                files: vec![RowFile {
+                    id: "f_fail".to_string(),
+                    name: Some("andere.xlsx".to_string()),
+                    path: None,
+                    size: None,
+                    error: Some("Unberührt".to_string()),
+                }],
+            },
+        ];
+        store.upsert_job(&chat).unwrap();
+
+        let healed = RowFile {
+            id: "f_fail".to_string(),
+            name: Some("bericht.pdf".to_string()),
+            path: Some("artifacts/live-art-retry/prompt-1/f_fail/bericht.pdf".to_string()),
+            size: Some(128),
+            error: None,
+        };
+        assert!(
+            store
+                .update_row_file("live/art-retry", "prompt-1", &healed)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .update_row_file("live/unbekannt", "prompt-1", &healed)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .update_row_file("live/art-retry", "prompt-9", &healed)
+                .unwrap()
+        );
+        let missing_file = RowFile {
+            id: "f_missing".to_string(),
+            ..healed.clone()
+        };
+        assert!(
+            !store
+                .update_row_file("live/art-retry", "prompt-1", &missing_file)
+                .unwrap()
+        );
+
+        let reloaded = store.get_job("live/art-retry").unwrap().unwrap();
+        assert_eq!(reloaded.label, "Artefakt-Retry");
+        assert_eq!(reloaded.description.as_deref(), Some("Notiz bleibt"));
+        assert_eq!(reloaded.rows[0].text, "Hier sind die Dateien.");
+        assert_eq!(reloaded.rows[0].thinking.as_deref(), Some("Skizze"));
+        assert_eq!(reloaded.rows[0].files[0], healed);
+        assert_eq!(reloaded.rows[0].files[1], chat.rows[0].files[1]);
+        assert_eq!(reloaded.rows[1].files[0], chat.rows[1].files[0]);
     }
 }

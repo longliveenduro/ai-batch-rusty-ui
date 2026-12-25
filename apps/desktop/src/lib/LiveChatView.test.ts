@@ -39,6 +39,7 @@ function makeProps(overrides: {
   onNewChat?: () => void;
   onRetry?: () => void;
   onExportMarkdown?: () => void;
+  onArtifactUpdated?: (rowKey: string, file: import('./api').RowFile) => void;
 } = {}) {
   const providers = defaultProviders();
   const idx = overrides.providerIndex ?? 0;
@@ -69,6 +70,7 @@ function makeProps(overrides: {
     onNewChat: overrides.onNewChat ?? vi.fn(),
     onRetry: overrides.onRetry ?? vi.fn(),
     onExportMarkdown: overrides.onExportMarkdown ?? vi.fn(),
+    onArtifactUpdated: overrides.onArtifactUpdated,
   };
 }
 
@@ -344,5 +346,61 @@ describe('LiveChatView', () => {
     } finally {
       Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: origCreate });
     }
+  });
+
+  it('bietet „Erneut herunterladen“ nur bei Claude außerhalb des Streamings an und leitet Updates weiter', async () => {
+    const user = userEvent.setup();
+    const onArtifactUpdated = vi.fn();
+    const healed = {
+      id: 'cl-err',
+      name: 'chart.png',
+      path: 'artifacts/live/cl-1/prompt-1/cl-err/chart.png',
+      size: 100,
+      error: null,
+    };
+    setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'retry_artifact_download') return healed;
+        return undefined;
+      },
+    });
+    const failedSnap: LiveChatSnapshot = {
+      sessionId: 'live/cl-1',
+      streaming: false,
+      progress: '',
+      notice: null,
+      turns: [
+        makeTurn({
+          files: [
+            {
+              id: 'cl-err',
+              name: 'chart.png',
+              path: null,
+              size: null,
+              error: 'HTTP 500',
+            },
+          ],
+        }),
+      ],
+    };
+
+    const { rerender } = render(
+      LiveChatView,
+      makeProps({ providerIndex: 0, snapshot: failedSnap, onArtifactUpdated }),
+    );
+    expect(screen.queryByRole('button', { name: 'Erneut herunterladen' })).not.toBeInTheDocument();
+
+    await rerender(
+      makeProps({
+        providerIndex: 2,
+        snapshot: { ...failedSnap, streaming: true },
+        onArtifactUpdated,
+      }),
+    );
+    expect(screen.queryByRole('button', { name: 'Erneut herunterladen' })).not.toBeInTheDocument();
+
+    await rerender(makeProps({ providerIndex: 2, snapshot: failedSnap, onArtifactUpdated }));
+    await user.click(screen.getByRole('button', { name: 'Erneut herunterladen' }));
+    expect(onArtifactUpdated).toHaveBeenCalledWith('prompt-1', healed);
   });
 });

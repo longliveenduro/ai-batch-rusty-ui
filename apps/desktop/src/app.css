@@ -1205,6 +1205,11 @@ details[open] > summary .details-title::before {
   border-color: var(--accent);
 }
 
+.copy-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .code-box pre {
   margin: 0;
   padding: 12px;

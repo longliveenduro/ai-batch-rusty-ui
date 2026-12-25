@@ -23,7 +23,8 @@ use tauri::{Manager, State};
 
 pub use crate::artifacts::{ArtifactPreviewDto, SystemOpener, XdgSystemOpener};
 use crate::artifacts::{
-    export_job_markdown, open_artifact, read_artifact_preview, save_artifact_as,
+    export_job_markdown, open_artifact, read_artifact_preview, retry_artifact_download,
+    save_artifact_as,
 };
 pub use crate::jobs::{JOB_EVENT_NAME, TauriEventSink};
 use crate::jobs::{
@@ -335,6 +336,7 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         read_artifact_preview,
         open_artifact,
         save_artifact_as,
+        retry_artifact_download,
         export_job_markdown,
         send_live_chat_message,
         retry_live_chat_turn,
@@ -391,13 +393,14 @@ pub fn run() {
                     Arc::clone(&store),
                     factory,
                     Arc::clone(&sink) as Arc<dyn aibui_core::JobEventSink>,
-                    ArtifactStore::new(data_dir),
+                    ArtifactStore::new(data_dir.clone()),
                 ));
                 let live_runner = Arc::new(LiveChatRunner::new(
                     Arc::clone(&store),
                     live_factory,
                     sink,
                     chat_sink,
+                    ArtifactStore::new(data_dir),
                 ));
                 if let Err(err) = runner.recover_interrupted() {
                     tracing::warn!(error = %err, "Unterbrochene Starts konnten nicht bereinigt werden");

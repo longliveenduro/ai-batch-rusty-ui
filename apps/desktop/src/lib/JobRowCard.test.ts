@@ -434,4 +434,71 @@ describe('JobRowCard', () => {
     await user.click(liveChatBtn);
     expect(onStartLiveChat).toHaveBeenCalledWith('prompt-7');
   });
+
+  it('steuert „Erneut herunterladen“ nur für Claude außerhalb von Demo/Busy und leitet Updates weiter', async () => {
+    const user = userEvent.setup();
+    const onArtifactUpdated = vi.fn();
+    const healed = {
+      id: 'cl-err-1',
+      name: 'bericht.pdf',
+      path: 'artifacts/live/cl/prompt-1/cl-err-1/bericht.pdf',
+      size: 512,
+      error: null,
+    };
+    const { setupTauriMocks } = await import('../test/tauriMock');
+    setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'retry_artifact_download') return healed;
+        return undefined;
+      },
+    });
+    const failedRow = makeRow({
+      files: [
+        {
+          id: 'cl-err-1',
+          name: 'bericht.pdf',
+          path: null,
+          size: null,
+          error: 'HTTP 500',
+        },
+      ],
+    });
+
+    const { rerender } = render(JobRowCard, {
+      jobName: 'live/gem',
+      provider: 'gemini',
+      row: failedRow,
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+      onArtifactUpdated,
+    });
+    expect(screen.queryByRole('button', { name: 'Erneut herunterladen' })).not.toBeInTheDocument();
+
+    await rerender({
+      jobName: 'live/cl',
+      provider: 'claude',
+      row: failedRow,
+      rowUsd: undefined,
+      isDemo: true,
+      actionBusy: false,
+      onContinue: vi.fn(),
+      onArtifactUpdated,
+    });
+    expect(screen.queryByRole('button', { name: 'Erneut herunterladen' })).not.toBeInTheDocument();
+
+    await rerender({
+      jobName: 'live/cl',
+      provider: 'claude',
+      row: failedRow,
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+      onArtifactUpdated,
+    });
+    await user.click(screen.getByRole('button', { name: 'Erneut herunterladen' }));
+    expect(onArtifactUpdated).toHaveBeenCalledWith(healed);
+  });
 });

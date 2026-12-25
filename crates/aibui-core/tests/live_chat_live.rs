@@ -25,13 +25,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aibui_core::{
-    ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, ClaudeLiveChatProvider, DEFAULT_CLAUDE_BASE_URL,
-    DefaultLiveChatProviderFactory, ExecutionMode, FileCacheStore, GeminiLiveChatProvider,
-    HttpClientConfig, JobRow, JobStatus, JobStore, KeySource, LiveChatEvent, LiveChatEventSink,
-    LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole, LiveChatRunner,
-    LiveChatStreamEvent, NoopEventSink, OpenAiLiveChatProvider, PriceBook, Provider, SecretStore,
-    SendLiveChatRequest, SharedJobStoreCache, SystemSecretStore, UploadedFile, build_http_client,
-    estimate_row_cost, mask_secrets, sha256_hex,
+    ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, ArtifactStore, ClaudeLiveChatProvider,
+    DEFAULT_CLAUDE_BASE_URL, DefaultLiveChatProviderFactory, ExecutionMode, FileCacheStore,
+    GeminiLiveChatProvider, HttpClientConfig, JobRow, JobStatus, JobStore, KeySource,
+    LiveChatEvent, LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatRequest,
+    LiveChatRole, LiveChatRunner, LiveChatStreamEvent, NoopEventSink, OpenAiLiveChatProvider,
+    PriceBook, Provider, SecretStore, SendLiveChatRequest, SharedJobStoreCache, SystemSecretStore,
+    UploadedFile, build_http_client, estimate_row_cost, mask_secrets, sha256_hex,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -694,6 +694,7 @@ async fn verify_runner_stream_cancel(provider: Provider, model: &str, effort: &s
         factory,
         Arc::new(NoopEventSink),
         sink.clone(),
+        ArtifactStore::new(dir.path()),
     ));
 
     let req = SendLiveChatRequest {

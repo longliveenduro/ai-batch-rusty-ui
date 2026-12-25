@@ -197,6 +197,11 @@ impl SystemOpener for RecordingOpener {
     }
 }
 
+enum FakeDownloadOutcome {
+    Save { name: String, bytes: Vec<u8> },
+    Return(Result<RowFile, CoreError>),
+}
+
 struct FakeLiveState {
     hang: bool,
     sent_partial: Option<Arc<tokio::sync::Notify>>,
@@ -204,6 +209,8 @@ struct FakeLiveState {
     reply_text: Option<String>,
     artifact_store: ArtifactStore,
     artifact_payload: Option<(String, String, Vec<u8>)>,
+    download_results: VecDeque<FakeDownloadOutcome>,
+    download_calls: usize,
 }
 
 struct FakeLiveProvider {
@@ -276,11 +283,41 @@ impl LiveChatProvider for FakeLiveProvider {
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
         Ok(())
     }
+
+    async fn download_artifact(
+        &self,
+        entry_name: &str,
+        row_key: &str,
+        file_id: &str,
+    ) -> Result<RowFile, CoreError> {
+        let (store, outcome) = {
+            let mut guard = self.state.lock().unwrap();
+            guard.download_calls += 1;
+            (
+                guard.artifact_store.clone(),
+                guard.download_results.pop_front(),
+            )
+        };
+        match outcome {
+            Some(FakeDownloadOutcome::Save { name, bytes }) => {
+                store.save_artifact(entry_name, row_key, file_id, &name, &bytes)
+            }
+            Some(FakeDownloadOutcome::Return(result)) => result,
+            None => Ok(RowFile {
+                id: file_id.to_string(),
+                name: None,
+                path: None,
+                size: None,
+                error: Some("Kein Fake-Download konfiguriert.".to_string()),
+            }),
+        }
+    }
 }
 
 struct FakeLiveFactory {
     provider: Arc<FakeLiveProvider>,
     namer: Mutex<Option<Arc<dyn JobNamer>>>,
+    fail_with: Mutex<Option<String>>,
 }
 
 impl LiveChatProviderFactory for FakeLiveFactory {
@@ -288,6 +325,12 @@ impl LiveChatProviderFactory for FakeLiveFactory {
         &self,
         _provider: Provider,
     ) -> Result<Arc<dyn LiveChatProvider>, CoreError> {
+        if let Some(msg) = self.fail_with.lock().unwrap().clone() {
+            return Err(CoreError::Provider {
+                provider: "Claude".to_string(),
+                message: msg,
+            });
+        }
         Ok(Arc::clone(&self.provider) as Arc<dyn LiveChatProvider>)
     }
 
@@ -324,6 +367,21 @@ fn make_test_paths(root: &Path) -> AppPaths {
     }
 }
 
+impl FakeLiveState {
+    fn new(artifact_store: ArtifactStore) -> Self {
+        Self {
+            hang: false,
+            sent_partial: None,
+            requests: Vec::new(),
+            reply_text: None,
+            artifact_store,
+            artifact_payload: None,
+            download_results: VecDeque::new(),
+            download_calls: 0,
+        }
+    }
+}
+
 impl Harness {
     fn new() -> Self {
         let tmp = tempfile::tempdir().expect("Temporärverzeichnis erstellen");
@@ -348,20 +406,14 @@ impl Harness {
             state: Arc::clone(&opener_state),
         });
         let events = Arc::new(Mutex::new(Vec::new()));
-        let live_state = Arc::new(Mutex::new(FakeLiveState {
-            hang: false,
-            sent_partial: None,
-            requests: Vec::new(),
-            reply_text: None,
-            artifact_store: artifacts.clone(),
-            artifact_payload: None,
-        }));
+        let live_state = Arc::new(Mutex::new(FakeLiveState::new(artifacts.clone())));
         let live_provider = Arc::new(FakeLiveProvider {
             state: Arc::clone(&live_state),
         });
         let live_factory = Arc::new(FakeLiveFactory {
             provider: live_provider,
             namer: Mutex::new(None),
+            fail_with: Mutex::new(None),
         });
         let live_events = Arc::new(Mutex::new(Vec::new()));
 
@@ -389,13 +441,14 @@ impl Harness {
             Arc::clone(&store_for_setup),
             factory_for_setup,
             Arc::clone(&sink) as Arc<dyn aibui_core::JobEventSink>,
-            artifacts_for_setup,
+            artifacts_for_setup.clone(),
         ));
         let live_runner = Arc::new(LiveChatRunner::new(
             store_for_setup,
             Arc::clone(&live_factory) as Arc<dyn LiveChatProviderFactory>,
             sink,
             live_sink,
+            artifacts_for_setup,
         ));
         assert!(app.manage(runner), "JobRunner sollte verwaltet werden");
         assert!(
@@ -2197,4 +2250,160 @@ fn live_chat_ipc_persists_cache_code_and_serves_generated_artifacts() {
         .expect("save_artifact_as sollte funktionieren");
     assert_eq!(written, png_bytes.len() as u64);
     assert_eq!(fs::read(&dest).unwrap(), png_bytes);
+}
+
+fn seed_retry_artifact_job(h: &Harness) -> (RowFile, RowFile) {
+    let sibling = h
+        .artifacts
+        .save_artifact("live/cl-ipc", "prompt-1", "f_sib", "sib.txt", b"sib")
+        .unwrap();
+    let cached_on_disk = h
+        .artifacts
+        .save_artifact("live/cl-ipc", "prompt-1", "f_cached", "disk.pdf", b"%PDF")
+        .unwrap();
+
+    let mut row = sample_row("prompt-1", "Frage", "Unverändert");
+    row.files = vec![
+        RowFile {
+            id: "f_ok".to_string(),
+            name: Some("plot.png".to_string()),
+            path: None,
+            size: None,
+            error: Some("HTTP 500".to_string()),
+        },
+        sibling.clone(),
+        RowFile {
+            id: "f_cached".to_string(),
+            name: Some("disk.pdf".to_string()),
+            path: None,
+            size: None,
+            error: Some("Alt".to_string()),
+        },
+        RowFile {
+            id: "f_err".to_string(),
+            name: Some("fail.xlsx".to_string()),
+            path: None,
+            size: None,
+            error: Some("Vorher".to_string()),
+        },
+    ];
+    let mut job = sample_job("live/cl-ipc", JobStatus::Succeeded, vec![row]);
+    job.provider = Provider::Claude;
+    job.mode = ExecutionMode::LiveChat;
+    h.insert_job(&job);
+    h.insert_job(&sample_job(
+        "live/gem-ipc",
+        JobStatus::Succeeded,
+        vec![sample_row("prompt-1", "F", "A")],
+    ));
+    (sibling, cached_on_disk)
+}
+
+fn assert_retry_artifact_reerror_and_validation(h: &Harness, sibling: &RowFile, secret: &str) {
+    h.live_state
+        .lock()
+        .unwrap()
+        .download_results
+        .push_back(FakeDownloadOutcome::Return(Ok(RowFile {
+            id: "f_err".to_string(),
+            name: None,
+            path: None,
+            size: None,
+            error: Some(format!("HTTP 500: boom {secret}")),
+        })));
+    let failed: RowFile = h
+        .invoke(
+            "retry_artifact_download",
+            json!({ "jobName": "live/cl-ipc", "rowKey": "prompt-1", "fileId": "f_err" }),
+        )
+        .expect("Erneuter Fehler liefert aktualisiertes RowFile");
+    assert_eq!(h.live_state.lock().unwrap().download_calls, 2);
+    assert_eq!(failed.name.as_deref(), Some("fail.xlsx"));
+    let masked = failed.error.as_deref().unwrap();
+    assert!(masked.contains("HTTP 500") && !masked.contains(secret));
+
+    *h.live_factory.fail_with.lock().unwrap() = Some(format!("Key ungültig {secret}"));
+    let factory_err = h
+        .invoke::<RowFile>(
+            "retry_artifact_download",
+            json!({ "jobName": "live/cl-ipc", "rowKey": "prompt-1", "fileId": "f_err" }),
+        )
+        .unwrap_err();
+    assert!(!factory_err.contains(secret));
+
+    let reloaded = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job("live/cl-ipc")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded.rows[0].text, "Unverändert");
+    let files = &reloaded.rows[0].files;
+    assert_eq!(files.iter().find(|f| f.id == "f_sib"), Some(sibling));
+    let stored_err = files
+        .iter()
+        .find(|f| f.id == "f_err")
+        .and_then(|f| f.error.as_deref())
+        .unwrap();
+    assert!(stored_err.contains("HTTP 500") && !stored_err.contains(secret));
+    for job in ["live/gem-ipc", "live/fehlt"] {
+        assert!(
+            h.invoke::<RowFile>(
+                "retry_artifact_download",
+                json!({ "jobName": job, "rowKey": "prompt-1", "fileId": "x" })
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn retry_artifact_download_ipc_covers_success_reerror_masking_cache_hit_and_validation() {
+    let h = Harness::new();
+    let secret = "sk-ant-IpcSecret1234567890";
+    let png_bytes = b"\x89PNG\r\n\x1a\nipc-retry".to_vec();
+    let (sibling, cached_on_disk) = seed_retry_artifact_job(&h);
+
+    // Cache-Hit (f_cached liegt schon lokal vor): 0 Provider-Aufrufe!
+    let cached_res: RowFile = h
+        .invoke(
+            "retry_artifact_download",
+            json!({ "jobName": "live/cl-ipc", "rowKey": "prompt-1", "fileId": "f_cached" }),
+        )
+        .expect("Cache-Hit sollte gelingen");
+    assert_eq!(cached_res, cached_on_disk);
+    assert_eq!(h.live_state.lock().unwrap().download_calls, 0);
+
+    // Erfolg + sofortige Vorschau + unveränderte Geschwister-Datei
+    h.live_state
+        .lock()
+        .unwrap()
+        .download_results
+        .push_back(FakeDownloadOutcome::Save {
+            name: "plot.png".to_string(),
+            bytes: png_bytes.clone(),
+        });
+    let retried: RowFile = h
+        .invoke(
+            "retry_artifact_download",
+            json!({ "jobName": "live/cl-ipc", "rowKey": "prompt-1", "fileId": "f_ok" }),
+        )
+        .expect("Retry-Erfolg sollte gelingen");
+    assert_eq!(h.live_state.lock().unwrap().download_calls, 1);
+    assert_eq!(retried.name.as_deref(), Some("plot.png"));
+    assert_eq!(retried.error, None);
+    let preview: ArtifactPreviewDto = h
+        .invoke(
+            "read_artifact_preview",
+            json!({ "jobName": "live/cl-ipc", "rowKey": "prompt-1", "fileId": "f_ok" }),
+        )
+        .expect("Vorschau direkt nach Retry");
+    assert_eq!(preview.data_base64, STANDARD.encode(&png_bytes));
+    assert!(h.events.lock().unwrap().iter().any(|ev| matches!(
+        ev,
+        JobEvent::Updated { name, .. } if name == "live/cl-ipc"
+    )));
+
+    assert_retry_artifact_reerror_and_validation(&h, &sibling, secret);
 }

@@ -239,5 +239,152 @@ describe('ArtifactCard', () => {
     expect(screen.getByText('Download abgebrochen')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Öffnen' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Speichern unter…' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Erneut herunterladen' })).not.toBeInTheDocument();
+  });
+
+  it('lädt fehlgeschlagene Claude-Bilder mit Ladezustand nach und öffnet sofort die Bildvorschau', async () => {
+    const user = userEvent.setup();
+    let resolveRetry!: (val: RowFile) => void;
+    const onFileUpdated = vi.fn();
+    const healed: RowFile = {
+      id: 'cl-img',
+      name: 'chart.png',
+      path: 'artifacts/live/cl/prompt-1/cl-img/chart.png',
+      size: 2048,
+      error: null,
+    };
+    const tauri = setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'retry_artifact_download') {
+          return new Promise<RowFile>((resolve) => {
+            resolveRetry = resolve;
+          });
+        }
+        if (cmd === 'read_artifact_preview') {
+          return {
+            name: 'chart.png',
+            kind: 'image',
+            mime_type: 'image/png',
+            size: 3,
+            data_base64: btoa('PNG'),
+          };
+        }
+        return undefined;
+      },
+    });
+
+    render(ArtifactCard, {
+      jobName: 'live/cl',
+      rowKey: 'prompt-1',
+      file: {
+        id: 'cl-img',
+        name: 'chart.png',
+        path: null,
+        size: null,
+        error: 'HTTP 500: Timeout',
+      },
+      isDemo: false,
+      canRetryDownload: true,
+      onFileUpdated,
+    });
+
+    const retryBtn = screen.getByRole('button', { name: 'Erneut herunterladen' });
+    await user.click(retryBtn);
+    const busyBtn = await screen.findByRole('button', { name: 'Lädt herunter …' });
+    expect(busyBtn).toBeDisabled();
+    expect(busyBtn).toHaveAttribute('aria-busy', 'true');
+    expect(tauri.calls).toContainEqual({
+      cmd: 'retry_artifact_download',
+      args: { jobName: 'live/cl', rowKey: 'prompt-1', fileId: 'cl-img' },
+    });
+
+    resolveRetry(healed);
+    expect(await screen.findByRole('img', { name: 'chart.png' })).toHaveAttribute(
+      'src',
+      'blob:mock-preview',
+    );
+    expect(screen.getByRole('button', { name: 'Öffnen' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Speichern unter…' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Erneut herunterladen' })).not.toBeInTheDocument();
+    expect(screen.queryByText('HTTP 500: Timeout')).not.toBeInTheDocument();
+    expect(onFileUpdated).toHaveBeenCalledWith(healed);
+  });
+
+  it('behandelt erneute Fehler, IPC-Ablehnung, Cache-Hit (PDF) und Demo-Modus beim Nachladen', async () => {
+    const user = userEvent.setup();
+    let mode: 'failed_row' | 'throw' | 'cache_hit' = 'failed_row';
+    const onFileUpdated = vi.fn();
+    setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'retry_artifact_download') {
+          if (mode === 'throw') throw new Error('Schlüsselbund gesperrt');
+          if (mode === 'failed_row') {
+            return {
+              id: 'cl-pdf',
+              name: 'bericht.pdf',
+              path: null,
+              size: null,
+              error: 'HTTP 404: Datei abgelaufen',
+            };
+          }
+          return {
+            id: 'cl-pdf',
+            name: 'bericht.pdf',
+            path: 'artifacts/live/cl/prompt-1/cl-pdf/bericht.pdf',
+            size: 1024,
+            error: null,
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const { rerender } = render(ArtifactCard, {
+      jobName: 'live/cl',
+      rowKey: 'prompt-1',
+      file: {
+        id: 'cl-pdf',
+        name: null,
+        path: null,
+        size: null,
+        error: 'HTTP 500',
+      },
+      isDemo: true,
+      canRetryDownload: true,
+      onFileUpdated,
+    });
+    expect(screen.queryByRole('button', { name: 'Erneut herunterladen' })).not.toBeInTheDocument();
+
+    await rerender({
+      jobName: 'live/cl',
+      rowKey: 'prompt-1',
+      file: {
+        id: 'cl-pdf',
+        name: null,
+        path: null,
+        size: null,
+        error: 'HTTP 500',
+      },
+      isDemo: false,
+      canRetryDownload: true,
+      onFileUpdated,
+    });
+
+    // Erneuter Remote-Fehler aktualisiert Fehlertext und Dateinamen; Button bleibt nutzbar
+    await user.click(screen.getByRole('button', { name: 'Erneut herunterladen' }));
+    expect(await screen.findByText('HTTP 404: Datei abgelaufen')).toBeInTheDocument();
+    expect(screen.getByText('bericht.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Erneut herunterladen' })).toBeEnabled();
+
+    // IPC-Fehler erscheint als err-Notice
+    mode = 'throw';
+    await user.click(screen.getByRole('button', { name: 'Erneut herunterladen' }));
+    expect(await screen.findByText(/Schlüsselbund gesperrt/)).toHaveClass('notice', 'err');
+
+    // Cache-Hit schaltet sofort auf PDF-Schnellansicht um
+    mode = 'cache_hit';
+    await user.click(screen.getByRole('button', { name: 'Erneut herunterladen' }));
+    expect(await screen.findByRole('button', { name: 'Schnellansicht' })).toBeEnabled();
+    expect(screen.queryByText('HTTP 404: Datei abgelaufen')).not.toBeInTheDocument();
   });
 });

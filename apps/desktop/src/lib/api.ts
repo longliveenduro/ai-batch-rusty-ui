@@ -624,6 +624,17 @@ export async function saveArtifactAs(
   return targetPath;
 }
 
+export async function retryArtifactDownload(
+  jobName: string,
+  rowKey: string,
+  fileId: string,
+): Promise<RowFile> {
+  if (isTauriRuntime()) {
+    return invoke<RowFile>('retry_artifact_download', { jobName, rowKey, fileId });
+  }
+  throw new Error('Artefakt-Nachladen ist nur in der installierten Desktop-App verfügbar.');
+}
+
 export async function exportJobMarkdown(
   jobName: string,
   fileStem: string,
