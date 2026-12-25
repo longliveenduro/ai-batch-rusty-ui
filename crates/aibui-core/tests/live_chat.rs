@@ -14,17 +14,18 @@ use aibui_core::live_chat::gemini::GeminiLiveChatProvider;
 use aibui_core::live_chat::openai::{OpenAiLiveChatConfig, OpenAiLiveChatProvider};
 use aibui_core::{
     ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest,
-    CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE, CoreError, ExecutionMode, FileCacheStore,
-    GeminiConfig, GeminiProvider, HttpClientConfig, JobEntry, JobEvent, JobEventSink, JobNamer,
-    JobRow, JobRunner, JobStatus, JobStore, LabelChoice, LiveChatEvent, LiveChatEventSink,
-    LiveChatMessage, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest, LiveChatRole,
-    LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
+    CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE, CLAUDE_FILE_TTL, CoreError, ExecutionMode,
+    FileCacheStore, GeminiConfig, GeminiProvider, HttpClientConfig, JobEntry, JobEvent,
+    JobEventSink, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice, LiveChatEvent,
+    LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest,
+    LiveChatRole, LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
     RetryLiveChatRequest, RowFile, SendLiveChatRequest, SharedJobStoreCache, TokenUsage,
     UploadedFile, choose_label, estimate_run_cost, live_chat_seed_from_job,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -1598,12 +1599,23 @@ async fn openai_upload_cache_and_sse_streaming_work() {
 }
 
 fn assert_claude_basic_upload_and_headers(reqs: &[CapturedRequest]) -> Value {
+    let ttl_secs = CLAUDE_FILE_TTL.as_secs().to_string();
     assert!(reqs[0].request_line.starts_with("POST /v1/files"));
+    assert!(!reqs[0].headers.contains_key("anthropic-beta"));
     assert_eq!(
-        reqs[0].headers.get("anthropic-beta").map(String::as_str),
-        Some("files-api-2025-04-14")
+        reqs[0].headers.get("anthropic-version").map(String::as_str),
+        Some("2023-06-01")
     );
+    assert!(
+        reqs[0].body.contains(&format!(
+            "name=\"expires_in_seconds\"\r\n\r\n{ttl_secs}\r\n"
+        )),
+        "Multipart-Upload muss expires_in_seconds={ttl_secs} senden, body={}",
+        reqs[0].body
+    );
+    assert!(reqs[0].body.contains("filename=\"dok_1_.pdf\""));
     assert!(reqs[1].request_line.starts_with("POST /v1/messages"));
+    assert!(!reqs[1].headers.contains_key("anthropic-beta"));
     assert_eq!(
         reqs[1].headers.get("x-api-key").map(String::as_str),
         Some("cl-test-key")
@@ -2017,15 +2029,14 @@ fn assert_claude_artifact_requests(captured: &Mutex<Vec<CapturedRequest>>, secre
         content[1]["cache_control"],
         json!({ "type": "ephemeral", "ttl": CLAUDE_CACHE_TTL })
     );
+    assert!(!reqs[0].headers.contains_key("anthropic-beta"));
     assert_eq!(reqs[1].request_line, "GET /v1/files/file_out_ok HTTP/1.1");
+    assert!(!reqs[1].headers.contains_key("anthropic-beta"));
     assert_eq!(
         reqs[2].request_line,
         "GET /v1/files/file_out_ok/content HTTP/1.1"
     );
-    assert_eq!(
-        reqs[2].headers.get("anthropic-beta").map(String::as_str),
-        Some("files-api-2025-04-14")
-    );
+    assert!(!reqs[2].headers.contains_key("anthropic-beta"));
     assert_eq!(
         reqs[2].headers.get("x-api-key").map(String::as_str),
         Some(secret)
@@ -2487,7 +2498,16 @@ async fn claude_retry_artifact_download_succeeds_and_preserves_other_data() {
         svg_bytes
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(captured.lock().unwrap().len(), 2);
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].request_line, "GET /v1/files/f_fail HTTP/1.1");
+    assert!(!reqs[0].headers.contains_key("anthropic-beta"));
+    assert_eq!(
+        reqs[1].request_line,
+        "GET /v1/files/f_fail/content HTTP/1.1"
+    );
+    assert!(!reqs[1].headers.contains_key("anthropic-beta"));
+    drop(reqs);
 
     let reloaded = store
         .lock()
@@ -2749,4 +2769,173 @@ async fn claude_retry_artifact_download_rejects_active_stream() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("läuft bereits"));
+}
+
+fn claude_ga_cache_mock_responses(
+    soon_expires: &str,
+    secret: &str,
+) -> Vec<(u16, &'static str, String)> {
+    vec![
+        (
+            200,
+            "application/json",
+            json!({
+                "id": "file_ga_1",
+                "filename": "probe-a.pdf",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "downloadable": false,
+                "size_bytes": 11
+            })
+            .to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({
+                "id": "file_ga_1",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "downloadable": false,
+                "size_bytes": 11
+            })
+            .to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({
+                "id": "file_ga_null",
+                "filename": "null-ttl.pdf",
+                "expires_at": null,
+                "downloadable": false,
+                "size_bytes": 12
+            })
+            .to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_ga_null", "expires_at": null }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_ga_1", "expires_at": "2020-01-01T00:00:00Z" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_ga_2", "expires_at": "2099-01-01T00:00:00Z" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_ga_2", "expires_at": soon_expires }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_ga_3", "expires_at": "2099-01-01T00:00:00Z" }).to_string(),
+        ),
+        (
+            404,
+            "application/json",
+            json!({
+                "type": "error",
+                "error": {
+                    "type": "not_found_error",
+                    "message": format!("The file's expires_at has passed {secret}"),
+                    "details": { "error_code": "file_expired" }
+                }
+            })
+            .to_string(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn claude_ga_file_cache_verifies_remote_expiry_and_handles_null_expires_at() {
+    let secret = "sk-ant-GaCacheSecret1234567890";
+    let soon_expires = Timestamp::now()
+        .checked_add(SignedDuration::from_mins(2))
+        .unwrap()
+        .to_string();
+    let (base_url, captured) =
+        spawn_mock_server(claude_ga_cache_mock_responses(&soon_expires, secret)).await;
+
+    let cache = make_cache();
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ClaudeLiveChatProvider::with_config(
+        secret,
+        ClaudeLiveChatConfig {
+            base_url,
+            http: HttpClientConfig::quick().without_ipv4_first(),
+            streaming_http: HttpClientConfig::streaming().without_ipv4_first(),
+        },
+        cache.clone(),
+        dir.path(),
+    )
+    .unwrap();
+
+    // Fall 1: Zukunftiges expires_at -> Cache-Hit
+    let f1 = provider
+        .upload_file("probe-a.pdf", b"%PDF-ga-111", "application/pdf")
+        .await
+        .unwrap();
+    assert_eq!(f1.id, "file_ga_1");
+    let f1_hit = provider
+        .upload_file("probe-a-copy.pdf", b"%PDF-ga-111", "application/pdf")
+        .await
+        .unwrap();
+    assert_eq!(f1_hit.id, "file_ga_1");
+
+    // Fall 2: GA expires_at=null -> lokaler 72h-Fallback + Cache-Hit bei null
+    let f_null = provider
+        .upload_file("null-ttl.pdf", b"%PDF-ga-null", "application/pdf")
+        .await
+        .unwrap();
+    assert_eq!(f_null.id, "file_ga_null");
+    let cached_null = cache
+        .get_cached_file(Provider::Claude, &f_null.sha256)
+        .unwrap()
+        .unwrap();
+    assert!(cached_null.expires_at.is_some());
+    let f_null_hit = provider
+        .upload_file("null-ttl-copy.pdf", b"%PDF-ga-null", "application/pdf")
+        .await
+        .unwrap();
+    assert_eq!(f_null_hit.id, "file_ga_null");
+
+    // Fall 3: Remote HTTP 200 mit abgelaufenem expires_at (GA-30-Tage-Karenzzeit) -> Re-Upload
+    let f2 = provider
+        .upload_file("probe-a.pdf", b"%PDF-ga-111", "application/pdf")
+        .await
+        .unwrap();
+    assert_eq!(f2.id, "file_ga_2");
+
+    // Fall 4: Remote expires_at < 5 Min Restlaufzeit -> Re-Upload
+    let f3 = provider
+        .upload_file("probe-a.pdf", b"%PDF-ga-111", "application/pdf")
+        .await
+        .unwrap();
+    assert_eq!(f3.id, "file_ga_3");
+
+    // Fall 5: GA 404 file_expired beim Artefakt-Download -> deutsche Fehlermeldung ohne Secret
+    let expired_file = provider
+        .download_generated_file("live/ga", "prompt-1", "file_expired_1")
+        .await;
+    let err = expired_file.error.as_deref().unwrap();
+    assert!(
+        err.contains("HTTP 404") && err.contains("abgelaufen") && !err.contains(secret),
+        "Unerwartete Fehlermeldung: {err}"
+    );
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 9);
+    for (idx, req) in reqs.iter().enumerate() {
+        assert!(
+            !req.headers.contains_key("anthropic-beta"),
+            "Request #{idx} ({}) durfte keinen anthropic-beta-Header senden",
+            req.request_line
+        );
+    }
 }
