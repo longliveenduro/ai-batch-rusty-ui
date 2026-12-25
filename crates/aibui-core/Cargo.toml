@@ -25,7 +25,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
 thiserror = "2"
-tokio = { workspace = true, features = ["fs", "sync", "rt", "net", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "sync", "rt", "net", "time"] }
 toml = "1.2"
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
@@ -36,4 +36,4 @@ zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] 
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "3", features = ["full", "visit"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "test-util"] }

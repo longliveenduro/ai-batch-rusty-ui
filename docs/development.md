@@ -45,6 +45,7 @@ In der Wurzel-`Cargo.toml` ist `default-members = ["crates/aibui-core"]` gesetzt
 ```bash
 # Rust-Formatierung, Linting, Unit-Tests & Abhängigkeitsprüfung (Core / Workspace)
 cargo fmt --all -- --check
+cargo clippy -p aibui-core --lib -- -D warnings # Produktiv-Features ohne [dev-dependencies]
 cargo clippy -p aibui-core --all-targets -- -D warnings
 cargo test -p aibui-core
 cargo deny check       # Advisories, Lizenzen, Bans & Quellen (Teilchecks: advisories/licenses/bans/sources)
@@ -139,9 +140,9 @@ Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.conf
 
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start vier Jobs:
 
-1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
+1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --lib -- -D warnings` (Produktiv-Features ohne `[dev-dependencies]`), `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
 2. **`frontend`:** `npm ci`, `npm run check:tauri-parity` (Tauri-v2-Versionsparität zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
-3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
+3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --lib --bins -- -D warnings` (ohne `[dev-dependencies]`), `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --no-default-features` (analog `tauri dev`), `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 4. **`cargo-deny`:** Prüft die Rust-Abhängigkeiten über `EmbarkStudios/cargo-deny-action@v2` gegen [`deny.toml`](../deny.toml) (RustSec-Advisories inkl. `yanked`/`unmaintained`/`unsound`, Lizenzen, Bans/Wildcards/Doppelungen und erlaubte Quellen).
 
 ## 7. Automatische Abhängigkeits-Updates (Dependabot)

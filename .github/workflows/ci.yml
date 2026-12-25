@@ -24,7 +24,10 @@ jobs:
       - name: Formatierung prüfen
         run: cargo fmt --all -- --check
 
-      - name: Clippy (aibui-core)
+      - name: Clippy ohne Dev-Dependencies (aibui-core --lib)
+        run: cargo clippy -p aibui-core --lib -- -D warnings
+
+      - name: Clippy alle Targets (aibui-core)
         run: cargo clippy -p aibui-core --all-targets -- -D warnings
 
       - name: Unit-Tests (aibui-core)
@@ -128,7 +131,13 @@ jobs:
       - name: Cargo-Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Clippy (gesamter Workspace)
+      - name: Clippy ohne Dev-Dependencies (Workspace --lib --bins)
+        run: cargo clippy --workspace --lib --bins -- -D warnings
+
+      - name: Tauri-Dev-Kompilierung prüfen (--no-default-features)
+        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --no-default-features
+
+      - name: Clippy alle Targets (gesamter Workspace)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests (gesamter Workspace)
