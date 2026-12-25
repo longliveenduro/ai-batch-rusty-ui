@@ -481,6 +481,8 @@
     selectedEffort = seed.think || defaultEffortForModel(models, selectedModel);
     maxOutputTokens = seed.max_out;
     systemPrompt = seed.system;
+    enablePromptCache = Boolean(seed.cache);
+    enableCodeExecution = Boolean(seed.code);
     jobLabel = seed.label;
     selectedFiles = seed.file_paths;
     fileProblems = await validateFiles(seed.provider, seed.file_paths.map(basenameOf));
@@ -502,6 +504,8 @@
     selectedEffort = entry.think || defaultEffortForModel(models, selectedModel);
     maxOutputTokens = entry.max_out || defaultMaxOutputTokens(currentProvider ?? undefined, 'live_chat') || 32768;
     systemPrompt = entry.system;
+    enablePromptCache = Boolean(entry.cache);
+    enableCodeExecution = Boolean(entry.code);
     jobLabel = entry.label;
     selectedFiles = entry.file_paths;
     fileProblems = await validateFiles(entry.provider, entry.file_paths.map(basenameOf));
@@ -536,6 +540,13 @@
     }
   }
 
+  function activeLiveChatFeatureFlags(): { cache: boolean; code: boolean } {
+    return {
+      cache: Boolean(currentProvider?.supports_prompt_cache && enablePromptCache),
+      code: Boolean(currentProvider?.supports_code_execution && enableCodeExecution),
+    };
+  }
+
   async function onSendLiveChat() {
     const prompt = liveChatDraft.trim();
     if (!prompt || liveChat.streaming) return;
@@ -557,6 +568,7 @@
         file_paths: selectedFiles,
         think: selectedEffort,
         max_out: Number(maxOutputTokens),
+        ...activeLiveChatFeatureFlags(),
         seed_turns: seedTurns,
         prompt,
         auto_name: autoName,
@@ -590,6 +602,7 @@
         file_paths: selectedFiles,
         think: selectedEffort,
         max_out: Number(maxOutputTokens),
+        ...activeLiveChatFeatureFlags(),
       });
       flushPendingLiveEvents(lastTurn.key, started.session_id, started.row_key);
       await refreshJobs();
@@ -892,6 +905,8 @@
           bind:systemPrompt
           bind:selectedEffort
           bind:maxOutputTokens
+          bind:enablePromptCache
+          bind:enableCodeExecution
           bind:draftMessage={liveChatDraft}
           {onFilesChange}
           onSend={onSendLiveChat}

@@ -1,4 +1,4 @@
-import type { JobEvent } from './api';
+import type { JobEvent, RowFile } from './api';
 import { formatInteger } from './format';
 import type { StatusMessage } from './jobState';
 import type { LiveChatSnapshot, LiveChatTurn } from './liveChatState';
@@ -36,13 +36,40 @@ function errorBlock(error: string): string {
   return error ? `> **Fehler:** ${error}` : '';
 }
 
+function formatSingleTurnFile(file: RowFile): string {
+  const label = file.name || file.id;
+  return file.error ? `${label} (Fehler: ${file.error})` : label;
+}
+
+function formatTurnFiles(files: readonly RowFile[]): string {
+  if (files.length === 0) return '';
+  return `Erzeugte Dateien: ${files.map(formatSingleTurnFile).join(', ')}`;
+}
+
 function formatTurnAnswer(turn: LiveChatTurn): string {
   const parts = [
     turn.text.trimEnd(),
+    formatTurnFiles(turn.files),
     cancelledMarker(turn.finish),
     errorBlock(turn.error),
   ].filter(Boolean);
   return parts.join('\n\n') || '*(Keine Antwort)*';
+}
+
+/** Formatiert die Kurzübersicht für die eingeklappte Optionsleiste im Live-Chat. */
+export function formatLiveChatOptionsSummary(
+  fileCount: number,
+  effort: string,
+  cacheActive: boolean,
+  codeActive: boolean,
+): string {
+  const parts = [
+    fileCount > 0 ? `${fileCount} Datei(en)` : '',
+    `Denktiefe: ${effort}`,
+    cacheActive ? 'Cache (1h)' : '',
+    codeActive ? 'Code-Ausführung' : '',
+  ].filter(Boolean);
+  return parts.join(' · ');
 }
 
 function formatTranscriptTurn(turn: LiveChatTurn, index: number): string {

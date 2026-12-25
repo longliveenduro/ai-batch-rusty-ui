@@ -1280,4 +1280,144 @@ describe('App – Live-Chat (Tab-Sync, Streaming, Abbruch & Batch-Übergabe)', (
     });
     expect(await screen.findByText('Markdown exportiert: retry-chat.md')).toBeInTheDocument();
   });
+
+  it('sendet Cache-/Code-Flags, lädt sie aus Seed/Verlauf und rendert Live-Chat-Artefakte direkt nach Stream-Ende', async () => {
+    const user = userEvent.setup();
+    const savedClaude = makeJobEntry({
+      name: 'live/claude-art',
+      provider: 'claude',
+      mode: 'live_chat',
+      model: 'claude-fable-5-2',
+      label: 'Claude Artefakte',
+      cache: true,
+      code: true,
+      rows: [
+        {
+          key: 'prompt-1',
+          prompt: 'Erstelle Excel',
+          text: 'Erledigt.',
+          thinking: null,
+          model: 'claude-fable-5-2',
+          finish: 'STOP',
+          finish_notice: null,
+          usage: { input: 50, cached: 0, thinking: 0, output: 10, tool: 0 },
+          error: null,
+          secs: 2,
+          files: [],
+        },
+      ],
+    });
+    const batchJob = makeJobEntry({
+      name: 'batches/with-flags',
+      provider: 'gemini',
+      cache: false,
+      code: true,
+    });
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true, claude: true }),
+      jobs: [savedClaude, batchJob],
+      onInvoke(cmd, args) {
+        if (cmd === 'send_live_chat_message') {
+          return { session_id: 'live/claude-art', row_key: 'prompt-2' };
+        }
+        if (cmd === 'retry_live_chat_turn') {
+          return { session_id: 'live/claude-art', row_key: 'prompt-2' };
+        }
+        if (cmd === 'get_job' && args?.name === 'live/claude-art') return savedClaude;
+        if (cmd === 'prepare_live_chat_from_row') {
+          return {
+            provider: 'gemini',
+            model: 'gemini-4-carbon',
+            label: 'Chat: Seed Flags',
+            system: '',
+            think: 'high',
+            max_out: 32768,
+            cache: false,
+            code: true,
+            file_paths: [],
+            missing_files: [],
+            turns: [{ prompt: 'P', text: 'A', thinking: null, model: 'gemini-4-carbon' }],
+            note: 'Vorbereitet',
+          };
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    // Gespeicherten Claude-Live-Chat mit cache=true, code=true öffnen
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(screen.getByRole('button', { name: /Claude Artefakte/ }));
+    await user.click(await screen.findByRole('button', { name: 'Im Live-Chat öffnen' }));
+    expect(await screen.findByText(/Cache \(1h\) · Code-Ausführung/)).toBeInTheDocument();
+
+    // Senden übergibt cache/code, abgeschlossenes Event zeigt Artefakt sofort
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Noch ein Diagramm');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => {
+      const sendCall = tauri.calls.find((c) => c.cmd === 'send_live_chat_message');
+      expect(sendCall?.args?.request).toMatchObject({ cache: true, code: true });
+    });
+
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: 'live/claude-art',
+      row_key: 'prompt-2',
+      row: {
+        key: 'prompt-2',
+        prompt: 'Noch ein Diagramm',
+        text: 'Hier ist die Datei.',
+        thinking: null,
+        model: 'claude-fable-5-2',
+        finish: 'STOP',
+        finish_notice: null,
+        usage: { input: 60, cached: 50, thinking: 0, output: 15, tool: 0 },
+        error: null,
+        secs: 3,
+        files: [
+          {
+            id: 'f-live-1',
+            name: 'auswertung.xlsx',
+            path: 'artifacts/live/claude-art/prompt-2/f-live-1/auswertung.xlsx',
+            size: 2048,
+            error: null,
+          },
+        ],
+      },
+    });
+    expect(await screen.findByText('auswertung.xlsx')).toBeInTheDocument();
+    expect(screen.getByText('Excel')).toBeInTheDocument();
+
+    // Retry übergibt ebenfalls cache/code
+    await user.click(screen.getByRole('button', { name: 'Antwort neu generieren' }));
+    await waitFor(() => {
+      const retryCall = tauri.calls.find((c) => c.cmd === 'retry_live_chat_turn');
+      expect(retryCall?.args?.request).toMatchObject({ cache: true, code: true });
+    });
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: 'live/claude-art',
+      row_key: 'prompt-2',
+      row: {
+        key: 'prompt-2',
+        prompt: 'Noch ein Diagramm',
+        text: 'Retry ok.',
+        thinking: null,
+        model: 'claude-fable-5-2',
+        finish: 'STOP',
+        finish_notice: null,
+        usage: { input: 60, cached: 50, thinking: 0, output: 15, tool: 0 },
+        error: null,
+        secs: 1,
+        files: [],
+      },
+    });
+    expect(await screen.findByText('Retry ok.')).toBeInTheDocument();
+
+    // Seed aus Batch-Antwort übernimmt code=true
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(screen.getByRole('button', { name: /Testlauf/ }));
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat starten' }));
+    expect(await screen.findByText(/Denktiefe: high · Code-Ausführung/)).toBeInTheDocument();
+  });
 });

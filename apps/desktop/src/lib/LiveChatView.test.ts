@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { defaultKeyStatuses, defaultModels, defaultProviders } from '../test/tauriMock';
+import { defaultKeyStatuses, defaultModels, defaultProviders, setupTauriMocks } from '../test/tauriMock';
 import type { StatusMessage } from './jobState';
 import LiveChatView from './LiveChatView.svelte';
 import { emptyLiveChatSnapshot, type LiveChatSnapshot, type LiveChatTurn } from './liveChatState';
@@ -17,6 +17,7 @@ function makeTurn(overrides: Partial<LiveChatTurn> = {}): LiveChatTurn {
     usage: { input: 20, cached: 0, thinking: 5, output: 10, tool: 0 },
     error: '',
     secs: 2,
+    files: [],
     streaming: false,
     ...overrides,
   };
@@ -31,6 +32,8 @@ function makeProps(overrides: {
   autoName?: boolean;
   geminiKeyConfigured?: boolean;
   labelNotice?: StatusMessage | null;
+  enablePromptCache?: boolean;
+  enableCodeExecution?: boolean;
   onSend?: () => void;
   onCancel?: () => void;
   onNewChat?: () => void;
@@ -57,6 +60,8 @@ function makeProps(overrides: {
     systemPrompt: '',
     selectedEffort: 'high',
     maxOutputTokens: 32768,
+    enablePromptCache: overrides.enablePromptCache ?? false,
+    enableCodeExecution: overrides.enableCodeExecution ?? false,
     draftMessage: overrides.draftMessage ?? '',
     onFilesChange: vi.fn(),
     onSend: overrides.onSend ?? vi.fn(),
@@ -107,6 +112,7 @@ describe('LiveChatView', () => {
           usage: null,
           error: '',
           secs: null,
+          files: [],
           streaming: true,
         },
       ],
@@ -244,5 +250,99 @@ describe('LiveChatView', () => {
       'automatisch aus dem Prompt',
     );
     expect(screen.getByText(/geht dafür an Google.*OpenAI-Chat/)).toBeInTheDocument();
+  });
+
+  it('blendet Cache- und Code-Ausführungs-Optionen anbieterabhängig ein und aktualisiert die Summary', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      LiveChatView,
+      makeProps({ providerIndex: 0, enableCodeExecution: true }),
+    );
+    expect(screen.getByText('Denktiefe: high · Code-Ausführung')).toBeInTheDocument();
+    await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
+    expect(screen.getByRole('checkbox', { name: /Bilder erzeugen lassen/ })).toBeChecked();
+    expect(screen.queryByRole('checkbox', { name: /Prompt-Cache/ })).not.toBeInTheDocument();
+
+    // OpenAI: keine Toggles
+    await rerender(
+      makeProps({ providerIndex: 1, enablePromptCache: true, enableCodeExecution: true }),
+    );
+    expect(screen.queryByRole('checkbox', { name: /Prompt-Cache/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /erzeugen lassen/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Denktiefe: high')).toBeInTheDocument();
+
+    // Claude: Prompt-Cache (1h) & Code-Ausführung
+    await rerender(
+      makeProps({ providerIndex: 2, enablePromptCache: true, enableCodeExecution: true }),
+    );
+    expect(screen.getByText('Denktiefe: high · Cache (1h) · Code-Ausführung')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Prompt-Cache halten/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ })).toBeChecked();
+  });
+
+  it('rendert Artefakt-Karten (Bild, Office, Fehler) und Tool-Token in LiveChatTurnCard', async () => {
+    setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'read_artifact_preview') {
+          return {
+            name: 'plot.png',
+            kind: 'image',
+            mime_type: 'image/png',
+            size: 3,
+            data_base64: btoa('PNG'),
+          };
+        }
+        return undefined;
+      },
+    });
+    const origCreate = URL.createObjectURL;
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: () => 'blob:live-art',
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    try {
+      const snap: LiveChatSnapshot = {
+        sessionId: 'live/art-1',
+        streaming: false,
+        progress: '',
+        notice: null,
+        turns: [
+          makeTurn({
+            text: '',
+            usage: { input: 100, cached: 10, thinking: 5, output: 20, tool: 42 },
+            files: [
+              {
+                id: 'img-1',
+                name: 'plot.png',
+                path: 'artifacts/live/art-1/prompt-1/img-1/plot.png',
+                size: 512,
+                error: null,
+              },
+              {
+                id: 'err-1',
+                name: 'fehlt.xlsx',
+                path: null,
+                size: null,
+                error: 'Download HTTP 404',
+              },
+            ],
+          }),
+        ],
+      };
+
+      render(LiveChatView, makeProps({ snapshot: snap }));
+      expect(await screen.findByRole('img', { name: 'plot.png' })).toHaveAttribute(
+        'src',
+        'blob:live-art',
+      );
+      expect(screen.getByText('Download HTTP 404')).toBeInTheDocument();
+      expect(screen.getByText(/Tool 42/)).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: origCreate });
+    }
   });
 });

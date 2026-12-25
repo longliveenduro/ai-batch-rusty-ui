@@ -1,4 +1,11 @@
-import type { JobEntry, JobRow, LiveChatEvent, LiveChatSeed, LiveChatSeedTurn } from './api';
+import type {
+  JobEntry,
+  JobRow,
+  LiveChatEvent,
+  LiveChatSeed,
+  LiveChatSeedTurn,
+  RowFile,
+} from './api';
 import { formatJobError } from './status';
 
 export interface LiveChatTurn {
@@ -11,6 +18,7 @@ export interface LiveChatTurn {
   usage: JobRow['usage'] | null;
   error: string;
   secs: number | null;
+  files: RowFile[];
   streaming: boolean;
 }
 
@@ -37,6 +45,7 @@ export function turnFromJobRow(row: JobRow): LiveChatTurn {
     usage: row.usage,
     error: formatJobError(row.error),
     secs: row.secs,
+    files: row.files ?? [],
     streaming: false,
   };
 }
@@ -56,6 +65,7 @@ export function turnsFromSeed(seed: LiveChatSeed): LiveChatTurn[] {
     usage: null,
     error: '',
     secs: null,
+    files: [],
     streaming: false,
   }));
 }
@@ -80,6 +90,7 @@ export function createPendingTurn(key: string, prompt: string, model: string): L
     usage: null,
     error: '',
     secs: null,
+    files: [],
     streaming: true,
   };
 }
@@ -118,6 +129,7 @@ export function startRetryTurn(
       usage: null,
       error: '',
       secs: null,
+      files: [],
       streaming: true,
     })),
   };

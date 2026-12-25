@@ -221,6 +221,7 @@ async fn collect_stream_events(
     tokio::time::timeout(timeout, async {
         while let Some(ev) = rx.recv().await {
             match ev {
+                LiveChatStreamEvent::Progress { .. } => {}
                 LiveChatStreamEvent::ThinkingDelta { text } => {
                     acc.thinking_deltas += 1;
                     acc.thinking_text.push_str(&text);
@@ -313,6 +314,10 @@ async fn run_stream_roundtrip(
         }],
         thinking_effort: Some(effort.to_string()),
         max_output_tokens,
+        enable_prompt_cache: false,
+        enable_code_execution: false,
+        artifact_entry: None,
+        artifact_row_key: None,
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -532,6 +537,8 @@ async fn verify_runner_stream_cancel(provider: Provider, model: &str, effort: &s
         file_paths: Vec::new(),
         think: effort.to_string(),
         max_out: 4_096,
+        cache: false,
+        code: false,
         seed_turns: Vec::new(),
         prompt: "Schreibe eine ausführliche Abhandlung mit mindestens 2000 Wörtern über die Geschichte der Kryptographie von der Antike bis zur Post-Quanten-Kryptographie.".to_string(),
         auto_name: false,
@@ -772,9 +779,9 @@ async fn live_openai_stream_cancel() {
 #[ignore = "Live-Verifikation gegen echte Claude-API (opt-in)"]
 async fn live_claude_stream_thinking_usage_and_file_cache() {
     let (api_key, source) = load_api_key(Provider::Claude);
-    let (_store, cache, _dir) = build_test_store_and_cache();
-    let provider =
-        ClaudeLiveChatProvider::new(api_key.clone(), cache.clone()).expect("Claude init");
+    let (_store, cache, dir) = build_test_store_and_cache();
+    let provider = ClaudeLiveChatProvider::new(api_key.clone(), cache.clone(), dir.path())
+        .expect("Claude init");
     let model = env_model("AIBUI_LIVE_CLAUDE_MODEL", None, DEFAULT_CLAUDE_MODEL);
     let code = short_code("CLD-CODE");
     let pdf = build_minimal_pdf(&[

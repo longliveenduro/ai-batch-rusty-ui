@@ -34,10 +34,18 @@ const sampleRow = (overrides: Partial<JobRow> = {}): JobRow => ({
 
 describe('liveChatState', () => {
   it('wandelt JobEntry und LiveChatSeed verlustfrei in Runden und Seed-Runden um', () => {
-    const job = makeJobEntry({ rows: [sampleRow()] });
+    const file = {
+      id: 'f1',
+      name: 'bild-1.png',
+      path: 'artifacts/live/1/prompt-1/f1/bild-1.png',
+      size: 123,
+      error: null,
+    };
+    const job = makeJobEntry({ rows: [sampleRow({ files: [file] })] });
     const jobTurns = turnsFromJob(job);
     expect(jobTurns).toHaveLength(1);
     expect(jobTurns[0].thinking).toBe('Gedanke');
+    expect(jobTurns[0].files).toEqual([file]);
     expect(jobTurns[0].streaming).toBe(false);
 
     const seed: LiveChatSeed = {
@@ -81,15 +89,23 @@ describe('liveChatState', () => {
     expect(snap.turns[0].text).toBe('Hi Welt');
 
     // Completed setzt streaming auf false und leert progress
+    const artifactFile = {
+      id: 'f2',
+      name: 'plot.png',
+      path: 'artifacts/live/s1/prompt-1/f2/plot.png',
+      size: 42,
+      error: null,
+    };
     const done = applyLiveChatEvent(snap, {
       kind: 'completed',
       session_id: 'live/s1',
       row_key: 'prompt-1',
-      row: sampleRow({ text: 'Hi Welt', thinking: 'Plan ' }),
+      row: sampleRow({ text: 'Hi Welt', thinking: 'Plan ', files: [artifactFile] }),
     });
     expect(done.streaming).toBe(false);
     expect(done.progress).toBe('');
     expect(done.notice).toBeNull();
+    expect(done.turns[0].files).toEqual([artifactFile]);
 
     // Cancelled zeigt Hinweis
     const cancelled = applyLiveChatEvent(snap, {
@@ -146,6 +162,7 @@ describe('liveChatState', () => {
           usage: null,
           error: '',
           secs: 1,
+          files: [],
           streaming: false,
         },
         {
@@ -158,6 +175,15 @@ describe('liveChatState', () => {
           usage: { input: 5, cached: 0, thinking: 1, output: 2, tool: 0 },
           error: 'Abgebrochen',
           secs: 3,
+          files: [
+            {
+              id: 'old-f',
+              name: 'alt.png',
+              path: 'artifacts/live/r1/prompt-2/old-f/alt.png',
+              size: 10,
+              error: null,
+            },
+          ],
           streaming: false,
         },
       ],
@@ -183,6 +209,7 @@ describe('liveChatState', () => {
       usage: null,
       error: '',
       secs: null,
+      files: [],
       streaming: true,
     });
   });

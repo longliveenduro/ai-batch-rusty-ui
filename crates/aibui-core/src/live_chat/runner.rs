@@ -92,6 +92,10 @@ pub struct SendLiveChatRequest {
     pub think: String,
     pub max_out: u32,
     #[serde(default)]
+    pub cache: bool,
+    #[serde(default)]
+    pub code: bool,
+    #[serde(default)]
     pub seed_turns: Vec<LiveChatSeedTurn>,
     pub prompt: String,
     #[serde(default)]
@@ -112,6 +116,10 @@ pub struct RetryLiveChatRequest {
     pub file_paths: Vec<String>,
     pub think: String,
     pub max_out: u32,
+    #[serde(default)]
+    pub cache: bool,
+    #[serde(default)]
+    pub code: bool,
 }
 
 struct PendingAutoName {
@@ -181,6 +189,12 @@ impl StreamAccumulator {
         row_key: &str,
     ) {
         match event {
+            LiveChatStreamEvent::Progress { step } => {
+                sink.emit(LiveChatEvent::Progress {
+                    session_id: session_id.to_string(),
+                    step,
+                });
+            }
             LiveChatStreamEvent::ThinkingDelta { text } => {
                 self.thinking.push_str(&text);
                 sink.emit(LiveChatEvent::ThinkingDelta {
@@ -308,21 +322,39 @@ fn load_live_session_for_update(
     Ok(existing)
 }
 
-fn apply_session_settings(
-    entry: &mut JobEntry,
-    model: &str,
-    system: &str,
-    think: &str,
+struct SessionSettings<'a> {
+    model: &'a str,
+    system: &'a str,
+    think: &'a str,
     max_out: u32,
-    file_names: &[String],
-    file_paths: &[String],
-) {
-    entry.model = model.trim().to_string();
-    entry.system = system.trim().to_string();
-    entry.think = think.to_string();
-    entry.max_out = max_out;
-    entry.files = file_names.to_vec();
-    entry.file_paths = file_paths.to_vec();
+    cache: bool,
+    code: bool,
+    file_names: &'a [String],
+    file_paths: &'a [String],
+}
+
+fn resolve_provider_flags(
+    provider: Provider,
+    cache: bool,
+    code: bool,
+) -> (Option<bool>, Option<bool>) {
+    let spec = provider_spec(provider);
+    (
+        spec.supports_prompt_cache.then_some(cache),
+        spec.supports_code_execution.then_some(code),
+    )
+}
+
+fn apply_session_settings(entry: &mut JobEntry, settings: SessionSettings<'_>) {
+    let (cache, code) = resolve_provider_flags(entry.provider, settings.cache, settings.code);
+    entry.model = settings.model.trim().to_string();
+    entry.system = settings.system.trim().to_string();
+    entry.think = settings.think.to_string();
+    entry.max_out = settings.max_out;
+    entry.cache = cache;
+    entry.code = code;
+    entry.files = settings.file_names.to_vec();
+    entry.file_paths = settings.file_paths.to_vec();
     entry.status = JobStatus::Running;
     entry.provider_state = Some("streaming".to_string());
     entry.error = None;
@@ -485,6 +517,7 @@ fn build_new_session_entry(
     } else {
         clean_label
     };
+    let (cache, code) = resolve_provider_flags(req.provider, req.cache, req.code);
     JobEntry {
         name: format!("live/{}", Uuid::new_v4()),
         provider: req.provider,
@@ -497,8 +530,8 @@ fn build_new_session_entry(
         system: req.system.trim().to_string(),
         think,
         max_out: req.max_out,
-        cache: None,
-        code: None,
+        cache,
+        code,
         interactions: None,
         description: None,
         created: ZonedDateTime::now()
@@ -628,8 +661,8 @@ impl LiveChatRunner {
             status: JobStatus::Running,
         });
         Ok(LiveChatTurnTask {
-            session_id,
-            row_key,
+            session_id: session_id.clone(),
+            row_key: row_key.clone(),
             provider,
             file_paths: entry.file_paths,
             file_names: entry.files,
@@ -640,6 +673,10 @@ impl LiveChatRunner {
                 messages,
                 thinking_effort: Some(entry.think),
                 max_output_tokens: entry.max_out,
+                enable_prompt_cache: entry.cache.unwrap_or(false),
+                enable_code_execution: entry.code.unwrap_or(false),
+                artifact_entry: Some(session_id),
+                artifact_row_key: Some(row_key),
             },
             prompt,
             cancel_rx,
@@ -694,12 +731,16 @@ impl LiveChatRunner {
                 let mut existing = load_live_session_for_update(&store, id, req.provider)?;
                 apply_session_settings(
                     &mut existing,
-                    &req.model,
-                    &req.system,
-                    think,
-                    req.max_out,
-                    file_names,
-                    file_paths,
+                    SessionSettings {
+                        model: &req.model,
+                        system: &req.system,
+                        think,
+                        max_out: req.max_out,
+                        cache: req.cache,
+                        code: req.code,
+                        file_names,
+                        file_paths,
+                    },
                 );
                 existing
             }
@@ -729,12 +770,16 @@ impl LiveChatRunner {
         let (row_key, prompt, prior_rows) = resolve_retry_target(&entry)?;
         apply_session_settings(
             &mut entry,
-            &req.model,
-            &req.system,
-            think,
-            req.max_out,
-            file_names,
-            file_paths,
+            SessionSettings {
+                model: &req.model,
+                system: &req.system,
+                think,
+                max_out: req.max_out,
+                cache: req.cache,
+                code: req.code,
+                file_names,
+                file_paths,
+            },
         );
         let messages = history_messages_from_rows(&prior_rows, &prompt);
         entry.prompts.insert(row_key.clone(), prompt.clone());
@@ -999,7 +1044,7 @@ impl LiveChatRunner {
     }
 
     fn finish_completed(&self, task: &LiveChatTurnTask, row: JobRow) {
-        let status = if row.error.is_some() && row.text.trim().is_empty() {
+        let status = if row.error.is_some() && row.text.trim().is_empty() && row.files.is_empty() {
             JobStatus::Failed
         } else {
             JobStatus::Succeeded

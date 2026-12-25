@@ -28,6 +28,10 @@ pub struct LiveChatSeed {
     pub system: String,
     pub think: String,
     pub max_out: u32,
+    #[serde(default)]
+    pub cache: bool,
+    #[serde(default)]
+    pub code: bool,
     pub file_paths: Vec<String>,
     pub missing_files: Vec<String>,
     pub turns: Vec<LiveChatSeedTurn>,
@@ -100,6 +104,8 @@ pub fn live_chat_seed_from_job(
         system: entry.system.clone(),
         think,
         max_out,
+        cache: entry.cache.unwrap_or(false),
+        code: entry.code.unwrap_or(false),
         file_paths,
         missing_files,
         turns,

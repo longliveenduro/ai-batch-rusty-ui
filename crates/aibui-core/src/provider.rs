@@ -562,12 +562,21 @@ pub struct LiveChatRequest {
     pub messages: Vec<LiveChatMessage>,
     pub thinking_effort: Option<String>,
     pub max_output_tokens: u32,
+    #[serde(default)]
+    pub enable_prompt_cache: bool,
+    #[serde(default)]
+    pub enable_code_execution: bool,
+    #[serde(default)]
+    pub artifact_entry: Option<String>,
+    #[serde(default)]
+    pub artifact_row_key: Option<String>,
 }
 
 /// Stream-Ereignis während einer Live-Chat-Antwort (M4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LiveChatStreamEvent {
+    Progress { step: String },
     ThinkingDelta { text: String },
     TextDelta { text: String },
     Completed { row: Box<JobRow> },

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FeatureToggles from './FeatureToggles.svelte';
   import type { ExecutionMode, ModelItem, ProviderSpec } from './api';
 
   let {
@@ -39,11 +40,6 @@
       ? currentProvider?.max_output_tokens_background
       : currentProvider?.max_output_tokens_batch,
   );
-  const hasPromptCache = $derived(Boolean(currentProvider?.supports_prompt_cache));
-  const hasCodeExecution = $derived(
-    Boolean(currentProvider?.supports_code_execution && currentProvider.code_execution_label),
-  );
-  const hasFeatureToggles = $derived(hasPromptCache || hasCodeExecution);
 </script>
 
 <div class="composer-options">
@@ -87,21 +83,5 @@
     </p>
   {/if}
 
-  {#if hasFeatureToggles}
-    <div class="options-toggles">
-      {#if hasPromptCache}
-        <label class="checkbox-row">
-          <input type="checkbox" bind:checked={enablePromptCache} />
-          <span>Dateien im Prompt-Cache halten (1 Stunde, Schreiben 2× Eingabepreis)</span>
-        </label>
-      {/if}
-
-      {#if hasCodeExecution}
-        <label class="checkbox-row">
-          <input type="checkbox" bind:checked={enableCodeExecution} />
-          <span>{currentProvider?.code_execution_label}</span>
-        </label>
-      {/if}
-    </div>
-  {/if}
+  <FeatureToggles {currentProvider} bind:enablePromptCache bind:enableCodeExecution />
 </div>
