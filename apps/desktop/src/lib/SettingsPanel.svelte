@@ -60,6 +60,15 @@
     </div>
   </div>
 
+  {#if apiKeyProvider === 'gemini'}
+    <p class="muted options-hint" style="margin-top: 8px;" data-testid="gemini-pro-hint">
+      <strong>Hinweis zu Google AI Pro:</strong> Ein direkter Google-Konto-Login deckt das
+      Consumer-Abo laut Google-Nutzungsbedingungen nicht für Drittanbieter-Apps ab. Mit einem
+      privaten Google-AI-Pro-Abo lassen sich jedoch die enthaltenen monatlichen 10-USD-Credits über
+      <code>aistudio.google.com</code> (Prepay-Billing) mit einem normalen Gemini-API-Key nutzen.
+    </p>
+  {/if}
+
   <div class="row" style="margin-top: 10px;">
     <button type="button" class="btn primary" onclick={handleSaveKey}>
       Im Schlüsselbund speichern

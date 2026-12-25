@@ -92,4 +92,35 @@ describe('SettingsPanel', () => {
     expect(screen.getByText('Fehler beim Lesen.')).toHaveClass('notice', 'err');
     expect(screen.queryByText('Lokale Pfade')).not.toBeInTheDocument();
   });
+
+  it('zeigt den Google-AI-Pro-Hinweis ausschließlich bei ausgewähltem Gemini-Anbieter ohne externen Link', async () => {
+    const user = userEvent.setup();
+
+    render(SettingsPanel, {
+      providers: defaultProviders(),
+      keyStatuses: defaultKeyStatuses(),
+      appInfo: defaultAppInfo(),
+      settingsMessage: null,
+      onSaveKey: vi.fn().mockResolvedValue(true),
+      onDeleteKey: vi.fn(),
+      onImportLegacy: vi.fn(),
+    });
+
+    const hint = screen.getByTestId('gemini-pro-hint');
+    expect(hint).toHaveTextContent('Google AI Pro');
+    expect(hint).toHaveTextContent('10-USD-Credits');
+    expect(hint).toHaveTextContent('aistudio.google.com');
+    expect(hint).toHaveTextContent('API-Key');
+    expect(within(hint).queryByRole('link')).not.toBeInTheDocument();
+
+    const providerSelect = screen.getByLabelText('Anbieter');
+    await user.selectOptions(providerSelect, 'openai');
+    expect(screen.queryByTestId('gemini-pro-hint')).not.toBeInTheDocument();
+
+    await user.selectOptions(providerSelect, 'claude');
+    expect(screen.queryByTestId('gemini-pro-hint')).not.toBeInTheDocument();
+
+    await user.selectOptions(providerSelect, 'gemini');
+    expect(screen.getByTestId('gemini-pro-hint')).toBeInTheDocument();
+  });
 });
