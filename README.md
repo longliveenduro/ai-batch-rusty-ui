@@ -15,7 +15,7 @@ Native Ubuntu-26.04-Desktop-Anwendung (Wayland) in **Rust (Tauri v2 + Svelte 5)*
 
 Bereits umgesetzt:
 
-- **Architektur-Evaluierung & ADR:** [`docs/architecture.md`](docs/architecture.md)
+- **Architektur-Evaluierung & ADRs:** [`docs/architecture.md`](docs/architecture.md) (ADR-001) sowie [`docs/google-pro-account-evaluation.md`](docs/google-pro-account-evaluation.md) (ADR-002 zur Nutzung eines privaten Google-AI-Pro-Accounts, #67, inkl. kompaktem Hinweis in `SettingsPanel.svelte`)
 - **Entwicklerhandbuch:** [`docs/development.md`](docs/development.md)
 - **Rust-Fachlogik (`crates/aibui-core`):** Modelle, Preise (Stand 18.12.2026), `prices.toml`-Parser, Kostenschätzung, Dateityp-Validierung, `BatchProvider`- & `LiveChatProvider`-Traits, SQLite-Persistenz (Schema v5 inkl. `file_upload_cache`, `file_paths_json`, `job_rows.thinking` und `jobs.container_id`), Legacy-Import (`batch_jobs.json`), Keyring-Speicher mit Env-Fallback, HTTP-Schicht (`reqwest`, Timeouts inkl. Streaming-Preset, IPv4-first-DNS), Secret-maskierendes `tracing`-Logging, Artefakt-Ablage inkl. Typ-/MIME-Klassifikation und sicherem Lesen/Kopieren, vollständiger Markdown-Export (`export.rs`), Auto-Naming-Logik, Gesprächsverlauf (`talk.rs`), Google-Gemini-Provider (Batch & Hintergrund/Long Decode) sowie **Live-/Streaming-Chat-Provider (`live_chat/`) für Gemini, OpenAI und Claude** (SSE-Streaming, Files-API-Upload mit SHA-256-Cache, Gemini-/Claude-Code-Ausführung inkl. lokaler Artefakt-Ablage, Container-Wiederverwendung & `pause_turn`-Fortsetzung bei Claude, optionales Claude-1h-Prompt-Caching, `LiveChatRunner` mit Abbruch & Batch-Poller-Isolation).
 - **Hintergrund-Orchestrierung & Desktop-App (`crates/aibui-core/src/jobs/`, `apps/desktop`):** Asynchroner Job-Start per Tauri-Command, persistente `tokio`-Polling-Schleife (10-Sekunden-Takt, Stopp nach 3 Fehlern in Folge bzw. sofort bei HTTP 403/404, Wiederaufnahme laufender Jobs nach App-Neustart), Live-Updates über Tauri-Events (`job-event`) unabhängig vom aktiven Tab, nativer Datei-Dialog via `tauri-plugin-dialog` (XDG Desktop Portal) sowie Verlaufsaktionen (*Abbrechen*, *Löschen* inkl. Artefakte, *Eingaben übernehmen*, *Gespräch fortsetzen*).
@@ -66,8 +66,9 @@ ai-batch-rusty-ui/
 │       ├── scripts/            # complexity-report.mjs & check-tauri-parity.mjs
 │       └── src-tauri/          # Tauri-v2-Host, Commands, Wayland-Quirk, .deb-Config
 ├── docs/
-│   ├── architecture.md         # Evaluierung, ADR-001, Rust-Kompass & Roadmap
-│   └── development.md          # Ubuntu-Setup, Workflow, Tests & CI
+│   ├── architecture.md         # Evaluierung, ADR-001/ADR-002, Rust-Kompass & Roadmap
+│   ├── development.md          # Ubuntu-Setup, Workflow, Tests & CI
+│   └── google-pro-account-evaluation.md # Evaluation & ADR-002: Google AI Pro (#67)
 └── .github/
     ├── dependabot.yml          # Wöchentliche Updates (Cargo, npm, GitHub Actions)
     └── workflows/ci.yml        # GitHub Actions CI
@@ -165,7 +166,8 @@ Quellen: [Gemini Batch](https://ai.google.dev/gemini-api/docs/batch-api), [Gemin
 
 ## Weiterführende Dokumentation
 
-- [`docs/architecture.md`](docs/architecture.md) – Vergleich der GUI- & API-Optionen, ADR-001, Ubuntu/Wayland/NVIDIA-Hinweise, Datenmigration, Rust-Kompass für Java-/Scala-Entwickler und Roadmap (M1–M5).
+- [`docs/architecture.md`](docs/architecture.md) – Vergleich der GUI- & API-Optionen, ADR-001, ADR-002-Kurzfassung, Ubuntu/Wayland/NVIDIA-Hinweise, Datenmigration, Rust-Kompass für Java-/Scala-Entwickler und Roadmap (M1–M5).
+- [`docs/google-pro-account-evaluation.md`](docs/google-pro-account-evaluation.md) – Evaluation & ADR-002 zur Nutzung eines privaten Google-AI-Pro-Accounts (`@gmail.com`) über monatliche Developer-Credits statt Consumer-OAuth (#67).
 - [`docs/development.md`](docs/development.md) – Lokales Setup, Konventionen, Teststrategie, CI-Pipeline und Dependabot.
 
 ## Ursprung & Verweis
