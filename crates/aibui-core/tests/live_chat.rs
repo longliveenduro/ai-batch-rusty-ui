@@ -1057,6 +1057,7 @@ async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_
     );
     let body: Value = serde_json::from_str(&reqs[1].body).unwrap();
     assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["thinking"]["display"], "summarized");
     assert_eq!(body["output_config"]["effort"], "medium");
     assert_eq!(body["messages"][0]["content"][0]["type"], "document");
 

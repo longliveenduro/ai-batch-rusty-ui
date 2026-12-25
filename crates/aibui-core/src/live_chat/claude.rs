@@ -236,7 +236,10 @@ pub(crate) fn build_claude_stream_body(request: &LiveChatRequest) -> Value {
     body.insert("model".to_string(), json!(request.model));
     body.insert("max_tokens".to_string(), json!(request.max_output_tokens));
     body.insert("stream".to_string(), json!(true));
-    body.insert("thinking".to_string(), json!({ "type": "adaptive" }));
+    body.insert(
+        "thinking".to_string(),
+        json!({ "type": "adaptive", "display": "summarized" }),
+    );
     if !request.system.trim().is_empty() {
         body.insert("system".to_string(), json!(request.system));
     }
