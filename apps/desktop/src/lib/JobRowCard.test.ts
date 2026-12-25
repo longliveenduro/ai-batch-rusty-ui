@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobRow } from './api';
 import JobRowCard from './JobRowCard.svelte';
+import { conversationText } from './talk';
 
 function makeRow(overrides: Partial<JobRow> = {}): JobRow {
   return {
@@ -249,5 +250,167 @@ describe('JobRowCard', () => {
       onContinue: vi.fn(),
     });
     expect(screen.queryByRole('button', { name: /Als Text kopieren|Kopiert/ })).not.toBeInTheDocument();
+  });
+
+  it('zeigt gekürzte Prompt-Vorschau, „Prompt im Wortlaut“ inkl. Fortsetzungs-Hinweis und Kopierbutton', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const continuedPrompt = conversationText([['Frage 1', 'Antwort 1']], 'Folgefrage '.repeat(12));
+    render(JobRowCard, {
+      jobName: 'batches/p-1',
+      row: makeRow({ prompt: continuedPrompt }),
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+
+    expect(screen.getByText(/↪ Folgefrage/)).toBeInTheDocument();
+    expect(screen.getByText(/…/)).toBeInTheDocument();
+
+    const toggle = screen.getByRole('button', { name: 'Prompt im Wortlaut' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    expect(
+      screen.getByText(
+        /Setzt ein früheres Gespräch fort: Der Prompt enthält den Verlauf von 1 Runde\(n\) vor dem neuen Prompt\./,
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Prompt prompt-1 kopieren' }));
+    expect(writeText).toHaveBeenCalledWith(continuedPrompt);
+  });
+
+  it('zeigt „Verlaufstext zeigen“ inkl. mehrstufigem Verlauf auch im Demo-Modus und blendet es bei leerer Antwort aus', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const round2Prompt = conversationText([['Frage 1', 'Antwort 1']], 'Frage 2');
+    const { rerender } = render(JobRowCard, {
+      jobName: 'demo/preview',
+      row: makeRow({ prompt: round2Prompt, text: 'Antwort 2' }),
+      rowUsd: undefined,
+      isDemo: true,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+
+    const historyBtn = screen.getByRole('button', { name: 'Verlaufstext zeigen' });
+    expect(historyBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Gespräch fortsetzen' })).not.toBeInTheDocument();
+
+    await user.click(historyBtn);
+    expect(historyBtn).toHaveAttribute('aria-expanded', 'true');
+    const expectedHistory = conversationText([
+      ['Frage 1', 'Antwort 1'],
+      ['Frage 2', 'Antwort 2'],
+    ]);
+    expect(screen.getByText(/Verlauf aus 2 Runde\(n\),/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Verlaufstext kopieren' }));
+    expect(writeText).toHaveBeenCalledWith(expectedHistory);
+
+    await rerender({
+      jobName: 'demo/preview',
+      row: makeRow({ prompt: '', text: '   ' }),
+      fallbackPrompt: 'Fallback-Frage',
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+    expect(screen.queryByRole('button', { name: 'Verlaufstext zeigen' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Fallback-Frage/)).toBeInTheDocument();
+  });
+
+  it('steuert „Roh-Usage (JSON)“ und setzt offene Detail-Ansichten bei Identitätswechsel zurück', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const claudeRaw = {
+      cache_creation: {
+        ephemeral_5m_input_tokens: 15,
+        ephemeral_1h_input_tokens: 45,
+      },
+    };
+    const { container, rerender } = render(JobRowCard, {
+      jobName: 'batches/j1',
+      row: makeRow({ usage: { input: 100, cached: 0, thinking: 0, output: 20, tool: 0 } }),
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+    expect(container.querySelector('.row-raw-usage')).toBeNull();
+
+    for (const emptyRaw of [null, {}]) {
+      await rerender({
+        jobName: 'batches/j1',
+        row: makeRow({
+          usage: { input: 100, cached: 0, thinking: 0, output: 20, tool: 0, raw: emptyRaw },
+        }),
+        rowUsd: undefined,
+        isDemo: false,
+        actionBusy: false,
+        onContinue: vi.fn(),
+      });
+      expect(container.querySelector('.row-raw-usage')).toBeNull();
+    }
+
+    await rerender({
+      jobName: 'batches/j1',
+      row: makeRow({
+        usage: { input: 100, cached: 0, thinking: 0, output: 20, tool: 0, raw: claudeRaw },
+      }),
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+
+    const rawDetails = container.querySelector<HTMLDetailsElement>('.row-raw-usage')!;
+    expect(rawDetails.open).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Prompt im Wortlaut' }));
+    await user.click(screen.getByRole('button', { name: 'Verlaufstext zeigen' }));
+    await user.click(rawDetails.querySelector('summary')!);
+    expect(rawDetails.open).toBe(true);
+    expect(screen.getByText(/ephemeral_1h_input_tokens/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Roh-Usage von prompt-1 kopieren' }));
+    expect(writeText).toHaveBeenCalledWith(JSON.stringify(claudeRaw, null, 2));
+
+    // Jobwechsel mit identischem row.key schließt alle drei Bereiche
+    await rerender({
+      jobName: 'batches/j2',
+      row: makeRow({
+        usage: { input: 100, cached: 0, thinking: 0, output: 20, tool: 0, raw: claudeRaw },
+      }),
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+    });
+    expect(screen.getByRole('button', { name: 'Prompt im Wortlaut' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.getByRole('button', { name: 'Verlaufstext zeigen' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(container.querySelector<HTMLDetailsElement>('.row-raw-usage')!.open).toBe(false);
   });
 });

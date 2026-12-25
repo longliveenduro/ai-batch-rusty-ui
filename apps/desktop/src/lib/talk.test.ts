@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { TALK_NEW, isUnfinishedConversation, splitPrompts, unfinishedConversations } from './talk';
+import {
+  TALK_BEGIN,
+  TALK_END,
+  TALK_NEW,
+  conversationText,
+  isUnfinishedConversation,
+  orderedPromptEntries,
+  parseConversation,
+  promptKeyNumber,
+  rowHistoryTurns,
+  shortPrompt,
+  splitPrompts,
+  talkSafe,
+  unfinishedConversations,
+} from './talk';
 
 function makeConversation(rounds: [string, string][], newPrompt: string, includeNewMark = true): string {
   const lines = [
@@ -98,5 +112,103 @@ describe('talk', () => {
     ];
     expect(unfinishedConversations(prompts)).toEqual([2, 4]);
     expect(unfinishedConversations(['Nur Text'])).toEqual([]);
+  });
+
+  it('parst gültige und beschädigte Gesprächsverläufe konsistent zum Rust-Core', () => {
+    const withNew = makeConversation(
+      [
+        ['Frage 1', 'Antwort 1'],
+        ['Frage 2', 'Antwort 2'],
+      ],
+      'Neue Frage',
+    );
+    expect(parseConversation(withNew)).toEqual({
+      turns: [
+        ['Frage 1', 'Antwort 1'],
+        ['Frage 2', 'Antwort 2'],
+      ],
+      ownPrompt: 'Neue Frage',
+    });
+
+    const withoutNew = makeConversation([['Frage 1', 'Antwort 1']], 'Direkte Nachfrage', false);
+    expect(parseConversation(withoutNew)).toEqual({
+      turns: [['Frage 1', 'Antwort 1']],
+      ownPrompt: 'Direkte Nachfrage',
+    });
+
+    const plain = 'Einfacher Prompt ohne Gespräch';
+    expect(parseConversation(plain)).toEqual({ turns: [], ownPrompt: plain });
+
+    const broken = withNew.replace(TALK_END, '');
+    expect(parseConversation(broken)).toEqual({ turns: [], ownPrompt: broken });
+  });
+
+  it('maskiert Trennlinien und Marken idempotent und erzeugt Roundtrip-Verlaufstext', () => {
+    const raw = '  ---  \nText\n  [Mein neuer Prompt]  \n[Runde 2: Mein Prompt]';
+    const once = talkSafe(raw);
+    expect(once).toContain('***');
+    expect(once).not.toContain('\n---\n');
+    expect(once).toContain('\\[Mein neuer Prompt]');
+    expect(once).toContain('\\[Runde 2: Mein Prompt]');
+    expect(talkSafe(once)).toBe(once);
+
+    const turns: [string, string][] = [['Erste Frage', 'Erste Antwort']];
+    const formatted = conversationText(turns, 'Zweite Frage');
+    expect(formatted).toContain(TALK_BEGIN);
+    expect(formatted).toContain(TALK_END);
+    expect(formatted).toContain(TALK_NEW);
+    expect(parseConversation(formatted)).toEqual({
+      turns,
+      ownPrompt: 'Zweite Frage',
+    });
+  });
+
+  it('flacht fortgesetzte Gesprächsverläufe in rowHistoryTurns ab und behandelt Fallback/Leerantwort', () => {
+    expect(rowHistoryTurns('Frage', '   ')).toBeNull();
+    expect(rowHistoryTurns('Erste Frage', 'Erste Antwort')).toEqual([
+      ['Erste Frage', 'Erste Antwort'],
+    ]);
+    expect(rowHistoryTurns('', 'Antwort', 'Fallback-Frage')).toEqual([
+      ['Fallback-Frage', 'Antwort'],
+    ]);
+
+    const round2Prompt = conversationText([['Frage 1', 'Antwort 1']], 'Frage 2');
+    expect(rowHistoryTurns(round2Prompt, 'Antwort 2')).toEqual([
+      ['Frage 1', 'Antwort 1'],
+      ['Frage 2', 'Antwort 2'],
+    ]);
+  });
+
+  it('kürzt shortPrompt Unicode-sicher, glättet Whitespace und markiert Fortsetzungen mit ↪', () => {
+    expect(shortPrompt('Kurze Frage')).toBe('Kurze Frage');
+    expect(shortPrompt('  Erste   Zeile\n\nZweite  ')).toBe('Erste Zeile Zweite');
+    expect(shortPrompt('ä'.repeat(12), 5)).toBe('äääää…');
+
+    const continued = conversationText([['Alt', 'Alt-Antwort']], '  Neue   Nachfrage  ');
+    expect(shortPrompt(continued, 50)).toBe('↪ Neue Nachfrage');
+    expect(shortPrompt(continued, 4)).toBe('↪ Neue…');
+  });
+
+  it('sortiert Prompt-Schlüssel numerisch wie im Rust-Core', () => {
+    expect(promptKeyNumber('prompt-1')).toBe(1);
+    expect(promptKeyNumber('prompt-12')).toBe(12);
+    expect(promptKeyNumber('42')).toBe(42);
+    expect(promptKeyNumber('sonderfall')).toBe(0);
+    expect(promptKeyNumber('prompt-abc')).toBe(0);
+    expect(promptKeyNumber('prompt-')).toBe(0);
+
+    expect(
+      orderedPromptEntries({
+        'prompt-10': 'Zehn',
+        'prompt-2': 'Zwei',
+        'sonderfall': 'Null',
+        'prompt-1': 'Eins',
+      }),
+    ).toEqual([
+      ['sonderfall', 'Null'],
+      ['prompt-1', 'Eins'],
+      ['prompt-2', 'Zwei'],
+      ['prompt-10', 'Zehn'],
+    ]);
   });
 });

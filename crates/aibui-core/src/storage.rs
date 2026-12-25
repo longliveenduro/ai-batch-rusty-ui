@@ -483,6 +483,7 @@ impl JobStore {
             job_row.files = self.load_row_files(job_name, &job_row.key)?;
             rows.push(job_row);
         }
+        crate::records::sort_rows(&mut rows);
         Ok(rows)
     }
 
@@ -1277,5 +1278,64 @@ mod tests {
             loaded.expires_at,
             Some("2026-12-20T10:15:30.123456Z".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn loads_rows_in_numerical_order_and_preserves_nested_raw_usage() {
+        let mut store = JobStore::open_in_memory().unwrap();
+        let make_row = |key: &str, raw: serde_json::Value| JobRow {
+            key: key.to_string(),
+            prompt: format!("Frage {key}"),
+            text: format!("Antwort {key}"),
+            model: "claude-sonnet-5-5".to_string(),
+            finish: "STOP".to_string(),
+            usage: TokenUsage {
+                input: 100,
+                cached: 20,
+                thinking: 0,
+                output: 50,
+                tool: 0,
+                raw,
+            },
+            error: None,
+            secs: None,
+            files: Vec::new(),
+        };
+        let raw_claude = serde_json::json!({
+            "input_tokens": 100,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 15,
+                "ephemeral_1h_input_tokens": 40
+            }
+        });
+        let mut job = make_search_job(
+            "batches/order-raw",
+            "Sortierung & Roh-Usage",
+            None,
+            vec!["zuerst.pdf", "danach.csv"],
+            "Prompt 1",
+            "2026-12-24T09:00:00",
+        );
+        job.system = "Systemanweisung im Wortlaut.".to_string();
+        job.prompts = BTreeMap::from([
+            ("prompt-10".to_string(), "Zehnte Frage".to_string()),
+            ("prompt-2".to_string(), "Zweite Frage".to_string()),
+            ("prompt-1".to_string(), "Erste Frage".to_string()),
+        ]);
+        job.rows = vec![
+            make_row("prompt-10", serde_json::Value::Null),
+            make_row("prompt-2", serde_json::json!({})),
+            make_row("prompt-1", raw_claude.clone()),
+        ];
+
+        store.upsert_job(&job).unwrap();
+        let loaded = store.get_job("batches/order-raw").unwrap().unwrap();
+        let keys: Vec<&str> = loaded.rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, vec!["prompt-1", "prompt-2", "prompt-10"]);
+        assert_eq!(loaded.rows[0].usage.raw, raw_claude);
+        assert_eq!(loaded.rows[1].usage.raw, serde_json::json!({}));
+        assert_eq!(loaded.rows[2].usage.raw, serde_json::Value::Null);
+        assert_eq!(loaded.files, vec!["zuerst.pdf", "danach.csv"]);
+        assert_eq!(loaded.system, "Systemanweisung im Wortlaut.");
     }
 }

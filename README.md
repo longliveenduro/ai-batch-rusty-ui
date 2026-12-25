@@ -22,7 +22,7 @@ Bereits umgesetzt:
 - **Tests & CI (`.github/workflows/ci.yml`):** Offline-Tests für `aibui-core`, Frontend (Vitest + `@testing-library/svelte` in `apps/desktop/`), Tauri-IPC (`tauri::test` in `apps/desktop/src-tauri/tests/ipc_commands.rs`), automatische Tauri-v2-Versionsparitätsprüfung (`npm run check:tauri-parity` zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `cargo-deny`-Prüfung (`deny.toml` für RustSec-Advisories inkl. `yanked`/`unmaintained`/`unsound`, Lizenzen, Bans & Quellen), ESLint- und Durchschnitts-/Modul-Komplexitätsprüfung (`npm run lint` inkl. `complexity-report.mjs --check`, sowie `npm run lint:report` in der Job-Summary), `svelte-check`, Vite-Build und den vollständigen Tauri-v2-Workspace auf Linux.
 - **Abhängigkeits-Updates & Sicherheit (`.github/dependabot.yml`):** Wöchentliche Dependabot-Updates für den Cargo-Workspace (`/`), das Frontend (`npm` in `/apps/desktop`) und GitHub Actions (`/`) mit 7-Tage-Cooldown, Minor-/Patch-Gruppierung (Major einzeln), separaten Tauri-Gruppen (`tauri-rust` / `tauri-frontend`) sowie aktivierten Dependabot Alerts & Security Updates.
 
-> **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche (#14), Zeilenfehler, Abschluss-Warnungen (`finish_notice`), Kostenaufschlüsselung inkl. Betriebsart-Vergleich und Lauf-Metadaten (#23) sowie **Rich-LLM-Rendering (Mermaid, KaTeX, Klartext-Kopie), Markdown-Export mit `JobEntryDto::file_stem` und Artefakt-Vorschau/-Verwaltung** (#7, #21) sind umgesetzt.
+> **Hinweis:** Über die generische `DefaultProviderFactory` ist aktuell **Google Gemini** (Batch & Hintergrund) freigeschaltet. **OpenAI** (#4) und **Claude** (#5) folgen in eigenen PRs und zeigen bis dahin eine klare Meldung in der Oberfläche. Auto-Naming-UI (inkl. Persistenz im WebView-`localStorage`), Titel-/Beschreibungsbearbeitung, erweiterte Verlaufssuche (#14), Zeilenfehler, Abschluss-Warnungen (`finish_notice`), Kostenaufschlüsselung inkl. Betriebsart-Vergleich und Lauf-Metadaten (#23), **Rich-LLM-Rendering (Mermaid, KaTeX, Klartext-Kopie), Markdown-Export mit `JobEntryDto::file_stem` und Artefakt-Vorschau/-Verwaltung** (#7, #21) sowie **gesendete Anfrage im Detail (nummerierte Dateien, Systemanweisung, sortierte Prompts inkl. Fortsetzungs-Hinweis), kopierbarer Verlaufstext und aufklappbare Roh-Usage-Ansicht (`usage.raw`)** (#26) sind umgesetzt.
 
 ## Projektstruktur
 
@@ -55,10 +55,11 @@ ai-batch-rusty-ui/
 │   └── desktop/                # Tauri v2 + Svelte 5 Desktop-App
 │       ├── src/                # App.svelte-Shell + modulare lib/-Komponenten
 │       │   └── lib/            # Sidebar, NewJobForm, NewJobOptions, JobList, JobDetail, JobMetaBar,
-│       │                       # JobDetailsEditor, JobCostSummary, JobRowCard, SettingsPanel,
-│       │                       # FilePicker, MarkdownView, ArtifactCard, PdfQuickView,
-│       │                       # api, artifacts, clipboard, markdown, math, mermaid, pdfPreview,
-│       │                       # plaintext, jobState, talk, demo, format, naming, status
+│       │                       # JobDetailsEditor, JobRequestDetails, JobCostSummary, JobRowCard,
+│       │                       # VerbatimTextBox, SettingsPanel, FilePicker, MarkdownView,
+│       │                       # ArtifactCard, PdfQuickView, api, artifacts, clipboard, markdown,
+│       │                       # math, mermaid, pdfPreview, plaintext, jobState, talk, demo,
+│       │                       # format, naming, status
 │       ├── eslint.config.js    # ESLint 9 + eslint-plugin-svelte + Komplexitätsgrenzen
 │       ├── scripts/            # complexity-report.mjs & check-tauri-parity.mjs
 │       └── src-tauri/          # Tauri-v2-Host, Commands, Wayland-Quirk, .deb-Config

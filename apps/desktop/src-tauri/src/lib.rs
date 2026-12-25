@@ -620,4 +620,43 @@ mod tests {
         assert!(openai_dto.comparison_label.is_none());
         assert!(openai_dto.comparison_usd.is_none());
     }
+
+    #[test]
+    fn job_to_dto_preserves_request_details_and_raw_usage_variants() {
+        let prices = PriceBook::built_in();
+        let raw_claude = serde_json::json!({
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 12,
+                "ephemeral_1h_input_tokens": 64
+            },
+            "service_tier": "batch"
+        });
+        let mut r1 = make_row("prompt-1", "Antwort 1", "STOP", 100, 20, None, None);
+        r1.usage.raw = raw_claude.clone();
+        let mut r2 = make_row("prompt-2", "Antwort 2", "STOP", 50, 10, None, None);
+        r2.usage.raw = serde_json::json!({});
+        let r3 = make_row("prompt-10", "Antwort 10", "STOP", 10, 5, None, None);
+
+        let mut job = make_job(
+            Provider::Claude,
+            ExecutionMode::Batch,
+            "claude-sonnet-5-5",
+            vec![r1, r2, r3],
+        );
+        job.system = "Antworte strikt im Markdown-Format.".to_string();
+        job.files = vec!["b.pdf".to_string(), "a.csv".to_string()];
+        job.prompts = BTreeMap::from([
+            ("prompt-10".to_string(), "Zehnte Frage".to_string()),
+            ("prompt-2".to_string(), "Zweite Frage".to_string()),
+            ("prompt-1".to_string(), "Erste Frage".to_string()),
+        ]);
+
+        let dto = job_to_dto(&prices, job);
+        assert_eq!(dto.system, "Antworte strikt im Markdown-Format.");
+        assert_eq!(dto.files, vec!["b.pdf", "a.csv"]);
+        assert_eq!(dto.prompts.len(), 3);
+        assert_eq!(dto.rows[0].usage.raw, raw_claude);
+        assert_eq!(dto.rows[1].usage.raw, serde_json::json!({}));
+        assert_eq!(dto.rows[2].usage.raw, serde_json::Value::Null);
+    }
 }

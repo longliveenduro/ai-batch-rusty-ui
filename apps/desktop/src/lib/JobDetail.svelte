@@ -2,6 +2,7 @@
   import JobCostSummary from './JobCostSummary.svelte';
   import JobDetailsEditor from './JobDetailsEditor.svelte';
   import JobMetaBar from './JobMetaBar.svelte';
+  import JobRequestDetails from './JobRequestDetails.svelte';
   import JobRowCard from './JobRowCard.svelte';
   import type { JobEntry } from './api';
   import { formatJobError } from './status';
@@ -167,6 +168,8 @@
   </div>
 {/if}
 
+<JobRequestDetails {job} />
+
 {#if job.rows.length === 0 && job.status === 'running'}
   <p class="muted" style="margin-top: 14px;">
     Job läuft beim Anbieter – Status wird alle 10 Sekunden im Hintergrund geprüft.
@@ -175,10 +178,11 @@
 
 <JobCostSummary {job} />
 
-{#each job.rows as row (row.key)}
+{#each job.rows as row (`${job.name}:${row.key}`)}
   <JobRowCard
     jobName={job.name}
     {row}
+    fallbackPrompt={job.prompts[row.key] ?? ''}
     rowUsd={job.rows_usd[row.key]}
     {isDemo}
     {actionBusy}
