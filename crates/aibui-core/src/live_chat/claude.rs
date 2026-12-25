@@ -1,6 +1,7 @@
 //! Anthropic-Claude-Implementierung von [`LiveChatProvider`] (`/v1/messages` SSE & `/v1/files`).
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::CoreError;
+use crate::artifacts::ArtifactStore;
 use crate::file_cache::{
     CLAUDE_FILE_TTL, FileCacheStore, FileUploadRequest, UploadReceipt, get_or_upload_file,
 };
@@ -20,17 +22,19 @@ use crate::gemini::SharedCacheRef;
 use crate::http::{HttpClientConfig, build_http_client, format_reqwest_error};
 use crate::live_chat::sse::{SseEvent, consume_sse_response};
 use crate::live_chat::{
-    copy_non_empty_str, custom_effort, default_finish_reason, elapsed_secs, emit_stream_failed,
-    ensure_upload_ok, extract_nested_error, last_user_prompt, make_provider_error,
-    map_messages_with_files, non_empty_string, parse_sse_json, push_text_chunk,
-    push_thinking_chunk, require_upload_id, sensitive_header, validate_live_request,
+    artifact_scope, copy_non_empty_str, custom_effort, default_finish_reason, elapsed_secs,
+    emit_stream_failed, ensure_http_ok, ensure_upload_ok, extract_nested_error, last_user_prompt,
+    make_provider_error, map_messages_with_files, non_empty_str, non_empty_string, parse_sse_json,
+    push_text_with_sep, push_thinking_chunk, require_upload_id, sensitive_header,
+    validate_live_request,
 };
+use crate::logging::mask_secrets;
 use crate::provider::{
     FileKind, LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole,
     LiveChatStreamEvent, Provider, UploadedFile, classify_file, mime_kind,
     validate_files_for_provider,
 };
-use crate::records::{JobRow, TokenUsage};
+use crate::records::{JobRow, RowFile, TokenUsage};
 
 /// Standard-Basis-URL der Anthropic REST API.
 pub const DEFAULT_CLAUDE_BASE_URL: &str = "https://api.anthropic.com";
@@ -40,6 +44,12 @@ pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 /// Beta-Header für die Anthropic Files API.
 pub const ANTHROPIC_FILES_BETA: &str = "files-api-2025-04-14";
+
+/// Lebensdauer der expliziten Prompt-Cache-Marke auf dem Datei-Prefix (GA, kein Beta-Header nötig).
+pub const CLAUDE_CACHE_TTL: &str = "1h";
+
+/// Werkzeugtyp für die serverseitige Claude-Code-Ausführung (GA, kein Beta-Header nötig).
+pub const CLAUDE_CODE_EXECUTION_TOOL_TYPE: &str = "code_execution_20250825";
 
 const CLAUDE_LIVE_MIN_REMAINING: SignedDuration = SignedDuration::from_mins(5);
 
@@ -68,20 +78,23 @@ pub struct ClaudeLiveChatProvider {
     base_url: String,
     api_key: String,
     cache: Arc<dyn FileCacheStore>,
+    artifacts: ArtifactStore,
 }
 
 impl ClaudeLiveChatProvider {
     pub fn new(
         api_key: impl Into<String>,
         cache: Arc<dyn FileCacheStore>,
+        data_dir: impl Into<PathBuf>,
     ) -> Result<Self, CoreError> {
-        Self::with_config(api_key, ClaudeLiveChatConfig::default(), cache)
+        Self::with_config(api_key, ClaudeLiveChatConfig::default(), cache, data_dir)
     }
 
     pub fn with_config(
         api_key: impl Into<String>,
         config: ClaudeLiveChatConfig,
         cache: Arc<dyn FileCacheStore>,
+        data_dir: impl Into<PathBuf>,
     ) -> Result<Self, CoreError> {
         let client = build_http_client(&config.http)?;
         let streaming_client = build_http_client(&config.streaming_http)?;
@@ -91,27 +104,34 @@ impl ClaudeLiveChatProvider {
             base_url: config.base_url.trim_end_matches('/').to_string(),
             api_key: api_key.into(),
             cache,
+            artifacts: ArtifactStore::new(data_dir),
         })
+    }
+
+    /// Zugriff auf die lokale Artefakt-Ablage (`<data_dir>/artifacts/`).
+    pub fn artifacts(&self) -> &ArtifactStore {
+        &self.artifacts
     }
 
     fn key_header(&self) -> Result<HeaderValue, CoreError> {
         sensitive_header(&self.api_key, Provider::Claude)
     }
 
+    fn claude_file_get(&self, url: &str) -> Result<reqwest::RequestBuilder, CoreError> {
+        Ok(self
+            .client
+            .get(url)
+            .header("x-api-key", self.key_header()?)
+            .header("anthropic-version", ANTHROPIC_API_VERSION)
+            .header("anthropic-beta", ANTHROPIC_FILES_BETA))
+    }
+
     async fn verify_remote_file(&self, file_id: &str) -> bool {
-        let Ok(key) = self.key_header() else {
+        let url = format!("{}/v1/files/{}", self.base_url, file_id.trim());
+        let Ok(req) = self.claude_file_get(&url) else {
             return false;
         };
-        let url = format!("{}/v1/files/{}", self.base_url, file_id.trim());
-        let Ok(resp) = self
-            .client
-            .get(&url)
-            .header("x-api-key", key)
-            .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .header("anthropic-beta", ANTHROPIC_FILES_BETA)
-            .send()
-            .await
-        else {
+        let Ok(resp) = req.send().await else {
             return false;
         };
         resp.status().is_success()
@@ -143,6 +163,118 @@ impl ClaudeLiveChatProvider {
             .map_err(|err| format_reqwest_error(Provider::Claude, &err))?;
         let body = ensure_upload_ok(Provider::Claude, resp).await?;
         parse_claude_upload_receipt(&body)
+    }
+
+    async fn fetch_generated_file_name(&self, file_id: &str) -> Result<String, CoreError> {
+        let url = format!("{}/v1/files/{}", self.base_url, file_id.trim());
+        let resp = self
+            .claude_file_get(&url)?
+            .send()
+            .await
+            .map_err(|err| format_reqwest_error(Provider::Claude, &err))?;
+        let body = ensure_upload_ok(Provider::Claude, resp).await?;
+        let val: Value = serde_json::from_str(&body).map_err(|err| {
+            make_provider_error(Provider::Claude, format!("Ungültiges JSON: {err}"))
+        })?;
+        Ok(non_empty_str(&val, "filename")
+            .unwrap_or(file_id)
+            .to_string())
+    }
+
+    async fn download_generated_file_bytes(&self, file_id: &str) -> Result<Vec<u8>, CoreError> {
+        let url = format!("{}/v1/files/{}/content", self.base_url, file_id.trim());
+        let resp = self
+            .claude_file_get(&url)?
+            .send()
+            .await
+            .map_err(|err| format_reqwest_error(Provider::Claude, &err))?;
+        let resp = ensure_http_ok(Provider::Claude, resp).await?;
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|err| format_reqwest_error(Provider::Claude, &err))
+    }
+
+    async fn fetch_and_save_generated_file(
+        &self,
+        entry_name: &str,
+        row_key: &str,
+        file_id: &str,
+    ) -> Result<RowFile, (Option<String>, CoreError)> {
+        let name = self
+            .fetch_generated_file_name(file_id)
+            .await
+            .map_err(|err| (None, err))?;
+        let bytes = self
+            .download_generated_file_bytes(file_id)
+            .await
+            .map_err(|err| (Some(name.clone()), err))?;
+        self.artifacts
+            .save_artifact(entry_name, row_key, file_id, &name, &bytes)
+            .map_err(|err| (Some(name), err))
+    }
+
+    async fn download_generated_file(
+        &self,
+        entry_name: &str,
+        row_key: &str,
+        file_id: &str,
+    ) -> RowFile {
+        if let Some(existing) = self.artifacts.saved_artifact(entry_name, row_key, file_id) {
+            return existing;
+        }
+        match self
+            .fetch_and_save_generated_file(entry_name, row_key, file_id)
+            .await
+        {
+            Ok(saved) => saved,
+            Err((name, err)) => failed_claude_file(entry_name, row_key, file_id, name, &err),
+        }
+    }
+
+    async fn download_generated_files(
+        &self,
+        request: &LiveChatRequest,
+        file_ids: &[String],
+        events: &UnboundedSender<LiveChatStreamEvent>,
+    ) -> Vec<RowFile> {
+        let (entry_name, row_key) = artifact_scope(request);
+        let total = file_ids.len();
+        let mut files = Vec::with_capacity(total);
+        for (idx, file_id) in file_ids.iter().enumerate() {
+            let _ = events.send(LiveChatStreamEvent::Progress {
+                step: format!("Lade erzeugte Datei {}/{total} herunter …", idx + 1),
+            });
+            files.push(
+                self.download_generated_file(entry_name, row_key, file_id)
+                    .await,
+            );
+        }
+        files
+    }
+}
+
+fn failed_claude_file(
+    entry_name: &str,
+    row_key: &str,
+    file_id: &str,
+    name: Option<String>,
+    err: &CoreError,
+) -> RowFile {
+    let reason = mask_secrets(&err.to_string());
+    tracing::warn!(
+        entry = entry_name,
+        row = row_key,
+        id = file_id,
+        error = %reason,
+        "Claude: Die erzeugte Sandbox-Datei ließ sich nicht herunterladen"
+    );
+    RowFile {
+        id: file_id.to_string(),
+        name,
+        path: None,
+        size: None,
+        error: Some(reason),
     }
 }
 
@@ -216,13 +348,24 @@ fn claude_file_part(file: &UploadedFile) -> Value {
     json!({ "type": block_type, "source": { "type": "file", "file_id": file.id } })
 }
 
-fn build_claude_message(msg: &LiveChatMessage, files: Option<&[UploadedFile]>) -> Value {
+fn build_claude_message(
+    msg: &LiveChatMessage,
+    files: Option<&[UploadedFile]>,
+    enable_prompt_cache: bool,
+) -> Value {
     let role = match msg.role {
         LiveChatRole::User => "user",
         LiveChatRole::Assistant => "assistant",
     };
     if let Some(attached) = files.filter(|list| !list.is_empty()) {
         let mut content: Vec<Value> = attached.iter().map(claude_file_part).collect();
+        if enable_prompt_cache && let Some(last) = content.last_mut().and_then(Value::as_object_mut)
+        {
+            last.insert(
+                "cache_control".to_string(),
+                json!({ "type": "ephemeral", "ttl": CLAUDE_CACHE_TTL }),
+            );
+        }
         content.push(json!({ "type": "text", "text": msg.text }));
         return json!({ "role": role, "content": content });
     }
@@ -230,7 +373,9 @@ fn build_claude_message(msg: &LiveChatMessage, files: Option<&[UploadedFile]>) -
 }
 
 pub(crate) fn build_claude_stream_body(request: &LiveChatRequest) -> Value {
-    let messages = map_messages_with_files(request, build_claude_message);
+    let messages = map_messages_with_files(request, |msg, files| {
+        build_claude_message(msg, files, request.enable_prompt_cache)
+    });
 
     let mut body = serde_json::Map::new();
     body.insert("model".to_string(), json!(request.model));
@@ -245,6 +390,12 @@ pub(crate) fn build_claude_stream_body(request: &LiveChatRequest) -> Value {
     }
     if let Some(level) = custom_effort(request.thinking_effort.as_deref()) {
         body.insert("output_config".to_string(), json!({ "effort": level }));
+    }
+    if request.enable_code_execution {
+        body.insert(
+            "tools".to_string(),
+            json!([{ "type": CLAUDE_CODE_EXECUTION_TOOL_TYPE, "name": "code_execution" }]),
+        );
     }
     body.insert("messages".to_string(), Value::Array(messages));
     Value::Object(body)
@@ -261,18 +412,37 @@ fn claude_finish_reason(stop_reason: &str) -> String {
 fn merge_usage_object(target: &mut serde_json::Map<String, Value>, source: &Value) {
     if let Some(src) = source.as_object() {
         for (k, v) in src {
+            if v.is_null() && target.get(k).is_some_and(|existing| !existing.is_null()) {
+                continue;
+            }
             target.insert(k.clone(), v.clone());
         }
     }
+}
+
+fn cache_creation_detail_sum(raw: &Value) -> u64 {
+    let Some(detail) = raw.get("cache_creation").and_then(Value::as_object) else {
+        return 0;
+    };
+    let five = detail
+        .get("ephemeral_5m_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let hour = detail
+        .get("ephemeral_1h_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    five.saturating_add(hour)
 }
 
 fn build_claude_token_usage(raw_map: serde_json::Map<String, Value>) -> TokenUsage {
     let raw = Value::Object(raw_map);
     let pick = |k: &str| raw.get(k).and_then(Value::as_u64).unwrap_or(0);
     let cached = pick("cache_read_input_tokens");
+    let created = pick("cache_creation_input_tokens").max(cache_creation_detail_sum(&raw));
     let input = pick("input_tokens")
         .saturating_add(cached)
-        .saturating_add(pick("cache_creation_input_tokens"));
+        .saturating_add(created);
     let thinking = raw
         .get("output_tokens_details")
         .and_then(|d| d.get("thinking_tokens"))
@@ -289,9 +459,36 @@ fn build_claude_token_usage(raw_map: serde_json::Map<String, Value>) -> TokenUsa
     }
 }
 
+fn extract_tool_result_file_ids(block: &Value) -> Vec<String> {
+    const TOOL_RESULT_TYPES: &[&str] = &[
+        "bash_code_execution_tool_result",
+        "code_execution_tool_result",
+    ];
+    let is_result = block
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| TOOL_RESULT_TYPES.contains(&kind));
+    let outputs = is_result
+        .then(|| {
+            block
+                .get("content")
+                .and_then(|c| c.get("content"))
+                .and_then(Value::as_array)
+        })
+        .flatten();
+    outputs
+        .into_iter()
+        .flatten()
+        .filter_map(|item| non_empty_str(item, "file_id").map(ToOwned::to_owned))
+        .collect()
+}
+
 struct ClaudeStreamAcc {
     text: String,
     thinking: String,
+    pending_text_sep: bool,
+    file_ids: Vec<String>,
+    seen_file_ids: HashSet<String>,
     model: String,
     stop_reason: String,
     usage_raw: serde_json::Map<String, Value>,
@@ -302,9 +499,27 @@ impl ClaudeStreamAcc {
         Self {
             text: String::new(),
             thinking: String::new(),
+            pending_text_sep: false,
+            file_ids: Vec::new(),
+            seen_file_ids: HashSet::new(),
             model: default_model.to_string(),
             stop_reason: String::new(),
             usage_raw: serde_json::Map::new(),
+        }
+    }
+
+    fn apply_content_block_start(&mut self, value: &Value) {
+        let Some(block) = value.get("content_block") else {
+            return;
+        };
+        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind.contains("tool") && !self.text.is_empty() {
+            self.pending_text_sep = true;
+        }
+        for file_id in extract_tool_result_file_ids(block) {
+            if self.seen_file_ids.insert(file_id.clone()) {
+                self.file_ids.push(file_id);
+            }
         }
     }
 
@@ -322,7 +537,7 @@ impl ClaudeStreamAcc {
             push_thinking_chunk(&mut self.thinking, chunk, events);
         } else if kind == Some("text_delta") {
             let chunk = delta.get("text").and_then(Value::as_str).unwrap_or("");
-            push_text_chunk(&mut self.text, chunk, events);
+            push_text_with_sep(&mut self.text, &mut self.pending_text_sep, chunk, events);
         }
     }
 
@@ -362,6 +577,7 @@ impl ClaudeStreamAcc {
             .unwrap_or("");
         match kind {
             "message_start" => self.apply_message_start(&value),
+            "content_block_start" => self.apply_content_block_start(&value),
             "content_block_delta" => self.apply_content_delta(&value, events),
             "message_delta" => self.apply_message_delta(&value),
             "error" => {
@@ -374,11 +590,11 @@ impl ClaudeStreamAcc {
         Ok(())
     }
 
-    fn into_row(self, prompt: String, secs: Option<u64>) -> JobRow {
+    fn into_row(self, prompt: String, secs: Option<u64>, files: Vec<RowFile>) -> JobRow {
         let finish = default_finish_reason(claude_finish_reason(&self.stop_reason));
         let error = if self.stop_reason == "refusal" && self.text.is_empty() {
             Some(json!("Das Modell hat die Antwort abgelehnt."))
-        } else if self.text.is_empty() {
+        } else if self.text.is_empty() && files.is_empty() {
             Some(json!(format!("Keine Antwort (Abschlussgrund: {finish})")))
         } else {
             None
@@ -393,7 +609,7 @@ impl ClaudeStreamAcc {
             usage: build_claude_token_usage(self.usage_raw),
             error,
             secs,
-            files: Vec::new(),
+            files,
         }
     }
 }
@@ -475,7 +691,10 @@ impl LiveChatProvider for ClaudeLiveChatProvider {
             return Err(emit_stream_failed(&events, Provider::Claude, err));
         }
 
-        let row = acc.into_row(prompt, elapsed_secs(started));
+        let files = self
+            .download_generated_files(&request, &acc.file_ids, &events)
+            .await;
+        let row = acc.into_row(prompt, elapsed_secs(started), files);
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
         Ok(())
     }

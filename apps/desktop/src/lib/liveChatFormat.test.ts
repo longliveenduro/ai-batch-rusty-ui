@@ -5,6 +5,7 @@ import {
   LONG_CHAT_TURN_THRESHOLD,
   buildLiveChatLabelNotice,
   evaluateLongChatWarning,
+  formatLiveChatOptionsSummary,
   formatLiveChatTranscript,
   formatLongChatStats,
   needsNewChatConfirmation,
@@ -23,6 +24,7 @@ function makeTurn(overrides: Partial<LiveChatTurn> = {}): LiveChatTurn {
     usage: null,
     error: '',
     secs: 1,
+    files: [],
     streaming: false,
     ...overrides,
   };
@@ -50,6 +52,16 @@ describe('liveChatFormat', () => {
           model: '',
         }),
         makeTurn({ key: 'prompt-4', prompt: 'Leere Runde', text: '', finish: 'STOP' }),
+        makeTurn({
+          key: 'prompt-5',
+          prompt: 'Nur Datei',
+          text: '',
+          finish: 'STOP',
+          files: [
+            { id: 'f1', name: 'bericht.pdf', path: 'artifacts/x/bericht.pdf', size: 12, error: null },
+            { id: 'f2', name: 'kaputt.xlsx', path: null, size: null, error: 'HTTP 404' },
+          ],
+        }),
       ],
       '  Architektur-Chat  ',
     );
@@ -59,8 +71,16 @@ describe('liveChatFormat', () => {
     expect(md).toContain('## Runde 2 – gpt-6.3-astra\n\nTeiltext\n\n*(Abgebrochen)*');
     expect(md).toContain('## Runde 3 – Assistent\n\n> **Fehler:** Timeout');
     expect(md).toContain('*(Keine Antwort)*');
+    expect(md).toContain('Erzeugte Dateien: bericht.pdf, kaputt.xlsx (Fehler: HTTP 404)');
     expect(md).not.toContain('Interner Denkprozess');
-    expect(md.split('\n\n---\n\n')).toHaveLength(4);
+    expect(md.split('\n\n---\n\n')).toHaveLength(5);
+  });
+
+  it('formatiert die Options-Zusammenfassung für den Live-Chat', () => {
+    expect(formatLiveChatOptionsSummary(0, 'high', false, false)).toBe('Denktiefe: high');
+    expect(formatLiveChatOptionsSummary(2, 'medium', true, true)).toBe(
+      '2 Datei(en) · Denktiefe: medium · Cache (1h) · Code-Ausführung',
+    );
   });
 
   it('wertet alle drei Schwellwerte für den Multi-Turn-Thinking-Hinweis exakt aus', () => {

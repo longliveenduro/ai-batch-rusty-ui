@@ -27,7 +27,8 @@ use crate::provider::{
 use crate::secrets::SecretStore;
 
 pub use claude::{
-    ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, ClaudeLiveChatConfig, DEFAULT_CLAUDE_BASE_URL,
+    ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE,
+    ClaudeLiveChatConfig, DEFAULT_CLAUDE_BASE_URL,
 };
 pub use gemini::GeminiLiveChatProvider as GeminiStreamProvider;
 pub use openai::{DEFAULT_OPENAI_BASE_URL, OpenAiLiveChatConfig};
@@ -88,7 +89,11 @@ impl<S: SecretStore> LiveChatProviderFactory for DefaultLiveChatProviderFactory<
                 self.data_dir.clone(),
             )?)),
             Provider::OpenAi => Ok(Arc::new(OpenAiLiveChatProvider::new(api_key, cache)?)),
-            Provider::Claude => Ok(Arc::new(ClaudeLiveChatProvider::new(api_key, cache)?)),
+            Provider::Claude => Ok(Arc::new(ClaudeLiveChatProvider::new(
+                api_key,
+                cache,
+                self.data_dir.clone(),
+            )?)),
         }
     }
 
@@ -255,6 +260,22 @@ pub(crate) fn push_thinking_chunk(
     });
 }
 
+pub(crate) fn artifact_scope(request: &LiveChatRequest) -> (&str, &str) {
+    let entry = request
+        .artifact_entry
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("live");
+    let row_key = request
+        .artifact_row_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("prompt-1");
+    (entry, row_key)
+}
+
 pub(crate) fn push_text_chunk(
     buf: &mut String,
     chunk: &str,
@@ -267,6 +288,25 @@ pub(crate) fn push_text_chunk(
     let _ = events.send(LiveChatStreamEvent::TextDelta {
         text: chunk.to_string(),
     });
+}
+
+pub(crate) fn push_text_with_sep(
+    buf: &mut String,
+    pending_sep: &mut bool,
+    chunk: &str,
+    events: &UnboundedSender<LiveChatStreamEvent>,
+) {
+    if chunk.is_empty() {
+        return;
+    }
+    let needs_sep = *pending_sep && !buf.is_empty();
+    *pending_sep = false;
+    if needs_sep {
+        let joined = format!("\n\n{chunk}");
+        push_text_chunk(buf, &joined, events);
+    } else {
+        push_text_chunk(buf, chunk, events);
+    }
 }
 
 pub(crate) fn copy_non_empty_str(target: &mut String, source: &Value, key: &str) {
@@ -283,15 +323,15 @@ pub(crate) fn default_finish_reason(finish: String) -> String {
     }
 }
 
-pub(crate) async fn ensure_upload_ok(
+pub(crate) async fn ensure_http_ok(
     provider: Provider,
     resp: reqwest::Response,
-) -> Result<String, CoreError> {
+) -> Result<reqwest::Response, CoreError> {
     let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
     if status.is_success() {
-        return Ok(body);
+        return Ok(resp);
     }
+    let body = resp.text().await.unwrap_or_default();
     Err(make_provider_error(
         provider,
         format!(
@@ -300,6 +340,17 @@ pub(crate) async fn ensure_upload_ok(
             extract_api_error_message(&body)
         ),
     ))
+}
+
+pub(crate) async fn ensure_upload_ok(
+    provider: Provider,
+    resp: reqwest::Response,
+) -> Result<String, CoreError> {
+    Ok(ensure_http_ok(provider, resp)
+        .await?
+        .text()
+        .await
+        .unwrap_or_default())
 }
 
 pub(crate) fn require_upload_id(

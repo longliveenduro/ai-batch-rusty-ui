@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ArtifactCard from './ArtifactCard.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import { copyToClipboard } from './clipboard';
   import { formatDuration, formatInteger } from './format';
@@ -7,10 +8,12 @@
 
   let {
     turn,
+    sessionId = '',
     canRetry = false,
     onRetry = () => {},
   }: {
     turn: LiveChatTurn;
+    sessionId?: string;
     canRetry?: boolean;
     onRetry?: () => void;
   } = $props();
@@ -96,11 +99,19 @@
       </div>
     {/if}
 
+    {#if turn.files.length > 0}
+      <div class="artifacts">
+        {#each turn.files as file (file.id)}
+          <ArtifactCard jobName={sessionId} rowKey={turn.key} {file} isDemo={false} />
+        {/each}
+      </div>
+    {/if}
+
     {#if showFooter}
       <p class="muted chat-turn-meta">
         {#if turn.usage}
           Token: In {formatInteger(turn.usage.input)} · Cache {formatInteger(turn.usage.cached)} ·
-          Denk {formatInteger(turn.usage.thinking)} · Out {formatInteger(turn.usage.output)}
+          Denk {formatInteger(turn.usage.thinking)} · Out {formatInteger(turn.usage.output)}{turn.usage.tool > 0 ? ` · Tool ${formatInteger(turn.usage.tool)}` : ''}
         {/if}
         {#if turn.secs !== null}
           {turn.usage ? ' · ' : ''}Dauer {formatDuration(turn.secs)}

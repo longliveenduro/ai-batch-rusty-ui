@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FeatureToggles from './FeatureToggles.svelte';
   import FilePicker from './FilePicker.svelte';
   import LiveChatTurnCard from './LiveChatTurnCard.svelte';
   import type { KeyStatus, ModelItem, ProviderId, ProviderSpec } from './api';
@@ -6,6 +7,7 @@
   import type { StatusMessage } from './jobState';
   import {
     evaluateLongChatWarning,
+    formatLiveChatOptionsSummary,
     formatLiveChatTranscript,
     formatLongChatStats,
     needsNewChatConfirmation,
@@ -36,6 +38,8 @@
     systemPrompt = $bindable(),
     selectedEffort = $bindable(),
     maxOutputTokens = $bindable(),
+    enablePromptCache = $bindable(false),
+    enableCodeExecution = $bindable(false),
     draftMessage = $bindable(),
     onFilesChange,
     onSend,
@@ -60,6 +64,8 @@
     systemPrompt: string;
     selectedEffort: string;
     maxOutputTokens: number;
+    enablePromptCache?: boolean;
+    enableCodeExecution?: boolean;
     draftMessage: string;
     onFilesChange: (next: string[]) => void;
     onSend: () => void;
@@ -101,6 +107,14 @@
     namingActive && selectedProvider !== 'gemini' && !chatLabel.trim(),
   );
   const longChatWarning = $derived(evaluateLongChatWarning(snapshot.turns));
+  const optionsSummary = $derived(
+    formatLiveChatOptionsSummary(
+      selectedFiles.length,
+      selectedEffort,
+      Boolean(currentProvider?.supports_prompt_cache && enablePromptCache),
+      Boolean(currentProvider?.supports_code_execution && enableCodeExecution),
+    ),
+  );
 
   $effect(() => {
     const scope = snapshot.turns.length === 0 ? '' : (snapshot.sessionId ?? '__seed__');
@@ -223,10 +237,7 @@
   <details class="composer-system" bind:open={optionsOpen}>
     <summary class="composer-system-summary">
       <span class="details-title">Dateien, Systemanweisung & Optionen</span>
-      <span class="muted">
-        {selectedFiles.length > 0 ? `${selectedFiles.length} Datei(en) · ` : ''}Denktiefe:
-        {selectedEffort}
-      </span>
+      <span class="muted">{optionsSummary}</span>
     </summary>
     <div class="live-chat-options-body">
       <FilePicker
@@ -285,6 +296,7 @@
           {providerName}-Chat. Abschalten: Seitenleiste, „Namen der Einträge“.
         </p>
       {/if}
+      <FeatureToggles {currentProvider} bind:enablePromptCache bind:enableCodeExecution />
     </div>
   </details>
 
@@ -315,7 +327,12 @@
       </p>
     {:else}
       {#each snapshot.turns as turn, index (turn.key)}
-        <LiveChatTurnCard {turn} canRetry={canRetryTurn(snapshot, index)} {onRetry} />
+        <LiveChatTurnCard
+          {turn}
+          sessionId={snapshot.sessionId ?? ''}
+          canRetry={canRetryTurn(snapshot, index)}
+          {onRetry}
+        />
       {/each}
     {/if}
   </div>

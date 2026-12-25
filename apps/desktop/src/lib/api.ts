@@ -208,6 +208,8 @@ export interface LiveChatSeed {
   system: string;
   think: string;
   max_out: number;
+  cache?: boolean;
+  code?: boolean;
   file_paths: string[];
   missing_files: string[];
   turns: LiveChatSeedTurn[];
@@ -223,6 +225,8 @@ export interface SendLiveChatRequest {
   file_paths: string[];
   think: string;
   max_out: number;
+  cache?: boolean;
+  code?: boolean;
   seed_turns: LiveChatSeedTurn[];
   prompt: string;
   auto_name?: boolean;
@@ -238,6 +242,8 @@ export interface RetryLiveChatRequest {
   file_paths: string[];
   think: string;
   max_out: number;
+  cache?: boolean;
+  code?: boolean;
 }
 
 export interface StartedLiveChatTurn {

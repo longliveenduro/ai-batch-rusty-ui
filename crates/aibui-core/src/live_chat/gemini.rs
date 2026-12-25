@@ -12,22 +12,23 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::CoreError;
 use crate::file_cache::FileCacheStore;
+use crate::gemini::images::{extract_batch_images, save_gemini_images};
 use crate::gemini::parser::parse_batch_usage;
 use crate::gemini::transport::{DEFAULT_GEMINI_BASE_URL, file_uri_for, normalize_model_resource};
 use crate::gemini::{GeminiConfig, GeminiProvider};
 use crate::http::{HttpClientConfig, build_http_client, format_reqwest_error};
 use crate::live_chat::sse::consume_sse_response;
 use crate::live_chat::{
-    copy_non_empty_str, custom_effort, default_finish_reason, elapsed_secs, emit_stream_failed,
-    extract_nested_error, last_user_prompt, make_provider_error, map_messages_with_files,
-    non_empty_str, non_empty_string, parse_sse_json, push_text_chunk, push_thinking_chunk,
-    sensitive_header, validate_live_request,
+    artifact_scope, copy_non_empty_str, custom_effort, default_finish_reason, elapsed_secs,
+    emit_stream_failed, extract_nested_error, last_user_prompt, make_provider_error,
+    map_messages_with_files, non_empty_str, non_empty_string, parse_sse_json, push_text_with_sep,
+    push_thinking_chunk, sensitive_header, validate_live_request,
 };
 use crate::provider::{
     BatchProvider, LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole,
     LiveChatStreamEvent, Provider, UploadedFile,
 };
-use crate::records::{JobRow, TokenUsage};
+use crate::records::{JobRow, RowFile, TokenUsage};
 
 const API_KEY_HEADER: &str = "x-goog-api-key";
 const DEFAULT_MIME_TYPE: &str = "application/pdf";
@@ -149,12 +150,17 @@ pub(crate) fn build_gemini_stream_body(request: &LiveChatRequest, base_url: &str
             "thinking_config": Value::Object(thinking_config),
         }),
     );
+    if request.enable_code_execution {
+        body.insert("tools".to_string(), json!([{ "code_execution": {} }]));
+    }
     Value::Object(body)
 }
 
 struct GeminiStreamAcc {
     text: String,
     thinking: String,
+    pending_text_sep: bool,
+    images: Vec<(String, String)>,
     model: String,
     finish: String,
     usage: TokenUsage,
@@ -165,6 +171,8 @@ impl GeminiStreamAcc {
         Self {
             text: String::new(),
             thinking: String::new(),
+            pending_text_sep: false,
+            images: Vec::new(),
             model: default_model.to_string(),
             finish: String::new(),
             usage: TokenUsage::default(),
@@ -172,17 +180,18 @@ impl GeminiStreamAcc {
     }
 
     fn apply_part(&mut self, part: &Value, events: &UnboundedSender<LiveChatStreamEvent>) {
-        let Some(chunk) = non_empty_str(part, "text") else {
-            return;
-        };
         let is_thought = part
             .get("thought")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if is_thought {
-            push_thinking_chunk(&mut self.thinking, chunk, events);
-        } else {
-            push_text_chunk(&mut self.text, chunk, events);
+        if let Some(chunk) = non_empty_str(part, "text") {
+            if is_thought {
+                push_thinking_chunk(&mut self.thinking, chunk, events);
+            } else {
+                push_text_with_sep(&mut self.text, &mut self.pending_text_sep, chunk, events);
+            }
+        } else if !is_thought && !self.text.is_empty() {
+            self.pending_text_sep = true;
         }
     }
 
@@ -223,16 +232,15 @@ impl GeminiStreamAcc {
             for part in parts {
                 self.apply_part(part, events);
             }
+            self.images.extend(extract_batch_images(parts));
         }
         copy_non_empty_str(&mut self.finish, candidate, "finishReason");
         copy_non_empty_str(&mut self.finish, candidate, "finish_reason");
     }
 
-    fn into_row(self, prompt: String, secs: Option<u64>) -> JobRow {
+    fn into_row(self, prompt: String, secs: Option<u64>, files: Vec<RowFile>) -> JobRow {
         let finish = default_finish_reason(self.finish);
-        let error = self
-            .text
-            .is_empty()
+        let error = (self.text.is_empty() && files.is_empty())
             .then(|| json!(format!("Keine Antwort (finishReason: {finish})")));
         JobRow {
             key: String::new(),
@@ -244,7 +252,7 @@ impl GeminiStreamAcc {
             usage: self.usage,
             error,
             secs,
-            files: Vec::new(),
+            files,
         }
     }
 }
@@ -313,7 +321,9 @@ impl LiveChatProvider for GeminiLiveChatProvider {
             return Err(emit_stream_failed(&events, Provider::Gemini, err));
         }
 
-        let row = acc.into_row(prompt, elapsed_secs(started));
+        let (entry_name, row_key) = artifact_scope(&request);
+        let files = save_gemini_images(self.uploader.artifacts(), entry_name, row_key, &acc.images);
+        let row = acc.into_row(prompt, elapsed_secs(started), files);
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
         Ok(())
     }

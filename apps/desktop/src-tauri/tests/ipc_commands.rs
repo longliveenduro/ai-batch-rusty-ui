@@ -202,6 +202,8 @@ struct FakeLiveState {
     sent_partial: Option<Arc<tokio::sync::Notify>>,
     requests: Vec<LiveChatRequest>,
     reply_text: Option<String>,
+    artifact_store: ArtifactStore,
+    artifact_payload: Option<(String, String, Vec<u8>)>,
 }
 
 struct FakeLiveProvider {
@@ -233,7 +235,7 @@ impl LiveChatProvider for FakeLiveProvider {
         request: LiveChatRequest,
         events: tokio::sync::mpsc::UnboundedSender<LiveChatStreamEvent>,
     ) -> Result<(), CoreError> {
-        let (hang, notify, reply_text) = {
+        let (hang, notify, reply_text, artifact_store, artifact_payload) = {
             let mut guard = self.state.lock().unwrap();
             guard.requests.push(request.clone());
             (
@@ -243,6 +245,8 @@ impl LiveChatProvider for FakeLiveProvider {
                     .reply_text
                     .clone()
                     .unwrap_or_else(|| "Streaming-Antwort".to_string()),
+                guard.artifact_store.clone(),
+                guard.artifact_payload.clone(),
             )
         };
         let _ = events.send(LiveChatStreamEvent::ThinkingDelta {
@@ -261,6 +265,14 @@ impl LiveChatProvider for FakeLiveProvider {
         let mut row = sample_row("prompt-1", "", &reply_text);
         row.thinking = Some("Überlege…".to_string());
         row.model = request.model;
+        if let Some((file_id, file_name, bytes)) = artifact_payload {
+            let entry = request.artifact_entry.as_deref().unwrap_or("live");
+            let row_key = request.artifact_row_key.as_deref().unwrap_or("prompt-1");
+            let saved = artifact_store
+                .save_artifact(entry, row_key, &file_id, &file_name, &bytes)
+                .expect("Fake-Artefakt sichern");
+            row.files.push(saved);
+        }
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
         Ok(())
     }
@@ -341,6 +353,8 @@ impl Harness {
             sent_partial: None,
             requests: Vec::new(),
             reply_text: None,
+            artifact_store: artifacts.clone(),
+            artifact_payload: None,
         }));
         let live_provider = Arc::new(FakeLiveProvider {
             state: Arc::clone(&live_state),
@@ -1862,6 +1876,8 @@ fn live_chat_ipc_streams_persists_thinking_and_gets_job() {
         file_paths: Vec::new(),
         think: "high".to_string(),
         max_out: 4096,
+        cache: false,
+        code: false,
         seed_turns: Vec::new(),
         prompt: "Hallo Live-Chat".to_string(),
         auto_name: false,
@@ -1911,6 +1927,8 @@ fn live_chat_ipc_cancels_stream_and_prepares_seed_from_batch_row() {
         file_paths: Vec::new(),
         think: "Standard".to_string(),
         max_out: 4096,
+        cache: false,
+        code: false,
         seed_turns: Vec::new(),
         prompt: "Stopp mich".to_string(),
         auto_name: false,
@@ -1977,6 +1995,20 @@ fn live_chat_ipc_cancels_stream_and_prepares_seed_from_batch_row() {
     );
 }
 
+fn retry_req(session_id: &str, model: &str, think: &str, max_out: u32) -> RetryLiveChatRequest {
+    RetryLiveChatRequest {
+        session_id: session_id.to_string(),
+        provider: Provider::Gemini,
+        model: model.to_string(),
+        system: "Kurz".to_string(),
+        file_paths: Vec::new(),
+        think: think.to_string(),
+        max_out,
+        cache: false,
+        code: false,
+    }
+}
+
 #[test]
 fn live_chat_ipc_auto_names_and_retries_last_turn() {
     let h = Harness::new();
@@ -1999,6 +2031,8 @@ fn live_chat_ipc_auto_names_and_retries_last_turn() {
         file_paths: Vec::new(),
         think: "high".to_string(),
         max_out: 4096,
+        cache: false,
+        code: false,
         seed_turns: Vec::new(),
         prompt: "Erkläre IPC".to_string(),
         auto_name: true,
@@ -2040,15 +2074,7 @@ fn live_chat_ipc_auto_names_and_retries_last_turn() {
         .invoke(
             "retry_live_chat_turn",
             json!({
-                "request": RetryLiveChatRequest {
-                    session_id: started.session_id.clone(),
-                    provider: Provider::Gemini,
-                    model: "gemini-4-neon".to_string(),
-                    system: "Kurz".to_string(),
-                    file_paths: Vec::new(),
-                    think: "medium".to_string(),
-                    max_out: 8192,
-                }
+                "request": retry_req(&started.session_id, "gemini-4-neon", "medium", 8192)
             }),
         )
         .expect("retry_live_chat_turn sollte gelingen");
@@ -2074,17 +2100,101 @@ fn live_chat_ipc_auto_names_and_retries_last_turn() {
         h.invoke::<StartedLiveChatTurn>(
             "retry_live_chat_turn",
             json!({
-                "request": RetryLiveChatRequest {
-                    session_id: "live/fehlt".to_string(),
-                    provider: Provider::Gemini,
-                    model: "gemini-4-carbon".to_string(),
-                    system: String::new(),
-                    file_paths: Vec::new(),
-                    think: "Standard".to_string(),
-                    max_out: 4096,
-                }
+                "request": retry_req("live/fehlt", "gemini-4-carbon", "Standard", 4096)
             }),
         )
         .is_err()
     );
+}
+
+#[test]
+fn live_chat_ipc_persists_cache_code_and_serves_generated_artifacts() {
+    let h = Harness::new();
+    let png_bytes = b"\x89PNG\r\n\x1a\nipc-chart".to_vec();
+    h.live_state.lock().unwrap().artifact_payload = Some((
+        "file_ipc_png".to_string(),
+        "chart.png".to_string(),
+        png_bytes.clone(),
+    ));
+
+    let req = SendLiveChatRequest {
+        session_id: None,
+        provider: Provider::Claude,
+        model: "claude-sonnet-5-5".to_string(),
+        label: "Artefakt-Chat".to_string(),
+        system: "Kurz".to_string(),
+        file_paths: Vec::new(),
+        think: "medium".to_string(),
+        max_out: 4096,
+        cache: true,
+        code: true,
+        seed_turns: Vec::new(),
+        prompt: "Erstelle Diagramm".to_string(),
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
+    };
+    let started: StartedLiveChatTurn = h
+        .invoke("send_live_chat_message", json!({ "request": req }))
+        .expect("send_live_chat_message mit Artefakt sollte gelingen");
+
+    let completed = h.wait_until(Duration::from_secs(3), || {
+        h.live_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, LiveChatEvent::Completed { .. }))
+    });
+    assert!(completed, "LiveChatEvent::Completed fehlt");
+
+    let dto: Value = h
+        .invoke("get_job", json!({ "name": started.session_id }))
+        .unwrap();
+    assert_eq!(dto["cache"], true);
+    assert_eq!(dto["code"], true);
+    assert_eq!(dto["rows"][0]["files"][0]["id"], "file_ipc_png");
+    assert_eq!(dto["rows"][0]["files"][0]["name"], "chart.png");
+
+    let preview: Value = h
+        .invoke(
+            "read_artifact_preview",
+            json!({
+                "jobName": started.session_id,
+                "rowKey": started.row_key,
+                "fileId": "file_ipc_png",
+            }),
+        )
+        .expect("read_artifact_preview sollte Artefakt aus Live-Chat liefern");
+    assert_eq!(preview["name"], "chart.png");
+    assert_eq!(preview["mime_type"], "image/png");
+    assert_eq!(
+        preview["data_base64"],
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+
+    h.invoke::<()>(
+        "open_artifact",
+        json!({
+            "jobName": started.session_id,
+            "rowKey": started.row_key,
+            "fileId": "file_ipc_png",
+        }),
+    )
+    .expect("open_artifact sollte funktionieren");
+    assert_eq!(h.opener_state.lock().unwrap().opened.len(), 1);
+
+    let dest = h._tmp.path().join("saved-chart.png");
+    let written: u64 = h
+        .invoke(
+            "save_artifact_as",
+            json!({
+                "jobName": started.session_id,
+                "rowKey": started.row_key,
+                "fileId": "file_ipc_png",
+                "targetPath": dest.display().to_string(),
+            }),
+        )
+        .expect("save_artifact_as sollte funktionieren");
+    assert_eq!(written, png_bytes.len() as u64);
+    assert_eq!(fs::read(&dest).unwrap(), png_bytes);
 }

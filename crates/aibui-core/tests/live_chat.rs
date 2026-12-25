@@ -13,15 +13,18 @@ use aibui_core::live_chat::claude::{ClaudeLiveChatConfig, ClaudeLiveChatProvider
 use aibui_core::live_chat::gemini::GeminiLiveChatProvider;
 use aibui_core::live_chat::openai::{OpenAiLiveChatConfig, OpenAiLiveChatProvider};
 use aibui_core::{
-    ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, CoreError,
-    ExecutionMode, FileCacheStore, GeminiConfig, GeminiProvider, HttpClientConfig, JobEntry,
-    JobEvent, JobEventSink, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice,
-    LiveChatEvent, LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatProviderFactory,
-    LiveChatRequest, LiveChatRole, LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider,
-    ProviderFactory, RetryLiveChatRequest, SendLiveChatRequest, SharedJobStoreCache, TokenUsage,
-    UploadedFile, choose_label, estimate_run_cost, live_chat_seed_from_job,
+    ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest,
+    CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE, CoreError, ExecutionMode, FileCacheStore,
+    GeminiConfig, GeminiProvider, HttpClientConfig, JobEntry, JobEvent, JobEventSink, JobNamer,
+    JobRow, JobRunner, JobStatus, JobStore, LabelChoice, LiveChatEvent, LiveChatEventSink,
+    LiveChatMessage, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest, LiveChatRole,
+    LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
+    RetryLiveChatRequest, SendLiveChatRequest, SharedJobStoreCache, TokenUsage, UploadedFile,
+    choose_label, estimate_run_cost, live_chat_seed_from_job,
 };
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -356,6 +359,8 @@ fn simple_send_req(
         file_paths: Vec::new(),
         think: "medium".to_string(),
         max_out: 4096,
+        cache: false,
+        code: false,
         seed_turns: Vec::new(),
         prompt: prompt.to_string(),
         auto_name: false,
@@ -373,6 +378,8 @@ fn simple_retry_req(session_id: &str, provider: Provider, model: &str) -> RetryL
         file_paths: Vec::new(),
         think: "high".to_string(),
         max_out: 8192,
+        cache: false,
+        code: false,
     }
 }
 
@@ -523,6 +530,8 @@ async fn runner_cancels_stream_drops_future_saves_partial_and_allows_continuatio
             file_paths: Vec::new(),
             think: "medium".to_string(),
             max_out: 4096,
+            cache: false,
+            code: false,
             seed_turns: Vec::new(),
             prompt: "Lange Frage".to_string(),
             auto_name: false,
@@ -574,6 +583,8 @@ async fn runner_cancels_stream_drops_future_saves_partial_and_allows_continuatio
             file_paths: Vec::new(),
             think: "medium".to_string(),
             max_out: 4096,
+            cache: false,
+            code: false,
             seed_turns: Vec::new(),
             prompt: "Nächste Frage".to_string(),
             auto_name: false,
@@ -615,6 +626,8 @@ async fn runner_masks_secrets_on_failure_and_keeps_partial_text() {
             file_paths: Vec::new(),
             think: "Standard".to_string(),
             max_out: 4096,
+            cache: false,
+            code: false,
             seed_turns: Vec::new(),
             prompt: "Bitte".to_string(),
             auto_name: false,
@@ -714,6 +727,8 @@ async fn seed_from_batch_creates_new_live_chat_only_on_send_and_keeps_batch_unto
             file_paths: seed.file_paths,
             think: seed.think,
             max_out: seed.max_out,
+            cache: seed.cache,
+            code: seed.code,
             seed_turns: seed.turns,
             prompt: "Vertiefe Punkt 1".to_string(),
             auto_name: false,
@@ -911,6 +926,8 @@ async fn auto_naming_respects_typed_label_disabled_missing_key_and_manual_rename
         file_paths: Vec::new(),
         think: "Standard".to_string(),
         max_out: 4096,
+        cache: false,
+        code: false,
         seed_turns: Vec::new(),
         prompt: "Test".to_string(),
         auto_name,
@@ -1003,6 +1020,8 @@ async fn auto_naming_error_emits_warning_without_failing_stream() {
             file_paths: Vec::new(),
             think: "Standard".to_string(),
             max_out: 4096,
+            cache: false,
+            code: false,
             seed_turns: Vec::new(),
             prompt: "Hallo".to_string(),
             auto_name: true,
@@ -1229,6 +1248,8 @@ async fn recover_interrupted_adds_cancelled_placeholder_row_for_retry() {
             file_paths: Vec::new(),
             think: "Standard".to_string(),
             max_out: 4096,
+            cache: false,
+            code: false,
         })
         .await
         .unwrap();
@@ -1427,6 +1448,10 @@ async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
                 }],
                 thinking_effort: Some("high".to_string()),
                 max_output_tokens: 4096,
+                enable_prompt_cache: false,
+                enable_code_execution: false,
+                artifact_entry: None,
+                artifact_row_key: None,
             },
             tx,
         )
@@ -1441,6 +1466,7 @@ async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
         Some("gem-secret-key")
     );
     let parsed: Value = serde_json::from_str(&req.body).unwrap();
+    assert!(parsed.get("tools").is_none());
     assert_eq!(
         parsed["generation_config"]["thinking_config"]["include_thoughts"],
         true
@@ -1529,6 +1555,10 @@ async fn openai_upload_cache_and_sse_streaming_work() {
                 }],
                 thinking_effort: Some("high".to_string()),
                 max_output_tokens: 4096,
+                enable_prompt_cache: false,
+                enable_code_execution: false,
+                artifact_entry: None,
+                artifact_row_key: None,
             },
             tx,
         )
@@ -1563,6 +1593,24 @@ async fn openai_upload_cache_and_sse_streaming_work() {
     assert_eq!(row.usage.output, 25);
 }
 
+fn assert_claude_basic_upload_and_headers(reqs: &[CapturedRequest]) -> Value {
+    assert!(reqs[0].request_line.starts_with("POST /v1/files"));
+    assert_eq!(
+        reqs[0].headers.get("anthropic-beta").map(String::as_str),
+        Some("files-api-2025-04-14")
+    );
+    assert!(reqs[1].request_line.starts_with("POST /v1/messages"));
+    assert_eq!(
+        reqs[1].headers.get("x-api-key").map(String::as_str),
+        Some("cl-test-key")
+    );
+    assert_eq!(
+        reqs[1].headers.get("anthropic-version").map(String::as_str),
+        Some("2023-06-01")
+    );
+    serde_json::from_str(&reqs[1].body).unwrap()
+}
+
 #[tokio::test]
 async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_usage() {
     let upload_resp = json!({ "id": "file_c_1", "expires_at": "2099-01-01T00:00:00Z" }).to_string();
@@ -1579,6 +1627,7 @@ async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_
     ])
     .await;
 
+    let dir = tempfile::tempdir().unwrap();
     let provider = ClaudeLiveChatProvider::with_config(
         "cl-test-key",
         ClaudeLiveChatConfig {
@@ -1587,6 +1636,7 @@ async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_
             streaming_http: HttpClientConfig::streaming().without_ipv4_first(),
         },
         make_cache(),
+        dir.path(),
     )
     .unwrap();
 
@@ -1615,32 +1665,27 @@ async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_
                 }],
                 thinking_effort: Some("medium".to_string()),
                 max_output_tokens: 4096,
+                enable_prompt_cache: false,
+                enable_code_execution: false,
+                artifact_entry: None,
+                artifact_row_key: None,
             },
             tx,
         )
         .await
         .unwrap();
 
-    let reqs = captured.lock().unwrap();
-    assert!(reqs[0].request_line.starts_with("POST /v1/files"));
-    assert_eq!(
-        reqs[0].headers.get("anthropic-beta").map(String::as_str),
-        Some("files-api-2025-04-14")
-    );
-    assert!(reqs[1].request_line.starts_with("POST /v1/messages"));
-    assert_eq!(
-        reqs[1].headers.get("x-api-key").map(String::as_str),
-        Some("cl-test-key")
-    );
-    assert_eq!(
-        reqs[1].headers.get("anthropic-version").map(String::as_str),
-        Some("2023-06-01")
-    );
-    let body: Value = serde_json::from_str(&reqs[1].body).unwrap();
+    let body = assert_claude_basic_upload_and_headers(&captured.lock().unwrap());
     assert_eq!(body["thinking"]["type"], "adaptive");
     assert_eq!(body["thinking"]["display"], "summarized");
     assert_eq!(body["output_config"]["effort"], "medium");
     assert_eq!(body["messages"][0]["content"][0]["type"], "document");
+    assert!(
+        body["messages"][0]["content"][0]
+            .get("cache_control")
+            .is_none()
+    );
+    assert!(body.get("tools").is_none());
 
     let mut last = None;
     while let Ok(ev) = rx.try_recv() {
@@ -1693,6 +1738,10 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
+                enable_prompt_cache: false,
+                enable_code_execution: false,
+                artifact_entry: None,
+                artifact_row_key: None,
             },
             tx,
         )
@@ -1711,6 +1760,7 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
             sockets.push(s);
         }
     });
+    let slow_dir = tempfile::tempdir().unwrap();
     let slow = ClaudeLiveChatProvider::with_config(
         "cl-key",
         ClaudeLiveChatConfig {
@@ -1724,6 +1774,7 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
             },
         },
         make_cache(),
+        slow_dir.path(),
     )
     .unwrap();
     let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
@@ -1739,6 +1790,10 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
+                enable_prompt_cache: false,
+                enable_code_execution: false,
+                artifact_entry: None,
+                artifact_row_key: None,
             },
             tx2,
         )
@@ -1747,4 +1802,535 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
         .to_string();
     srv.abort();
     assert!(timeout_err.contains("Zeitüberschreitung"));
+}
+
+#[tokio::test]
+async fn gemini_code_execution_saves_inline_images_dedups_handles_errors_and_tool_tokens() {
+    let png_bytes = b"\x89PNG\r\n\x1a\nplot-data";
+    let png_b64 = STANDARD.encode(png_bytes);
+    let thought_b64 = STANDARD.encode(b"thought-image-ignored");
+    let sse = format!(
+        concat!(
+            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"Rechne…\"}}]}}}}]}}\r\n\r\n",
+            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"executableCode\":{{\"language\":\"PYTHON\",\"code\":\"print(1)\"}}}},{{\"thought\":true,\"inlineData\":{{\"mimeType\":\"image/png\",\"data\":\"{thought_b64}\"}}}},{{\"inlineData\":{{\"mimeType\":\"image/png\",\"data\":\"{png_b64}\"}}}},{{\"inline_data\":{{\"mime_type\":\"image/png\",\"data\":\"{png_b64}\"}}}},{{\"inlineData\":{{\"mimeType\":\"image/jpeg\",\"data\":\"!!!kein-base64!!!\"}}}}]}}}}]}}\r\n\r\n",
+            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"Fertig.\"}}]}},\"finishReason\":\"STOP\"}}],\"usageMetadata\":{{\"promptTokenCount\":50,\"candidatesTokenCount\":20,\"toolUsePromptTokenCount\":120}}}}\r\n\r\n"
+        ),
+        thought_b64 = thought_b64,
+        png_b64 = png_b64,
+    );
+    let (base_url, captured) = spawn_mock_server(vec![(200, "text/event-stream", sse)]).await;
+
+    let cache = make_cache();
+    let dir = tempfile::tempdir().unwrap();
+    let uploader = GeminiProvider::with_transport(
+        Arc::new(FakeGeminiUploader),
+        GeminiConfig::default(),
+        Arc::clone(&cache),
+        dir.path(),
+    );
+    let provider = GeminiLiveChatProvider::with_uploader(
+        "gem-secret-key",
+        &base_url,
+        &HttpClientConfig::streaming().without_ipv4_first(),
+        uploader,
+    )
+    .unwrap();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "gemini-4-carbon".to_string(),
+                system: String::new(),
+                files: Vec::new(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Plotte".to_string(),
+                }],
+                thinking_effort: Some("low".to_string()),
+                max_output_tokens: 4096,
+                enable_prompt_cache: false,
+                enable_code_execution: true,
+                artifact_entry: Some("live/gem-art".to_string()),
+                artifact_row_key: Some("prompt-2".to_string()),
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+
+    let req = &captured.lock().unwrap()[0];
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["tools"], json!([{ "code_execution": {} }]));
+
+    let mut completed = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let LiveChatStreamEvent::Completed { row } = ev {
+            completed = Some(*row);
+        }
+    }
+    let row = completed.expect("Completed-Event erwartet");
+    assert_eq!(row.text, "Rechne…\n\nFertig.");
+    assert!(row.error.is_none());
+    assert_eq!(row.usage.tool, 120);
+    assert_eq!(row.files.len(), 2); // 1 dedupliziertes PNG + 1 Base64-Fehler (Thought-Bild ignoriert)
+    assert!(!serde_json::to_string(&row).unwrap().contains(&png_b64));
+
+    let store = ArtifactStore::new(dir.path());
+    let ok_file = &row.files[0];
+    assert_eq!(ok_file.name.as_deref(), Some("bild-1.png"));
+    assert_eq!(ok_file.error, None);
+    let saved_path = store.resolve_artifact_file(ok_file).unwrap();
+    assert_eq!(std::fs::read(saved_path).unwrap(), png_bytes);
+    assert!(
+        row.files[1]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Base64"))
+    );
+}
+
+#[tokio::test]
+async fn gemini_image_only_response_without_text_succeeds() {
+    let png_b64 = STANDARD.encode(b"\x89PNGonly");
+    let sse = format!(
+        "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"inlineData\":{{\"mimeType\":\"image/png\",\"data\":\"{png_b64}\"}}}}]}},\"finishReason\":\"STOP\"}}]}}\r\n\r\n"
+    );
+    let (base_url, _) = spawn_mock_server(vec![(200, "text/event-stream", sse)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = make_cache();
+    let uploader = GeminiProvider::with_transport(
+        Arc::new(FakeGeminiUploader),
+        GeminiConfig::default(),
+        Arc::clone(&cache),
+        dir.path(),
+    );
+    let provider = GeminiLiveChatProvider::with_uploader(
+        "gem-key",
+        &base_url,
+        &HttpClientConfig::streaming().without_ipv4_first(),
+        uploader,
+    )
+    .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "gemini-4-carbon".to_string(),
+                system: String::new(),
+                files: Vec::new(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Bild".to_string(),
+                }],
+                thinking_effort: None,
+                max_output_tokens: 1024,
+                enable_prompt_cache: false,
+                enable_code_execution: true,
+                artifact_entry: Some("live/img-only".to_string()),
+                artifact_row_key: Some("prompt-1".to_string()),
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+
+    let mut completed = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let LiveChatStreamEvent::Completed { row } = ev {
+            completed = Some(*row);
+        }
+    }
+    let row = completed.expect("Completed erwartet");
+    assert!(row.text.is_empty());
+    assert!(row.error.is_none());
+    assert_eq!(row.files.len(), 1);
+}
+
+fn claude_artifact_mock_responses(
+    secret: &str,
+    pdf_bytes: &[u8],
+) -> Vec<(u16, &'static str, String)> {
+    let sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-5-5\",\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":100,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":100}}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Erstelle Report.\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"content\":{\"type\":\"bash_code_execution_result\",\"content\":[{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_out_ok\"},{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_out_ok\"},{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_out_404\"},{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_out_500\"}]}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"content\":{\"type\":\"bash_code_execution_tool_result_error\",\"error_code\":\"execution_time_exceeded\"}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Fertig.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25,\"cache_creation\":null}}\n\n",
+    );
+    vec![
+        (200, "text/event-stream", sse.to_string()),
+        (200, "application/json", json!({ "id": "file_out_ok", "filename": "bericht.pdf" }).to_string()),
+        (200, "application/pdf", String::from_utf8_lossy(pdf_bytes).into_owned()),
+        (404, "application/json", json!({ "error": { "type": "not_found", "message": format!("fehlt {secret}") } }).to_string()),
+        (200, "application/json", json!({ "id": "file_out_500", "filename": "broken.xlsx" }).to_string()),
+        (500, "application/json", json!({ "error": { "type": "api_error", "message": format!("boom {secret}") } }).to_string()),
+        (200, "text/event-stream", concat!(
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"content\":{\"type\":\"bash_code_execution_result\",\"content\":[{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_out_ok\"}]}}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+        ).to_string()),
+    ]
+}
+
+fn assert_claude_artifact_row(
+    provider: &ClaudeLiveChatProvider,
+    row: &JobRow,
+    pdf_bytes: &[u8],
+    secret: &str,
+) {
+    assert_eq!(row.text, "Erstelle Report.\n\nFertig.");
+    assert!(row.error.is_none());
+    assert_eq!(
+        row.usage.raw["cache_creation"]["ephemeral_1h_input_tokens"],
+        100
+    );
+    assert_eq!(row.usage.input, 150);
+    assert_eq!(row.files.len(), 3);
+    assert_eq!(row.files[0].name.as_deref(), Some("bericht.pdf"));
+    let resolved = provider
+        .artifacts()
+        .resolve_artifact_file(&row.files[0])
+        .unwrap();
+    assert_eq!(std::fs::read(resolved).unwrap(), pdf_bytes);
+    let err_404 = row.files[1].error.as_deref().unwrap();
+    assert!(err_404.contains("HTTP 404") && !err_404.contains(secret));
+    assert_eq!(row.files[2].name.as_deref(), Some("broken.xlsx"));
+    let err_500 = row.files[2].error.as_deref().unwrap();
+    assert!(err_500.contains("HTTP 500") && !err_500.contains(secret));
+}
+
+fn assert_claude_artifact_requests(captured: &Mutex<Vec<CapturedRequest>>, secret: &str) {
+    let reqs = captured.lock().unwrap();
+    let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(
+        body["tools"],
+        json!([{ "type": CLAUDE_CODE_EXECUTION_TOOL_TYPE, "name": "code_execution" }])
+    );
+    let content = body["messages"][0]["content"].as_array().unwrap();
+    assert!(content[0].get("cache_control").is_none());
+    assert_eq!(
+        content[1]["cache_control"],
+        json!({ "type": "ephemeral", "ttl": CLAUDE_CACHE_TTL })
+    );
+    assert_eq!(reqs[1].request_line, "GET /v1/files/file_out_ok HTTP/1.1");
+    assert_eq!(
+        reqs[2].request_line,
+        "GET /v1/files/file_out_ok/content HTTP/1.1"
+    );
+    assert_eq!(
+        reqs[2].headers.get("anthropic-beta").map(String::as_str),
+        Some("files-api-2025-04-14")
+    );
+    assert_eq!(
+        reqs[2].headers.get("x-api-key").map(String::as_str),
+        Some(secret)
+    );
+}
+
+fn claude_artifact_input_files() -> Vec<UploadedFile> {
+    vec![
+        UploadedFile {
+            id: "file_in_1".to_string(),
+            original_name: "a.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            sha256: "h1".to_string(),
+        },
+        UploadedFile {
+            id: "file_in_2".to_string(),
+            original_name: "b.png".to_string(),
+            mime_type: "image/png".to_string(),
+            sha256: "h2".to_string(),
+        },
+    ]
+}
+
+fn collect_progress_and_completed(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<LiveChatStreamEvent>,
+) -> (usize, JobRow) {
+    let mut progress_steps = 0usize;
+    let mut completed = None;
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            LiveChatStreamEvent::Progress { .. } => progress_steps += 1,
+            LiveChatStreamEvent::Completed { row } => completed = Some(*row),
+            _ => {}
+        }
+    }
+    (progress_steps, completed.expect("Completed erwartet"))
+}
+
+#[tokio::test]
+async fn claude_prompt_cache_and_code_execution_download_artifacts_dedup_cache_and_mask_errors() {
+    let secret = "sk-ant-SecretKey9876543210";
+    let pdf_bytes = b"%PDF-1.4-report";
+    let (base_url, captured) =
+        spawn_mock_server(claude_artifact_mock_responses(secret, pdf_bytes)).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ClaudeLiveChatProvider::with_config(
+        secret,
+        ClaudeLiveChatConfig {
+            base_url,
+            http: HttpClientConfig::quick().without_ipv4_first(),
+            streaming_http: HttpClientConfig::streaming().without_ipv4_first(),
+        },
+        make_cache(),
+        dir.path(),
+    )
+    .unwrap();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "claude-sonnet-5-5".to_string(),
+                system: "System".to_string(),
+                files: claude_artifact_input_files(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Erstelle PDF".to_string(),
+                }],
+                thinking_effort: Some("medium".to_string()),
+                max_output_tokens: 4096,
+                enable_prompt_cache: true,
+                enable_code_execution: true,
+                artifact_entry: Some("live/cl-art".to_string()),
+                artifact_row_key: Some("prompt-1".to_string()),
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+
+    let (progress_steps, row) = collect_progress_and_completed(&mut rx);
+    assert_eq!(progress_steps, 3);
+    assert_claude_artifact_row(&provider, &row, pdf_bytes, secret);
+    assert_claude_artifact_requests(&captured, secret);
+
+    let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+    provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "claude-sonnet-5-5".to_string(),
+                system: String::new(),
+                files: Vec::new(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Nur Datei".to_string(),
+                }],
+                thinking_effort: None,
+                max_output_tokens: 1024,
+                enable_prompt_cache: true,
+                enable_code_execution: true,
+                artifact_entry: Some("live/cl-art".to_string()),
+                artifact_row_key: Some("prompt-1".to_string()),
+            },
+            tx2,
+        )
+        .await
+        .unwrap();
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 7);
+    let body2: Value = serde_json::from_str(&reqs[6].body).unwrap();
+    assert!(body2["messages"][0]["content"].is_string());
+    let (_, row2) = collect_progress_and_completed(&mut rx2);
+    assert!(row2.text.is_empty());
+    assert!(row2.error.is_none());
+    assert_eq!(row2.files[0].name.as_deref(), Some("bericht.pdf"));
+}
+
+#[tokio::test]
+async fn claude_live_chat_cache_write_cost_uses_standard_rate() {
+    let h_claude = make_runner(
+        Provider::Claude,
+        vec![
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["Runde 1"],
+                usage: TokenUsage {
+                    input: 1_000_000,
+                    cached: 0,
+                    thinking: 0,
+                    output: 0,
+                    tool: 0,
+                    raw: json!({
+                        "cache_creation_input_tokens": 500_000,
+                        "cache_creation": {
+                            "ephemeral_5m_input_tokens": 200_000,
+                            "ephemeral_1h_input_tokens": 300_000
+                        }
+                    }),
+                },
+            },
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["Runde 2"],
+                usage: TokenUsage {
+                    input: 1_000_000,
+                    cached: 500_000,
+                    thinking: 0,
+                    output: 0,
+                    tool: 0,
+                    raw: json!({ "cache_read_input_tokens": 500_000 }),
+                },
+            },
+        ],
+    );
+    let mut c1 = simple_send_req(
+        None,
+        Provider::Claude,
+        "claude-sonnet-5-5",
+        "Claude Cache",
+        "Erste Frage",
+    );
+    c1.cache = true;
+    c1.code = true;
+    let t1 = h_claude.runner.start_turn(c1).await.unwrap();
+    let cl_session = t1.session_id.clone();
+    Arc::clone(&h_claude.runner).stream_turn(t1).await;
+
+    let mut c2 = simple_send_req(
+        Some(cl_session.clone()),
+        Provider::Claude,
+        "claude-sonnet-5-5",
+        "Claude Cache",
+        "Zweite Frage",
+    );
+    c2.cache = false;
+    c2.code = true;
+    let t2 = h_claude.runner.start_turn(c2).await.unwrap();
+    Arc::clone(&h_claude.runner).stream_turn(t2).await;
+
+    let saved_cl = h_claude
+        .store
+        .lock()
+        .unwrap()
+        .get_job(&cl_session)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved_cl.cache, Some(false));
+    assert_eq!(saved_cl.code, Some(true));
+    let est = estimate_run_cost(&PriceBook::built_in(), &saved_cl).unwrap();
+    assert_eq!(est.total_usd.round_dp(2).to_string(), "3.75");
+}
+
+fn legacy_openai_live_entry() -> JobEntry {
+    JobEntry {
+        name: "live/legacy-oa".to_string(),
+        provider: Provider::OpenAi,
+        mode: ExecutionMode::LiveChat,
+        label: "Alt".to_string(),
+        model: "gpt-6.3-astra".to_string(),
+        files: Vec::new(),
+        file_paths: Vec::new(),
+        prompts: BTreeMap::from([("prompt-1".to_string(), "Alt?".to_string())]),
+        system: String::new(),
+        think: "Standard".to_string(),
+        max_out: 4096,
+        cache: None,
+        code: None,
+        interactions: None,
+        description: None,
+        created: "2026-12-20T10:00:00".to_string(),
+        status: JobStatus::Succeeded,
+        provider_state: Some("completed".to_string()),
+        api_model: None,
+        error: None,
+        rows: vec![JobRow {
+            key: "prompt-1".to_string(),
+            prompt: "Alt?".to_string(),
+            text: "Alt!".to_string(),
+            thinking: None,
+            model: "gpt-6.3-astra".to_string(),
+            finish: "STOP".to_string(),
+            usage: TokenUsage::default(),
+            error: None,
+            secs: Some(1),
+            files: Vec::new(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn runner_persists_provider_flags_retry_and_legacy_compat() {
+    let h_gem = make_runner(
+        Provider::Gemini,
+        vec![
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["G1"],
+                usage: TokenUsage::default(),
+            },
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["G1-retry"],
+                usage: TokenUsage::default(),
+            },
+        ],
+    );
+    let mut g_req = simple_send_req(
+        None,
+        Provider::Gemini,
+        "gemini-4-carbon",
+        "Gem Flags",
+        "Plot",
+    );
+    g_req.cache = true;
+    g_req.code = true;
+    let gt = h_gem.runner.start_turn(g_req).await.unwrap();
+    let gs = gt.session_id.clone();
+    Arc::clone(&h_gem.runner).stream_turn(gt).await;
+    {
+        let reqs = &h_gem.state.lock().unwrap().received_requests;
+        assert!(!reqs[0].enable_prompt_cache);
+        assert!(reqs[0].enable_code_execution);
+        assert_eq!(reqs[0].artifact_entry.as_deref(), Some(gs.as_str()));
+        assert_eq!(reqs[0].artifact_row_key.as_deref(), Some("prompt-1"));
+    }
+    let g_saved = h_gem.store.lock().unwrap().get_job(&gs).unwrap().unwrap();
+    assert_eq!(g_saved.cache, None);
+    assert_eq!(g_saved.code, Some(true));
+
+    let mut g_retry = simple_retry_req(&gs, Provider::Gemini, "gemini-4-carbon");
+    g_retry.code = false;
+    let grt = h_gem.runner.start_retry_turn(g_retry).await.unwrap();
+    Arc::clone(&h_gem.runner).stream_turn(grt).await;
+    let g_after = h_gem.store.lock().unwrap().get_job(&gs).unwrap().unwrap();
+    assert_eq!(g_after.code, Some(false));
+
+    let h_oa = make_runner(
+        Provider::OpenAi,
+        vec![FakeStreamBehavior::Complete {
+            thinking: Vec::new(),
+            text: vec!["OA2"],
+            usage: TokenUsage::default(),
+        }],
+    );
+    h_oa.store
+        .lock()
+        .unwrap()
+        .upsert_job(&legacy_openai_live_entry())
+        .unwrap();
+    let mut oa_req = simple_send_req(
+        Some("live/legacy-oa".to_string()),
+        Provider::OpenAi,
+        "gpt-6.3-astra",
+        "Alt",
+        "Neu?",
+    );
+    oa_req.cache = true;
+    oa_req.code = true;
+    let oat = h_oa.runner.start_turn(oa_req).await.unwrap();
+    Arc::clone(&h_oa.runner).stream_turn(oat).await;
+    let oa_saved = h_oa
+        .store
+        .lock()
+        .unwrap()
+        .get_job("live/legacy-oa")
+        .unwrap()
+        .unwrap();
+    assert_eq!(oa_saved.cache, None);
+    assert_eq!(oa_saved.code, None);
+    assert_eq!(oa_saved.rows.len(), 2);
 }
