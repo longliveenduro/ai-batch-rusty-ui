@@ -66,6 +66,9 @@ jobs:
       - name: Tauri-v2-Versionsparität prüfen
         run: npm run check:tauri-parity
 
+      - name: Release-Versionen prüfen
+        run: npm run check:version
+
       - name: ESLint & Komplexität prüfen
         run: npm run lint
 

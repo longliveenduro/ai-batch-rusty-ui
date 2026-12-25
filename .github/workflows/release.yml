@@ -1,0 +1,204 @@
+name: Release (.deb Ubuntu 26.04)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'apps/desktop/src-tauri/tauri.conf.json'
+      - 'apps/desktop/src-tauri/Cargo.toml'
+      - 'apps/desktop/scripts/check-release-version.mjs'
+      - 'apps/desktop/package.json'
+      - 'crates/aibui-core/Cargo.toml'
+  workflow_dispatch:
+    inputs:
+      verify_install:
+        description: 'Paket auf dem Runner echt per apt-get install/remove testen'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-deb:
+    name: Ubuntu-26.04-.deb bauen & prüfen
+    runs-on: ubuntu-26.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      deb_name: ${{ steps.package.outputs.deb_name }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Node.js 24 installieren
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Release-Versionen & Tag prüfen
+        id: version
+        working-directory: apps/desktop
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "${REF_TYPE}" = "tag" ]; then
+            npm run check:version -- --tag "${GITHUB_REF_NAME}" --github-output "${GITHUB_OUTPUT}"
+          else
+            npm run check:version -- --github-output "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Ubuntu-26.04-Systempakete installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            patchelf \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            librsvg2-dev \
+            libayatana-appindicator3-dev \
+            desktop-file-utils
+
+      - name: Rust-Toolchain installieren
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo-Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Frontend-Abhängigkeiten & Tauri-Parität prüfen
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run check:tauri-parity
+
+      - name: .deb-Paket bauen
+        working-directory: apps/desktop
+        run: npm run tauri build -- --bundles deb
+
+      - name: .deb normalisieren & SHA-256-Checksumme erzeugen
+        id: package
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mapfile -d '' deb_files < <(find target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' -print0)
+          if [ "${#deb_files[@]}" -ne 1 ]; then
+            echo "Erwartet genau ein .deb-Paket unter target/release/bundle/deb, gefunden: ${#deb_files[@]}" >&2
+            printf '%s\n' "${deb_files[@]}" >&2
+            exit 1
+          fi
+
+          src_deb="${deb_files[0]}"
+          pkg_name="$(dpkg-deb -f "${src_deb}" Package)"
+          pkg_version="$(dpkg-deb -f "${src_deb}" Version)"
+          pkg_arch="$(dpkg-deb -f "${src_deb}" Architecture)"
+
+          if [ "${pkg_name}" != "ai-batch-rusty-ui" ]; then
+            echo "Unerwarteter Paketname im .deb: '${pkg_name}' (erwartet: 'ai-batch-rusty-ui')" >&2
+            exit 1
+          fi
+          if [ "${pkg_version}" != "${EXPECTED_VERSION}" ]; then
+            echo "Unerwartete Version im .deb: '${pkg_version}' (erwartet: '${EXPECTED_VERSION}')" >&2
+            exit 1
+          fi
+
+          deb_name="${pkg_name}_${pkg_version}_${pkg_arch}.deb"
+          rm -rf release-artifacts
+          mkdir -p release-artifacts
+          cp "${src_deb}" "release-artifacts/${deb_name}"
+          (
+            cd release-artifacts
+            sha256sum "${deb_name}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          echo "deb_name=${deb_name}" >> "${GITHUB_OUTPUT}"
+
+      - name: .deb-Paket auf Ubuntu 26.04 prüfen
+        env:
+          DEB_NAME: ${{ steps.package.outputs.deb_name }}
+          VERIFY_INSTALL: ${{ github.event_name != 'workflow_dispatch' || inputs.verify_install }}
+        run: |
+          deb_path="release-artifacts/${DEB_NAME}"
+          dpkg-deb -I "${deb_path}"
+          dpkg-deb -c "${deb_path}"
+
+          if [ "${VERIFY_INSTALL}" = "true" ]; then
+            sudo apt-get install -y "./${deb_path}"
+            test -x /usr/bin/ai-batch-rusty-ui
+            if ldd /usr/bin/ai-batch-rusty-ui | grep -q "not found"; then
+              echo "Fehlende Laufzeitbibliothek für /usr/bin/ai-batch-rusty-ui:" >&2
+              ldd /usr/bin/ai-batch-rusty-ui >&2
+              exit 1
+            fi
+            desktop-file-validate "/usr/share/applications/AI Batch Rusty UI.desktop"
+            sudo apt-get remove -y ai-batch-rusty-ui
+            ! test -e /usr/bin/ai-batch-rusty-ui
+          else
+            tmp_dir="$(mktemp -d)"
+            trap 'rm -rf "${tmp_dir}"' EXIT
+            dpkg-deb -x "${deb_path}" "${tmp_dir}"
+            desktop-file-validate "${tmp_dir}/usr/share/applications/AI Batch Rusty UI.desktop"
+            if ldd "${tmp_dir}/usr/bin/ai-batch-rusty-ui" | grep -q "not found"; then
+              echo "Fehlende Laufzeitbibliothek für ai-batch-rusty-ui:" >&2
+              ldd "${tmp_dir}/usr/bin/ai-batch-rusty-ui" >&2
+              exit 1
+            fi
+            apt-get --simulate install "./${deb_path}"
+          fi
+
+          {
+            echo "## Ubuntu-26.04-.deb-Artefakt"
+            echo ""
+            echo "**Datei:** \`${DEB_NAME}\`"
+            echo ""
+            echo '```text'
+            dpkg-deb -I "${deb_path}"
+            echo ""
+            cat release-artifacts/SHA256SUMS.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Release-Artefakte hochladen
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-batch-rusty-ui-deb-ubuntu-26.04
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: GitHub Release veröffentlichen
+    needs: build-deb
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: Release-Artefakte herunterladen
+        uses: actions/download-artifact@v8
+        with:
+          name: ai-batch-rusty-ui-deb-ubuntu-26.04
+          path: release-artifacts
+
+      - name: Prüfsummen verifizieren
+        run: |
+          cd release-artifacts
+          sha256sum -c SHA256SUMS.txt
+
+      - name: GitHub Release erstellen
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release-artifacts/*.deb
+            release-artifacts/SHA256SUMS.txt
+          generate_release_notes: true
+          prerelease: ${{ needs.build-deb.outputs.is_prerelease == 'true' }}
+          fail_on_unmatched_files: true

@@ -57,6 +57,7 @@ npm run lint           # ESLint + verbindliche Komplexitätsprüfung (--max-warn
 npm run lint:report    # Top-8-Komplexitätsbericht (Exit-Code 0; mit `-- --check` verbindlich)
 npm run check          # svelte-check + TypeScript
 npm run check:tauri-parity # Tauri-v2-Versionsparität zwischen Cargo.lock & package-lock.json
+npm run check:version    # Versionsgleichheit über alle 4 Manifeste (optional mit -- --tag vX.Y.Z)
 npm test               # Vitest + @testing-library/svelte (offline)
 npm run build          # Production-Build nach apps/desktop/dist/
 npm run dev            # Vite-Dev-Server (mit Mock-Fallback außerhalb von Tauri)
@@ -141,9 +142,27 @@ Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.conf
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start vier Jobs:
 
 1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --lib -- -D warnings` (Produktiv-Features ohne `[dev-dependencies]`), `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
-2. **`frontend`:** `npm ci`, `npm run check:tauri-parity` (Tauri-v2-Versionsparität zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
+2. **`frontend`:** `npm ci`, `npm run check:tauri-parity` (Tauri-v2-Versionsparität zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `npm run check:version` (SemVer-Gleichheit über `tauri.conf.json`, beide `Cargo.toml` und `package.json`), `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --lib --bins -- -D warnings` (ohne `[dev-dependencies]`), `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --no-default-features` (analog `tauri dev`), `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 4. **`cargo-deny`:** Prüft die Rust-Abhängigkeiten über `EmbarkStudios/cargo-deny-action@v2` gegen [`deny.toml`](../deny.toml) (RustSec-Advisories inkl. `yanked`/`unmaintained`/`unsound`, Lizenzen, Bans/Wildcards/Doppelungen und erlaubte Quellen).
+
+Alle eingesetzten Actions sind Node-24-kompatibel (`actions/checkout@v7`, `actions/setup-node@v7`, `Swatinem/rust-cache@v2`, `EmbarkStudios/cargo-deny-action@v2` per Docker) und laufen auf `ubuntu-latest` (Ubuntu 26.04.1 LTS) ohne Node-20-Deprecation-Warnungen.
+
+### 6.1 Release-Pipeline (`.github/workflows/release.yml`)
+
+Der Workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml) baut und verifiziert das einzelne Ubuntu-26.04-`.deb`-Paket auf `ubuntu-26.04`:
+
+- **Auslöser:**
+  - `push` auf Versions-Tags `v*` (baut, prüft und veröffentlicht das GitHub Release direkt; Tags mit `-`, z. B. `v0.1.0-rc.1`, werden automatisch als Pre-Release markiert).
+  - `pull_request` mit `paths:`-Filter auf Release-Workflow, `tauri.conf.json`, `Cargo.toml`-Manifeste, `package.json` und `check-release-version.mjs` (baut und prüft ohne Release-Veröffentlichung).
+  - `workflow_dispatch` als Dry-Run mit optionalem Input `verify_install` (Standard: `true`; erzeugt Workflow-Artefakt ohne GitHub Release).
+- **Ablauf (`build-deb`):**
+  1. `npm run check:version` prüft SemVer-Gleichheit über alle vier Manifeste (`apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`, `crates/aibui-core/Cargo.toml`, `apps/desktop/package.json`) und bei Tags zusätzlich die Übereinstimmung mit dem Git-Tag `v*`.
+  2. Installiert die Ubuntu-26.04-Systempakete (inkl. `desktop-file-utils`), richtet Node 24 und Rust stable ein, prüft `npm run check:tauri-parity` und baut `npm run tauri build -- --bundles deb`.
+  3. Normalisiert das erzeugte `.deb` (Tauri verwendet standardmäßig `productName` mit Leerzeichen) zu `ai-batch-rusty-ui_<version>_amd64.deb`, prüft `Package`/`Version` per `dpkg-deb -f` und erstellt `SHA256SUMS.txt` inkl. `sha256sum -c`.
+  4. Führt `dpkg-deb -I`/`-c`, `apt-get install`, `ldd`-Prüfung, `desktop-file-validate` und `apt-get remove` aus (bei `verify_install=false`: Entpacken per `dpkg-deb -x` + `apt-get --simulate install`).
+  5. Lädt `.deb` und `SHA256SUMS.txt` über `actions/upload-artifact@v7` hoch.
+- **Veröffentlichung (`publish-release`, nur bei `push` auf `refs/tags/v*`):** Lädt die Artefakte per `actions/download-artifact@v8`, verifiziert `SHA256SUMS.txt` erneut und veröffentlicht das Release mit `softprops/action-gh-release@v3` (`generate_release_notes: true`, `fail_on_unmatched_files: true`).
 
 ## 7. Automatische Abhängigkeits-Updates (Dependabot)
 
