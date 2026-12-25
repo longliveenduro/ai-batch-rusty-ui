@@ -32,6 +32,7 @@ function makeProps(overrides: {
   autoName?: boolean;
   geminiKeyConfigured?: boolean;
   labelNotice?: StatusMessage | null;
+  selectedFiles?: string[];
   enablePromptCache?: boolean;
   enableCodeExecution?: boolean;
   onSend?: () => void;
@@ -49,7 +50,7 @@ function makeProps(overrides: {
     currentProvider: spec,
     currentModel: defaultModels()[spec.provider][0],
     currentKeyStatus: defaultKeyStatuses({ [spec.provider]: overrides.keyConfigured ?? true })[idx],
-    selectedFiles: [],
+    selectedFiles: overrides.selectedFiles ?? [],
     fileProblems: [],
     effortsAsOf: '18.12.2026',
     snapshot: overrides.snapshot ?? emptyLiveChatSnapshot(),
@@ -286,19 +287,49 @@ describe('LiveChatView', () => {
       expect.stringContaining('$OUTPUT_DIR'),
     );
     expect(screen.getByText(/oberster Ebene in \$OUTPUT_DIR/)).toBeInTheDocument();
+    expect(screen.getByText(/Kostenhinweis \(Container-Upload\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Sandbox-Analysedateien/)).toBeInTheDocument();
+    expect(claudeCodeCheckbox.closest('label')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Container-Abrechnung'),
+    );
 
-    // Claude mit deaktivierter Code-Ausführung: Inline-Hinweis verborgen, Tooltip bleibt
+    // Claude mit angehängten Analysedateien -> hervorgehobene Warnbox
     await rerender(
-      makeProps({ providerIndex: 2, enablePromptCache: true, enableCodeExecution: false }),
+      makeProps({
+        providerIndex: 2,
+        selectedFiles: ['/tmp/daten.csv', '/tmp/umsatz.xlsx', '/tmp/bericht.pdf'],
+        enablePromptCache: true,
+        enableCodeExecution: true,
+      }),
+    );
+    expect(screen.getByText(/2 Analysedatei\(en\) für Sandbox-Upload erkannt:/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/2 Analysedatei\(en\) für Sandbox-Upload erkannt:/).closest('.notice'),
+    ).toHaveClass('notice', 'warn');
+
+    // Claude mit deaktivierter Code-Ausführung: Inline-Hinweise verborgen, Tooltip bleibt
+    await rerender(
+      makeProps({
+        providerIndex: 2,
+        selectedFiles: ['/tmp/daten.csv'],
+        enablePromptCache: true,
+        enableCodeExecution: false,
+      }),
     );
     expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Kostenhinweis \(Container-Upload\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sandbox-Analysedateien/)).not.toBeInTheDocument();
     expect(
       screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ }).closest('label'),
     ).toHaveAttribute('title', expect.stringContaining('$OUTPUT_DIR'));
 
-    // Gemini mit aktivierter Code-Ausführung: kein $OUTPUT_DIR-Hinweis
-    await rerender(makeProps({ providerIndex: 0, enableCodeExecution: true }));
+    // Gemini mit aktivierter Code-Ausführung: kein $OUTPUT_DIR- oder Container-Kostenhinweis
+    await rerender(
+      makeProps({ providerIndex: 0, selectedFiles: ['/tmp/daten.csv'], enableCodeExecution: true }),
+    );
     expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Kostenhinweis \(Container-Upload\)/)).not.toBeInTheDocument();
   });
 
   it('rendert Artefakt-Karten (Bild, Office, Fehler) und Tool-Token in LiveChatTurnCard', async () => {

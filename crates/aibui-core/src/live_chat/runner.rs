@@ -271,6 +271,7 @@ fn validate_live_config(
     model: &str,
     max_out: u32,
     file_paths: &[String],
+    enable_code_execution: bool,
 ) -> Result<(Vec<String>, Vec<String>), CoreError> {
     let spec = provider_spec(provider);
     if !spec.live_chat_ready {
@@ -290,7 +291,8 @@ fn validate_live_config(
             "Max. Ausgabe-Token muss zwischen 1 und {cap} liegen."
         )));
     }
-    prepare_files(provider, file_paths)
+    let code_active = spec.supports_code_execution && enable_code_execution;
+    prepare_files(provider, file_paths, code_active)
 }
 
 fn validate_send_request(
@@ -302,8 +304,13 @@ fn validate_send_request(
             "Bitte zuerst eine Nachricht eingeben.".to_string(),
         ));
     }
-    let (names, paths) =
-        validate_live_config(req.provider, &req.model, req.max_out, &req.file_paths)?;
+    let (names, paths) = validate_live_config(
+        req.provider,
+        &req.model,
+        req.max_out,
+        &req.file_paths,
+        req.code,
+    )?;
     Ok((prompt, names, paths))
 }
 
@@ -768,8 +775,13 @@ impl LiveChatRunner {
         &self,
         req: RetryLiveChatRequest,
     ) -> Result<LiveChatTurnTask, CoreError> {
-        let (file_names, file_paths) =
-            validate_live_config(req.provider, &req.model, req.max_out, &req.file_paths)?;
+        let (file_names, file_paths) = validate_live_config(
+            req.provider,
+            &req.model,
+            req.max_out,
+            &req.file_paths,
+            req.code,
+        )?;
         self.ensure_not_streaming(&req.session_id)?;
         let provider = self.create_provider(req.provider).await?;
         let think = normalize_think(&req.think);

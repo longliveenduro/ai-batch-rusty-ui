@@ -31,8 +31,8 @@ use crate::live_chat::{
 use crate::logging::mask_secrets;
 use crate::provider::{
     FileKind, LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole,
-    LiveChatStreamEvent, Provider, UploadedFile, classify_file, mime_kind,
-    validate_files_for_provider,
+    LiveChatStreamEvent, Provider, UploadedFile, classify_file, is_claude_container_upload_file,
+    mime_kind, validate_files_for_provider_with_options,
 };
 use crate::records::RowFile;
 
@@ -388,10 +388,46 @@ fn failed_claude_file(
 
 const CLAUDE_MIME_MAP: &[(&str, &str)] = &[
     ("application/pdf", "application/pdf"),
+    (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    ("application/vnd.ms-excel", "application/vnd.ms-excel"),
+    (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
     ("image/png", "image/png"),
     ("image/jpeg", "image/jpeg"),
     ("image/webp", "image/webp"),
 ];
+
+const CLAUDE_CONTAINER_UPLOAD_MIMES: &[&str] = &[
+    "text/csv",
+    "text/tab-separated-values",
+    "application/json",
+    "application/xml",
+    "text/xml",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+];
+
+fn is_claude_container_upload_mime(mime: &str) -> bool {
+    let normalized = mime.trim().to_ascii_lowercase();
+    CLAUDE_CONTAINER_UPLOAD_MIMES.contains(&normalized.as_str())
+}
+
+fn uses_container_upload(file: &UploadedFile, enable_code_execution: bool) -> bool {
+    enable_code_execution
+        && (is_claude_container_upload_file(&file.original_name)
+            || is_claude_container_upload_mime(&file.mime_type))
+}
 
 fn claude_mime_for(canonical_mime: &str) -> &'static str {
     CLAUDE_MIME_MAP
@@ -454,7 +490,10 @@ fn parse_claude_upload_receipt(body: &str) -> Result<UploadReceipt, CoreError> {
     })
 }
 
-fn claude_file_part(file: &UploadedFile) -> Value {
+fn claude_file_part(file: &UploadedFile, enable_code_execution: bool) -> Value {
+    if uses_container_upload(file, enable_code_execution) {
+        return json!({ "type": "container_upload", "file_id": file.id });
+    }
     let block_type = if mime_kind(&file.mime_type) == FileKind::Image {
         "image"
     } else {
@@ -463,17 +502,42 @@ fn claude_file_part(file: &UploadedFile) -> Value {
     json!({ "type": block_type, "source": { "type": "file", "file_id": file.id } })
 }
 
+fn validate_claude_request_files(request: &LiveChatRequest) -> Result<(), CoreError> {
+    if request.files.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = request
+        .files
+        .iter()
+        .map(|f| f.original_name.clone())
+        .collect();
+    let problems = validate_files_for_provider_with_options(
+        Provider::Claude,
+        &names,
+        request.enable_code_execution,
+    );
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(CoreError::Validation(problems.join("\n")))
+    }
+}
+
 fn build_claude_message(
     msg: &LiveChatMessage,
     files: Option<&[UploadedFile]>,
     enable_prompt_cache: bool,
+    enable_code_execution: bool,
 ) -> Value {
     let role = match msg.role {
         LiveChatRole::User => "user",
         LiveChatRole::Assistant => "assistant",
     };
     if let Some(attached) = files.filter(|list| !list.is_empty()) {
-        let mut content: Vec<Value> = attached.iter().map(claude_file_part).collect();
+        let mut content: Vec<Value> = attached
+            .iter()
+            .map(|file| claude_file_part(file, enable_code_execution))
+            .collect();
         if enable_prompt_cache && let Some(last) = content.last_mut().and_then(Value::as_object_mut)
         {
             last.insert(
@@ -489,7 +553,12 @@ fn build_claude_message(
 
 pub(crate) fn build_claude_stream_body(request: &LiveChatRequest) -> Value {
     let messages = map_messages_with_files(request, |msg, files| {
-        build_claude_message(msg, files, request.enable_prompt_cache)
+        build_claude_message(
+            msg,
+            files,
+            request.enable_prompt_cache,
+            request.enable_code_execution,
+        )
     });
 
     let mut body = serde_json::Map::new();
@@ -640,7 +709,11 @@ impl LiveChatProvider for ClaudeLiveChatProvider {
         bytes: &[u8],
         _mime_type: &str,
     ) -> Result<UploadedFile, CoreError> {
-        let problems = validate_files_for_provider(Provider::Claude, &[filename.to_string()]);
+        let problems = validate_files_for_provider_with_options(
+            Provider::Claude,
+            &[filename.to_string()],
+            true,
+        );
         if !problems.is_empty() {
             return Err(CoreError::Validation(problems.join("\n")));
         }
@@ -673,6 +746,7 @@ impl LiveChatProvider for ClaudeLiveChatProvider {
         events: UnboundedSender<LiveChatStreamEvent>,
     ) -> Result<(), CoreError> {
         validate_live_request(&request)?;
+        validate_claude_request_files(&request)?;
         let started = Instant::now();
         let prompt = last_user_prompt(&request);
         let url = format!("{}/v1/messages", self.base_url);

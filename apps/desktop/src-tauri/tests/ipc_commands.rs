@@ -2408,3 +2408,43 @@ fn retry_artifact_download_ipc_covers_success_reerror_masking_cache_hit_and_vali
 
     assert_retry_artifact_reerror_and_validation(&h, &sibling, secret);
 }
+
+#[test]
+fn validate_files_ipc_respects_claude_code_execution_flag() {
+    let h = Harness::new();
+    let files = json!([
+        "daten.csv",
+        "umsatz.xlsx",
+        "bericht.docx",
+        "folien.pptx",
+        "alt.doc",
+        "alt.odt"
+    ]);
+
+    // Ohne codeExecution-Parameter -> abwärtskompatibel wie false
+    let omitted: Vec<String> = h
+        .invoke(
+            "validate_files",
+            json!({ "provider": "claude", "filenames": files }),
+        )
+        .expect("validate_files ohne Flag");
+    assert_eq!(omitted.len(), 5);
+
+    let disabled: Vec<String> = h
+        .invoke(
+            "validate_files",
+            json!({ "provider": "claude", "filenames": files, "codeExecution": false }),
+        )
+        .expect("validate_files mit false");
+    assert_eq!(disabled.len(), 5);
+
+    let enabled: Vec<String> = h
+        .invoke(
+            "validate_files",
+            json!({ "provider": "claude", "filenames": files, "codeExecution": true }),
+        )
+        .expect("validate_files mit true");
+    assert_eq!(enabled.len(), 2);
+    assert!(enabled[0].contains("alt.doc"));
+    assert!(enabled[1].contains("alt.odt"));
+}

@@ -109,7 +109,7 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v3):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,10** (`MAX_AVERAGE_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,09** (`MAX_AVERAGE_CC`)
    - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,40** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 
@@ -123,7 +123,7 @@ Analog dazu prüft **ESLint 9** (Flat Config in `apps/desktop/eslint.config.js` 
 - Zyklomatische Komplexität (`complexity`): höchstens **7** (`maxComplexity`)
 - Verschachtelungstiefe (`max-depth`): höchstens **2** (`maxDepth`)
 - Funktionslänge (`max-lines-per-function`, ohne Leerzeilen/Kommentare): höchstens **40** (`maxLinesPerFunction`)
-- Gesamtdurchschnitt CC (`complexity-report.mjs --check`): höchstens **2,07** (`maxAverageCc`)
+- Gesamtdurchschnitt CC (`complexity-report.mjs --check`): höchstens **2,06** (`maxAverageCc`)
 - Moduldurchschnitt CC je Quelldatei (`complexity-report.mjs --check`): höchstens **3,6** (`maxModuleAverageCc`)
 
 ```bash

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  activeFilesHint,
   cancelJob,
   continueJobConversation,
   deleteApiKey,
@@ -10,6 +11,7 @@ import {
   getAppInfo,
   getModelPricing,
   importLegacyJobs,
+  isClaudeContainerUploadFile,
   listJobs,
   listModels,
   listProviders,
@@ -101,6 +103,22 @@ describe('api – Browser-Mock-Fallbacks', () => {
     expect(await validateFiles('claude', ['angebot.docx', 'tabelle.xlsx', 'deck.pptx'])).toHaveLength(
       3,
     );
+    expect(
+      await validateFiles(
+        'claude',
+        ['daten.csv', 'angebot.docx', 'tabelle.xlsx', 'alt.xls', 'deck.pptx', 'alt.doc', 'alt.odt'],
+        true,
+      ),
+    ).toHaveLength(2);
+    expect(isClaudeContainerUploadFile('/tmp/umsatz.XLSX')).toBe(true);
+    expect(isClaudeContainerUploadFile('/tmp/daten.csv')).toBe(true);
+    expect(isClaudeContainerUploadFile('/tmp/bericht.pdf')).toBe(false);
+    expect(isClaudeContainerUploadFile('/tmp/v1.0/README')).toBe(false);
+    const providers = await listProviders();
+    const claudeSpec = providers.find((p) => p.provider === 'claude')!;
+    expect(activeFilesHint(claudeSpec, false)).toBe(claudeSpec.files_hint);
+    expect(activeFilesHint(claudeSpec, true)).toContain('.xlsx');
+    expect(activeFilesHint(null, true)).toBe('');
     expect(await validateFiles('openai', ['podcast.mp3', 'clip.mp4', 'bild.png'])).toHaveLength(2);
   });
 
@@ -172,6 +190,7 @@ describe('api – Tauri-IPC-Modus', () => {
     await listModels('openai');
     await getModelPricing('gemini', 'gemini-4-carbon');
     await validateFiles('gemini', ['a.pdf']);
+    await validateFiles('claude', ['umsatz.xlsx'], true);
     expect(await listJobs()).toEqual([job]);
     await listJobs('rust');
     await getApiKeyStatuses();
@@ -188,6 +207,10 @@ describe('api – Tauri-IPC-Modus', () => {
     expect(await generateJobLabel('batches/abc', 'm', 'high')).toEqual(job);
 
     expect(tauri.calls).toContainEqual({ cmd: 'list_jobs', args: { search: null } });
+    expect(tauri.calls).toContainEqual({
+      cmd: 'validate_files',
+      args: { provider: 'claude', filenames: ['umsatz.xlsx'], codeExecution: true },
+    });
     expect(tauri.calls).toContainEqual({ cmd: 'list_jobs', args: { search: 'rust' } });
     expect(tauri.calls).toContainEqual({ cmd: 'start_job', args: { request: SAMPLE_START_REQUEST } });
     expect(tauri.calls).toContainEqual({
