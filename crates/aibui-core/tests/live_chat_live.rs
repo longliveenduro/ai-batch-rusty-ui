@@ -25,13 +25,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aibui_core::{
-    ANTHROPIC_API_VERSION, ArtifactStore, ClaudeLiveChatProvider, DEFAULT_CLAUDE_BASE_URL,
-    DefaultLiveChatProviderFactory, ExecutionMode, FileCacheStore, GeminiLiveChatProvider,
-    HttpClientConfig, JobRow, JobStatus, JobStore, KeySource, LiveChatEvent, LiveChatEventSink,
-    LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole, LiveChatRunner,
-    LiveChatStreamEvent, NoopEventSink, OpenAiLiveChatProvider, PriceBook, Provider, SecretStore,
-    SendLiveChatRequest, SharedJobStoreCache, SystemSecretStore, UploadedFile, build_http_client,
-    estimate_row_cost, mask_secrets, sha256_hex,
+    ANTHROPIC_API_VERSION, ArtifactStore, CLAUDE_CODE_EXECUTION_TOOL_TYPE, ClaudeLiveChatProvider,
+    DEFAULT_CLAUDE_BASE_URL, DefaultLiveChatProviderFactory, ExecutionMode, FileCacheStore,
+    GeminiLiveChatProvider, HttpClientConfig, JobRow, JobStatus, JobStore, KeySource,
+    LiveChatEvent, LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatRequest,
+    LiveChatRole, LiveChatRunner, LiveChatStreamEvent, NoopEventSink, OpenAiLiveChatProvider,
+    PriceBook, Provider, SecretStore, SendLiveChatRequest, SharedJobStoreCache, SystemSecretStore,
+    UploadedFile, build_http_client, estimate_row_cost, mask_secrets, sha256_hex,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1420,6 +1420,7 @@ async fn verify_claude_files_api_error_codes(
 #[ignore = "Live-Verifikation gegen echte Claude-API (opt-in)"]
 async fn live_claude_code_execution_artifact_download_and_error_codes() {
     let tag = "live-chat-claude-code";
+    println!("[{tag}] tool_type={CLAUDE_CODE_EXECUTION_TOOL_TYPE}");
     let (api_key, source) = load_api_key(Provider::Claude);
     let (_store, cache, dir) = build_test_store_and_cache();
     let provider = ClaudeLiveChatProvider::new(api_key.clone(), cache, dir.path())

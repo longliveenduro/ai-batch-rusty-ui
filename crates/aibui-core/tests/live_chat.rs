@@ -2019,9 +2019,11 @@ fn assert_claude_artifact_row(
 fn assert_claude_artifact_requests(captured: &Mutex<Vec<CapturedRequest>>, secret: &str) {
     let reqs = captured.lock().unwrap();
     let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(CLAUDE_CODE_EXECUTION_TOOL_TYPE, "code_execution_20260521");
+    assert_eq!(body["system"], "System");
     assert_eq!(
         body["tools"],
-        json!([{ "type": CLAUDE_CODE_EXECUTION_TOOL_TYPE, "name": "code_execution" }])
+        json!([{ "type": "code_execution_20260521", "name": "code_execution" }])
     );
     let content = body["messages"][0]["content"].as_array().unwrap();
     assert!(content[0].get("cache_control").is_none());
@@ -2937,5 +2939,101 @@ async fn claude_ga_file_cache_verifies_remote_expiry_and_handles_null_expires_at
             "Request #{idx} ({}) durfte keinen anthropic-beta-Header senden",
             req.request_line
         );
+    }
+}
+
+fn claude_20260521_mock_responses() -> Vec<(u16, &'static str, String)> {
+    let sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":40}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Start.\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_ed\",\"name\":\"text_editor_code_execution\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text_editor_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_ed\",\"content\":{\"type\":\"text_editor_code_execution_view_result\",\"file_type\":\"text\",\"content\":\"print(1)\",\"num_lines\":1,\"start_line\":1,\"total_lines\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text_editor_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_ed2\",\"content\":{\"type\":\"text_editor_code_execution_create_result\",\"is_file_update\":false}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_sh\",\"name\":\"bash_code_execution\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_sh\",\"content\":{\"type\":\"bash_code_execution_result\",\"stdout\":\"ok\",\"stderr\":\"\",\"return_code\":0,\"content\":[{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_bash_1\"}]}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_enc\",\"content\":{\"type\":\"encrypted_code_execution_result\",\"encrypted_stdout\":\"abc\",\"return_code\":0,\"content\":[{\"type\":\"code_execution_output\",\"file_id\":\"file_bash_1\"},{\"type\":\"code_execution_output\",\"file_id\":\"file_enc_2\"}]}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Ende.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n",
+    );
+    vec![
+        (200, "text/event-stream", sse.to_string()),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_bash_1", "filename": "chart.png", "downloadable": true })
+                .to_string(),
+        ),
+        (200, "image/png", "PNG1".to_string()),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_enc_2", "filename": "summary.txt", "downloadable": true })
+                .to_string(),
+        ),
+        (200, "text/plain", "ok".to_string()),
+    ]
+}
+
+#[tokio::test]
+async fn claude_code_execution_20260521_handles_text_editor_encrypted_results_and_preserves_system_prompt()
+ {
+    let (base_url, captured) = spawn_mock_server(claude_20260521_mock_responses()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ClaudeLiveChatProvider::with_config(
+        "sk-ant-TestKey20260521",
+        ClaudeLiveChatConfig {
+            base_url,
+            http: HttpClientConfig::quick().without_ipv4_first(),
+            streaming_http: HttpClientConfig::streaming().without_ipv4_first(),
+        },
+        make_cache(),
+        dir.path(),
+    )
+    .unwrap();
+
+    let system = "Unveränderte Systemanweisung.";
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "claude-haiku-5-5".to_string(),
+                system: system.to_string(),
+                files: Vec::new(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Erzeuge Dateien.".to_string(),
+                }],
+                thinking_effort: None,
+                max_output_tokens: 1024,
+                enable_prompt_cache: true,
+                enable_code_execution: true,
+                artifact_entry: Some("live/cl-20260521".to_string()),
+                artifact_row_key: Some("prompt-1".to_string()),
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+
+    let (progress_steps, row) = collect_progress_and_completed(&mut rx);
+    assert_eq!(progress_steps, 2);
+    assert_eq!(row.text, "Start.\n\nEnde.");
+    assert!(row.error.is_none());
+    assert_eq!(row.files.len(), 2);
+    assert_eq!(row.files[0].id, "file_bash_1");
+    assert_eq!(row.files[0].name.as_deref(), Some("chart.png"));
+    assert_eq!(row.files[1].id, "file_enc_2");
+    assert_eq!(row.files[1].name.as_deref(), Some("summary.txt"));
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 5);
+    let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(body["system"], system);
+    assert_eq!(
+        body["tools"],
+        json!([{ "type": "code_execution_20260521", "name": "code_execution" }])
+    );
+    for req in reqs.iter() {
+        assert!(!req.headers.contains_key("anthropic-beta"));
     }
 }

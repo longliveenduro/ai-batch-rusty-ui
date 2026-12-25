@@ -157,6 +157,7 @@ pub struct ProviderSpec {
     pub supports_prompt_cache: bool,
     pub supports_code_execution: bool,
     pub code_execution_label: Option<String>,
+    pub code_execution_hint: Option<String>,
     pub max_output_tokens_batch: u32,
     pub max_output_tokens_background: Option<u32>,
     pub supported_file_kinds: Vec<FileKind>,
@@ -191,6 +192,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             code_execution_label: Some(
                 "Bilder erzeugen lassen (Code-Ausführung / Matplotlib)".to_string(),
             ),
+            code_execution_hint: None,
             max_output_tokens_batch: 32_768,
             max_output_tokens_background: Some(1_048_576),
             supported_file_kinds: vec![
@@ -219,6 +221,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             supports_prompt_cache: false,
             supports_code_execution: false,
             code_execution_label: None,
+            code_execution_hint: None,
             max_output_tokens_batch: 128_000,
             max_output_tokens_background: None,
             supported_file_kinds: vec![FileKind::Document, FileKind::Image],
@@ -244,6 +247,10 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             supports_code_execution: true,
             code_execution_label: Some(
                 "Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)".to_string(),
+            ),
+            code_execution_hint: Some(
+                "Hinweis: Nur Dateien direkt auf oberster Ebene in $OUTPUT_DIR erscheinen als Download-Artefakt (bei Bedarf im Prompt angeben)."
+                    .to_string(),
             ),
             max_output_tokens_batch: 128_000,
             max_output_tokens_background: None,
@@ -667,5 +674,23 @@ mod tests {
         assert_eq!(Provider::from_name_ci("OPENAI"), Some(Provider::OpenAi));
         assert_eq!(Provider::from_name_ci("Anthropic"), Some(Provider::Claude));
         assert_eq!(Provider::from_name_ci("lokal"), None);
+    }
+
+    #[test]
+    fn only_claude_exposes_output_dir_code_execution_hint() {
+        let claude_hint = provider_spec(Provider::Claude)
+            .code_execution_hint
+            .expect("Claude benötigt den $OUTPUT_DIR-Hinweis");
+        assert!(claude_hint.contains("$OUTPUT_DIR"));
+        assert!(
+            provider_spec(Provider::Gemini)
+                .code_execution_hint
+                .is_none()
+        );
+        assert!(
+            provider_spec(Provider::OpenAi)
+                .code_execution_hint
+                .is_none()
+        );
     }
 }
