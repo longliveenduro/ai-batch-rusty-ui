@@ -45,8 +45,10 @@ pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 /// Lebensdauer der expliziten Prompt-Cache-Marke auf dem Datei-Prefix (GA, kein Beta-Header nötig).
 pub const CLAUDE_CACHE_TTL: &str = "1h";
 
-/// Werkzeugtyp für die serverseitige Claude-Code-Ausführung (GA, kein Beta-Header nötig).
-pub const CLAUDE_CODE_EXECUTION_TOOL_TYPE: &str = "code_execution_20250825";
+/// Werkzeugtyp für die serverseitige Claude-Code-Ausführung (GA, kein Beta-Header nötig;
+/// identische Laufzeit und Wire-Format wie `code_execution_20260120` inkl. REPL-State-Persistenz
+/// bei Container-Wiederverwendung & PTC, zusätzlich mit 90-s-Zellenhinweis).
+pub const CLAUDE_CODE_EXECUTION_TOOL_TYPE: &str = "code_execution_20260521";
 
 const CLAUDE_LIVE_MIN_REMAINING: SignedDuration = SignedDuration::from_mins(5);
 

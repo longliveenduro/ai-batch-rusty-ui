@@ -34,6 +34,7 @@ export interface ProviderSpec {
   supports_prompt_cache: boolean;
   supports_code_execution: boolean;
   code_execution_label: string | null;
+  code_execution_hint: string | null;
   max_output_tokens_batch: number;
   max_output_tokens_background: number | null;
   files_hint: string;
@@ -284,6 +285,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supports_prompt_cache: false,
     supports_code_execution: true,
     code_execution_label: 'Bilder erzeugen lassen (Code-Ausführung / Matplotlib)',
+    code_execution_hint: null,
     max_output_tokens_batch: 32768,
     max_output_tokens_background: 1048576,
     files_hint: 'PDF, Office, Text, Bilder, Audio und Video.',
@@ -301,6 +303,7 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supports_prompt_cache: false,
     supports_code_execution: false,
     code_execution_label: null,
+    code_execution_hint: null,
     max_output_tokens_batch: 128000,
     max_output_tokens_background: null,
     files_hint: 'PDF, Office, Text und Bilder.',
@@ -318,6 +321,8 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supports_prompt_cache: true,
     supports_code_execution: true,
     code_execution_label: 'Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)',
+    code_execution_hint:
+      'Hinweis: Nur Dateien direkt auf oberster Ebene in $OUTPUT_DIR erscheinen als Download-Artefakt (bei Bedarf im Prompt angeben).',
     max_output_tokens_batch: 128000,
     max_output_tokens_background: null,
     files_hint: 'PDF, Text (auch CSV) und Bilder.',

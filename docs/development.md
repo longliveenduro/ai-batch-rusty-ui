@@ -85,7 +85,7 @@ npm run tauri build -- --bundles deb
     cargo test -p aibui-core --test gemini_live -- --ignored --nocapture
   ```
   > **Hinweis (Snap-Umgebungen):** Wird `secret-tool` aus einer Snap-Shell heraus aufgerufen, leitet `libsecret` Einträge ggf. ins XDG-Secret-Portal (`default.keyring`) statt in den D-Bus-Dienst `org.freedesktop.secrets` (`login.keyring`), den `zbus-secret-service-keyring-store` (`keyring-core`) direkt über D-Bus liest (auch unter `zbus` 6 verifiziert). In diesem Fall `secret-tool` mit `env -u SNAP -u SNAP_NAME -u SNAP_INSTANCE_NAME -u SNAP_COMMON -u SNAP_CONTEXT -u SNAP_COOKIE -u SNAP_DATA -u SNAP_USER_COMMON -u SNAP_USER_DATA` aufrufen (oder den Key über `GEMINI_API_KEY` setzen).
-- **Opt-in Live-Smoke-Test (Live-Chat: Gemini, OpenAI, Claude):** [`crates/aibui-core/tests/live_chat_live.rs`](../crates/aibui-core/tests/live_chat_live.rs) prüft SSE-Streaming (Text- & Thinking-Deltas, `usage`/`usage.raw`, `reasoning_tokens`-Trennung, Claude `cache_creation`), PDF-Upload inkl. SHA-256-Cache-Wiederverwendung (Claude Files API GA ohne Beta-Header, inkl. `expires_in_seconds` / Server-`expires_at`), Secret-Maskierung, Stream-Abbruch (`LiveChatRunner::cancel`), Code-Ausführung inkl. PNG-Artefakten (`toolUsePromptTokenCount`, Claude-Sandbox-Download & reale `400`/`404`-Fehlercodes der GA-Files-API) sowie explizites Claude-1h-Prompt-Caching gegen die echten APIs. Alle neun Tests tragen `#[ignore]` und laufen in der CI nie mit:
+- **Opt-in Live-Smoke-Test (Live-Chat: Gemini, OpenAI, Claude):** [`crates/aibui-core/tests/live_chat_live.rs`](../crates/aibui-core/tests/live_chat_live.rs) prüft SSE-Streaming (Text- & Thinking-Deltas, `usage`/`usage.raw`, `reasoning_tokens`-Trennung, Claude `cache_creation`), PDF-Upload inkl. SHA-256-Cache-Wiederverwendung (Claude Files API GA ohne Beta-Header, inkl. `expires_in_seconds` / Server-`expires_at`), Secret-Maskierung, Stream-Abbruch (`LiveChatRunner::cancel`), Code-Ausführung inkl. PNG-Artefakten (`toolUsePromptTokenCount`, Claude `code_execution_20260521`-Sandbox-Download & reale `400`/`404`-Fehlercodes der GA-Files-API) sowie explizites Claude-1h-Prompt-Caching gegen die echten APIs. Alle neun Tests tragen `#[ignore]` und laufen in der CI nie mit:
   ```bash
   # API-Keys aus dem Ubuntu-Schlüsselbund (ai-batch-rusty-ui / gemini-api-key,
   # openai-api-key, anthropic-api-key) oder GEMINI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
@@ -108,7 +108,7 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v3):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,11** (`MAX_AVERAGE_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,10** (`MAX_AVERAGE_CC`)
    - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,40** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 

@@ -15,6 +15,10 @@
   const hasCodeExecution = $derived(
     Boolean(currentProvider?.supports_code_execution && currentProvider.code_execution_label),
   );
+  const codeExecutionHint = $derived(currentProvider?.code_execution_hint ?? null);
+  const showCodeExecutionHint = $derived(
+    hasCodeExecution && enableCodeExecution && Boolean(codeExecutionHint),
+  );
   const hasFeatureToggles = $derived(hasPromptCache || hasCodeExecution);
 </script>
 
@@ -28,10 +32,14 @@
     {/if}
 
     {#if hasCodeExecution}
-      <label class="checkbox-row">
+      <label class="checkbox-row" title={codeExecutionHint ?? undefined}>
         <input type="checkbox" bind:checked={enableCodeExecution} />
         <span>{currentProvider?.code_execution_label}</span>
       </label>
+    {/if}
+
+    {#if showCodeExecutionHint}
+      <p class="muted options-hint options-toggle-hint">{codeExecutionHint}</p>
     {/if}
   </div>
 {/if}

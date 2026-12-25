@@ -263,6 +263,27 @@ describe('NewJobForm', () => {
       screen.getByText(/höchstens 1500\s+Zeichen, ohne Dateien.*Claude-Lauf/),
     ).toBeInTheDocument();
 
+    const claudeCodeCheckbox = screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ });
+    expect(claudeCodeCheckbox.closest('label')).toHaveAttribute(
+      'title',
+      expect.stringContaining('$OUTPUT_DIR'),
+    );
+    expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
+
+    await userEvent.setup().click(claudeCodeCheckbox);
+    expect(screen.getByText(/oberster Ebene in \$OUTPUT_DIR/)).toBeInTheDocument();
+
+    await rerender(
+      makeProps({
+        selectedProvider: 'gemini',
+        enableCodeExecution: true,
+      }),
+    );
+    expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: /Bilder erzeugen lassen/ }).closest('label'),
+    ).not.toHaveAttribute('title');
+
     await rerender(
       makeProps({
         selectedProvider: 'openai',

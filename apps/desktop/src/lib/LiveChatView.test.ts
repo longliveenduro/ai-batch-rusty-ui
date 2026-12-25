@@ -279,7 +279,26 @@ describe('LiveChatView', () => {
     );
     expect(screen.getByText('Denktiefe: high · Cache (1h) · Code-Ausführung')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: /Prompt-Cache halten/ })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ })).toBeChecked();
+    const claudeCodeCheckbox = screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ });
+    expect(claudeCodeCheckbox).toBeChecked();
+    expect(claudeCodeCheckbox.closest('label')).toHaveAttribute(
+      'title',
+      expect.stringContaining('$OUTPUT_DIR'),
+    );
+    expect(screen.getByText(/oberster Ebene in \$OUTPUT_DIR/)).toBeInTheDocument();
+
+    // Claude mit deaktivierter Code-Ausführung: Inline-Hinweis verborgen, Tooltip bleibt
+    await rerender(
+      makeProps({ providerIndex: 2, enablePromptCache: true, enableCodeExecution: false }),
+    );
+    expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ }).closest('label'),
+    ).toHaveAttribute('title', expect.stringContaining('$OUTPUT_DIR'));
+
+    // Gemini mit aktivierter Code-Ausführung: kein $OUTPUT_DIR-Hinweis
+    await rerender(makeProps({ providerIndex: 0, enableCodeExecution: true }));
+    expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
   });
 
   it('rendert Artefakt-Karten (Bild, Office, Fehler) und Tool-Token in LiveChatTurnCard', async () => {
