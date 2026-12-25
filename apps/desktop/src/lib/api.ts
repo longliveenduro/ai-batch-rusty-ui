@@ -225,6 +225,19 @@ export interface SendLiveChatRequest {
   max_out: number;
   seed_turns: LiveChatSeedTurn[];
   prompt: string;
+  auto_name?: boolean;
+  name_model?: string;
+  name_think?: string;
+}
+
+export interface RetryLiveChatRequest {
+  session_id: string;
+  provider: ProviderId;
+  model: string;
+  system: string;
+  file_paths: string[];
+  think: string;
+  max_out: number;
 }
 
 export interface StartedLiveChatTurn {
@@ -636,6 +649,15 @@ export async function sendLiveChatMessage(
     return invoke<StartedLiveChatTurn>('send_live_chat_message', { request });
   }
   throw new Error('Live-Chat ist nur in der installierten Desktop-App verfügbar.');
+}
+
+export async function retryLiveChatTurn(
+  request: RetryLiveChatRequest,
+): Promise<StartedLiveChatTurn> {
+  if (isTauriRuntime()) {
+    return invoke<StartedLiveChatTurn>('retry_live_chat_turn', { request });
+  }
+  throw new Error('Live-Chat-Wiederholung ist nur in der installierten Desktop-App verfügbar.');
 }
 
 export async function cancelLiveChat(sessionId: string): Promise<boolean> {

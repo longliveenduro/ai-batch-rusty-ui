@@ -3,7 +3,7 @@
 //! API-Keys werden ausschließlich über den injizierten [`SecretStore`] (GNOME Keyring
 //! bzw. Umgebungsvariable) gelesen und niemals in SQLite oder Logs gespeichert.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -94,6 +94,22 @@ impl<S: SecretStore> DefaultProviderFactory<S> {
     }
 }
 
+/// Erzeugt optional einen Gemini-basierten Namensgenerator aus dem [`SecretStore`].
+pub(crate) fn create_gemini_namer<S: SecretStore>(
+    secrets: &S,
+    cache: &Arc<dyn FileCacheStore>,
+    data_dir: &Path,
+) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+    let Some((key, _source)) = secrets.get_api_key(Provider::Gemini)? else {
+        return Ok(None);
+    };
+    if key.trim().is_empty() {
+        return Ok(None);
+    }
+    let client = GeminiProvider::new(key, Arc::clone(cache), data_dir.to_path_buf())?;
+    Ok(Some(Arc::new(client)))
+}
+
 impl<S: SecretStore> ProviderFactory for DefaultProviderFactory<S> {
     fn create(&self, provider: Provider) -> Result<Arc<dyn BatchProvider>, CoreError> {
         match provider {
@@ -110,14 +126,7 @@ impl<S: SecretStore> ProviderFactory for DefaultProviderFactory<S> {
     }
 
     fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
-        let Some((key, _source)) = self.secrets.get_api_key(Provider::Gemini)? else {
-            return Ok(None);
-        };
-        if key.trim().is_empty() {
-            return Ok(None);
-        }
-        let client = GeminiProvider::new(key, Arc::clone(&self.cache), self.data_dir.clone())?;
-        Ok(Some(Arc::new(client)))
+        create_gemini_namer(&self.secrets, &self.cache, &self.data_dir)
     }
 }
 

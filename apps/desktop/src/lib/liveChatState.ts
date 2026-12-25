@@ -99,6 +99,37 @@ export function startPendingTurn(
   };
 }
 
+export function startRetryTurn(
+  snapshot: LiveChatSnapshot,
+  rowKey: string,
+  model: string,
+): LiveChatSnapshot {
+  return {
+    ...snapshot,
+    streaming: true,
+    progress: '',
+    notice: null,
+    turns: updateTurn(snapshot.turns, rowKey, (turn) => ({
+      ...turn,
+      text: '',
+      thinking: '',
+      model,
+      finish: '',
+      usage: null,
+      error: '',
+      secs: null,
+      streaming: true,
+    })),
+  };
+}
+
+export function canRetryTurn(snapshot: LiveChatSnapshot, turnIndex: number): boolean {
+  if (!snapshot.sessionId || snapshot.streaming) return false;
+  if (turnIndex !== snapshot.turns.length - 1) return false;
+  const turn = snapshot.turns[turnIndex];
+  return Boolean(turn && turn.prompt.trim().length > 0);
+}
+
 export function bindStartedTurn(
   snapshot: LiveChatSnapshot,
   pendingKey: string,

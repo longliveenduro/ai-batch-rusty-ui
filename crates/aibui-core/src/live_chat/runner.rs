@@ -1,6 +1,6 @@
 //! Persistenter Live-Chat-Runner mit Tokio-Channels, sofortigem Stream-Abbruch und SQLite-Speicherung.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -13,11 +13,14 @@ use uuid::Uuid;
 
 use crate::CoreError;
 use crate::jobs::events::{JobEvent, JobEventSink};
+use crate::jobs::factory::JobNamer;
 use crate::jobs::start::prepare_files;
 use crate::live_chat::LiveChatProviderFactory;
 use crate::live_chat::seed::LiveChatSeedTurn;
 use crate::logging::mask_secrets;
-use crate::naming::{default_label, normalize_label_input};
+use crate::naming::{
+    AutoNameConfig, LabelChoice, default_label, normalize_label_input, resolve_auto_name_config,
+};
 use crate::provider::{
     ExecutionMode, LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole,
     LiveChatStreamEvent, Provider, UploadedFile, classify_file, provider_spec,
@@ -91,9 +94,34 @@ pub struct SendLiveChatRequest {
     #[serde(default)]
     pub seed_turns: Vec<LiveChatSeedTurn>,
     pub prompt: String,
+    #[serde(default)]
+    pub auto_name: bool,
+    #[serde(default)]
+    pub name_model: String,
+    #[serde(default)]
+    pub name_think: String,
 }
 
-/// Antwort von `start_turn` mit stabiler Sitzungs- und Runden-ID.
+/// Vom Frontend übergebene Daten zum erneuten Streamen der letzten Runde eines Live-Chats.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetryLiveChatRequest {
+    pub session_id: String,
+    pub provider: Provider,
+    pub model: String,
+    pub system: String,
+    pub file_paths: Vec<String>,
+    pub think: String,
+    pub max_out: u32,
+}
+
+struct PendingAutoName {
+    provider: Provider,
+    prompt: String,
+    fallback_label: String,
+    config: AutoNameConfig,
+}
+
+/// Antwort von `start_turn` / `start_retry_turn` mit stabiler Sitzungs- und Runden-ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedLiveChatTurn {
     pub session_id: String,
@@ -110,6 +138,7 @@ pub struct LiveChatTurnTask {
     request: LiveChatRequest,
     prompt: String,
     cancel_rx: watch::Receiver<bool>,
+    auto_name: Option<PendingAutoName>,
 }
 
 struct ActiveStreamGuard {
@@ -208,35 +237,179 @@ impl StreamAccumulator {
     }
 }
 
-fn validate_send_request(
-    req: &SendLiveChatRequest,
-) -> Result<(String, Vec<String>, Vec<String>), CoreError> {
-    let spec = provider_spec(req.provider);
+fn validate_live_config(
+    provider: Provider,
+    model: &str,
+    max_out: u32,
+    file_paths: &[String],
+) -> Result<(Vec<String>, Vec<String>), CoreError> {
+    let spec = provider_spec(provider);
     if !spec.live_chat_ready {
         return Err(CoreError::Validation(format!(
             "Live-Chat ist für {} noch nicht verfügbar.",
             spec.display_name
         )));
     }
-    if req.model.trim().is_empty() {
+    if model.trim().is_empty() {
         return Err(CoreError::Validation(
             "Bitte zuerst ein Modell auswählen.".to_string(),
         ));
     }
     let cap = spec.max_output_tokens_batch;
-    if req.max_out == 0 || req.max_out > cap {
+    if max_out == 0 || max_out > cap {
         return Err(CoreError::Validation(format!(
             "Max. Ausgabe-Token muss zwischen 1 und {cap} liegen."
         )));
     }
+    prepare_files(provider, file_paths)
+}
+
+fn validate_send_request(
+    req: &SendLiveChatRequest,
+) -> Result<(String, Vec<String>, Vec<String>), CoreError> {
     let prompt = req.prompt.trim().to_string();
     if prompt.is_empty() {
         return Err(CoreError::Validation(
             "Bitte zuerst eine Nachricht eingeben.".to_string(),
         ));
     }
-    let (names, paths) = prepare_files(req.provider, &req.file_paths)?;
+    let (names, paths) =
+        validate_live_config(req.provider, &req.model, req.max_out, &req.file_paths)?;
     Ok((prompt, names, paths))
+}
+
+fn normalize_think(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "Standard".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn load_live_session_for_update(
+    store: &JobStore,
+    session_id: &str,
+    expected_provider: Provider,
+) -> Result<JobEntry, CoreError> {
+    let existing = store.get_job(session_id)?.ok_or_else(|| {
+        CoreError::Validation(format!("Live-Chat „{session_id}“ wurde nicht gefunden."))
+    })?;
+    if existing.mode != ExecutionMode::LiveChat {
+        return Err(CoreError::Validation(
+            "Dieser Eintrag ist kein Live-Chat.".to_string(),
+        ));
+    }
+    if existing.provider != expected_provider {
+        return Err(CoreError::Validation(
+            "Der Anbieter einer bestehenden Live-Chat-Sitzung kann nicht gewechselt werden. Starte dafür einen neuen Chat.".to_string(),
+        ));
+    }
+    Ok(existing)
+}
+
+fn apply_session_settings(
+    entry: &mut JobEntry,
+    model: &str,
+    system: &str,
+    think: &str,
+    max_out: u32,
+    file_names: &[String],
+    file_paths: &[String],
+) {
+    entry.model = model.trim().to_string();
+    entry.system = system.trim().to_string();
+    entry.think = think.to_string();
+    entry.max_out = max_out;
+    entry.files = file_names.to_vec();
+    entry.file_paths = file_paths.to_vec();
+    entry.status = JobStatus::Running;
+    entry.provider_state = Some("streaming".to_string());
+    entry.error = None;
+}
+
+fn latest_turn_key(entry: &JobEntry) -> Option<String> {
+    entry
+        .rows
+        .iter()
+        .map(|r| r.key.as_str())
+        .chain(entry.prompts.keys().map(String::as_str))
+        .max_by_key(|key| prompt_key_number(key))
+        .map(ToOwned::to_owned)
+}
+
+fn resolve_retry_target(entry: &JobEntry) -> Result<(String, String, Vec<JobRow>), CoreError> {
+    let row_key = latest_turn_key(entry).ok_or_else(|| {
+        CoreError::Validation(
+            "In diesem Live-Chat gibt es noch keine Runde zum Neu generieren.".to_string(),
+        )
+    })?;
+    let prompt = entry
+        .rows
+        .iter()
+        .find(|r| r.key == row_key)
+        .map(|r| r.prompt.as_str())
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| entry.prompts.get(&row_key).map(String::as_str))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            CoreError::Validation(
+                "Für die letzte Runde fehlt der Prompt-Text zum Neu generieren.".to_string(),
+            )
+        })?
+        .to_string();
+    let target_num = prompt_key_number(&row_key);
+    let prior_rows = entry
+        .rows
+        .iter()
+        .filter(|r| r.key != row_key && prompt_key_number(&r.key) <= target_num)
+        .cloned()
+        .collect();
+    Ok((row_key, prompt, prior_rows))
+}
+
+fn build_pending_auto_name(
+    req: &SendLiveChatRequest,
+    prompt: &str,
+    fallback_label: &str,
+) -> Option<PendingAutoName> {
+    let should_auto_name =
+        req.session_id.is_none() && req.auto_name && normalize_label_input(&req.label).is_empty();
+    should_auto_name.then(|| PendingAutoName {
+        provider: req.provider,
+        prompt: prompt.to_string(),
+        fallback_label: fallback_label.to_string(),
+        config: resolve_auto_name_config(&req.name_model, &req.name_think),
+    })
+}
+
+fn append_missing_interrupted_rows(entry: &mut JobEntry) {
+    let existing: HashSet<String> = entry.rows.iter().map(|r| r.key.clone()).collect();
+    let missing: Vec<(String, String)> = entry
+        .prompts
+        .iter()
+        .filter(|(key, _)| !existing.contains(*key))
+        .map(|(key, prompt)| (key.clone(), prompt.clone()))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    for (key, prompt) in missing {
+        entry.rows.push(JobRow {
+            key,
+            prompt,
+            text: String::new(),
+            thinking: None,
+            model: entry.model.clone(),
+            finish: "CANCELLED".to_string(),
+            usage: TokenUsage::default(),
+            error: Some(json!(INTERRUPTED_CHAT_MESSAGE)),
+            secs: None,
+            files: Vec::new(),
+        });
+    }
+    crate::records::sort_rows(&mut entry.rows);
 }
 
 fn next_row_number(entry: &JobEntry) -> usize {
@@ -401,6 +574,18 @@ impl LiveChatRunner {
             })?
     }
 
+    async fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        let factory = Arc::clone(&self.factory);
+        tokio::task::spawn_blocking(move || factory.create_namer())
+            .await
+            .map_err(|err| CoreError::Provider {
+                provider: "Gemini".to_string(),
+                message: format!(
+                    "Hintergrundaufgabe beim Erzeugen des Namensgenerators abgebrochen: {err}"
+                ),
+            })?
+    }
+
     fn ensure_not_streaming(&self, session_id: &str) -> Result<(), CoreError> {
         let active = self.active.lock().map_err(|_| {
             CoreError::Storage("Interner Sperrfehler beim Live-Chat-Status.".to_string())
@@ -426,6 +611,42 @@ impl LiveChatRunner {
         Ok(rx)
     }
 
+    fn build_turn_task(
+        &self,
+        entry: JobEntry,
+        row_key: String,
+        messages: Vec<LiveChatMessage>,
+        provider: Arc<dyn LiveChatProvider>,
+        prompt: String,
+        auto_name: Option<PendingAutoName>,
+    ) -> Result<LiveChatTurnTask, CoreError> {
+        let session_id = entry.name.clone();
+        let cancel_rx = self.register_cancel_channel(&session_id)?;
+        self.job_events.emit(JobEvent::Updated {
+            name: session_id.clone(),
+            previous_name: None,
+            status: JobStatus::Running,
+        });
+        Ok(LiveChatTurnTask {
+            session_id,
+            row_key,
+            provider,
+            file_paths: entry.file_paths,
+            file_names: entry.files,
+            request: LiveChatRequest {
+                model: entry.model,
+                system: entry.system,
+                files: Vec::new(),
+                messages,
+                thinking_effort: Some(entry.think),
+                max_output_tokens: entry.max_out,
+            },
+            prompt,
+            cancel_rx,
+            auto_name,
+        })
+    }
+
     /// Validiert eine Chat-Nachricht, legt bzw. aktualisiert die SQLite-Sitzung und liefert das Stream-Handle.
     pub async fn start_turn(
         &self,
@@ -436,38 +657,27 @@ impl LiveChatRunner {
             self.ensure_not_streaming(existing_id)?;
         }
         let provider = self.create_provider(req.provider).await?;
-        let think = Some(req.think.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Standard")
-            .to_string();
+        let think = normalize_think(&req.think);
 
         let (entry, row_key, messages) =
             self.prepare_session_entry(&req, &prompt, &file_names, &file_paths, &think)?;
-        let session_id = entry.name.clone();
-        let cancel_rx = self.register_cancel_channel(&session_id)?;
-        self.job_events.emit(JobEvent::Updated {
-            name: session_id.clone(),
-            previous_name: None,
-            status: JobStatus::Running,
-        });
+        let auto_name = build_pending_auto_name(&req, &prompt, &entry.label);
+        self.build_turn_task(entry, row_key, messages, provider, prompt, auto_name)
+    }
 
-        Ok(LiveChatTurnTask {
-            session_id,
-            row_key,
-            provider,
-            file_paths,
-            file_names,
-            request: LiveChatRequest {
-                model: entry.model,
-                system: entry.system,
-                files: Vec::new(),
-                messages,
-                thinking_effort: Some(think),
-                max_output_tokens: entry.max_out,
-            },
-            prompt,
-            cancel_rx,
-        })
+    /// Validiert einen Retry-Auftrag für die letzte Runde einer Live-Chat-Sitzung und liefert das Stream-Handle.
+    pub async fn start_retry_turn(
+        &self,
+        req: RetryLiveChatRequest,
+    ) -> Result<LiveChatTurnTask, CoreError> {
+        let (file_names, file_paths) =
+            validate_live_config(req.provider, &req.model, req.max_out, &req.file_paths)?;
+        self.ensure_not_streaming(&req.session_id)?;
+        let provider = self.create_provider(req.provider).await?;
+        let think = normalize_think(&req.think);
+        let (entry, row_key, prompt, messages) =
+            self.prepare_retry_entry(&req, &file_names, &file_paths, &think)?;
+        self.build_turn_task(entry, row_key, messages, provider, prompt, None)
     }
 
     fn prepare_session_entry(
@@ -481,28 +691,16 @@ impl LiveChatRunner {
         let mut store = self.lock_store()?;
         let mut entry = match req.session_id.as_deref() {
             Some(id) => {
-                let mut existing = store.get_job(id)?.ok_or_else(|| {
-                    CoreError::Validation(format!("Live-Chat „{id}“ wurde nicht gefunden."))
-                })?;
-                if existing.mode != ExecutionMode::LiveChat {
-                    return Err(CoreError::Validation(
-                        "Dieser Eintrag ist kein Live-Chat.".to_string(),
-                    ));
-                }
-                if existing.provider != req.provider {
-                    return Err(CoreError::Validation(
-                        "Der Anbieter einer bestehenden Live-Chat-Sitzung kann nicht gewechselt werden. Starte dafür einen neuen Chat.".to_string(),
-                    ));
-                }
-                existing.model = req.model.trim().to_string();
-                existing.system = req.system.trim().to_string();
-                existing.think = think.to_string();
-                existing.max_out = req.max_out;
-                existing.files = file_names.to_vec();
-                existing.file_paths = file_paths.to_vec();
-                existing.status = JobStatus::Running;
-                existing.provider_state = Some("streaming".to_string());
-                existing.error = None;
+                let mut existing = load_live_session_for_update(&store, id, req.provider)?;
+                apply_session_settings(
+                    &mut existing,
+                    &req.model,
+                    &req.system,
+                    think,
+                    req.max_out,
+                    file_names,
+                    file_paths,
+                );
                 existing
             }
             None => build_new_session_entry(
@@ -517,6 +715,120 @@ impl LiveChatRunner {
         entry.prompts.insert(row_key.clone(), prompt.to_string());
         store.upsert_job(&entry)?;
         Ok((entry, row_key, messages))
+    }
+
+    fn prepare_retry_entry(
+        &self,
+        req: &RetryLiveChatRequest,
+        file_names: &[String],
+        file_paths: &[String],
+        think: &str,
+    ) -> Result<(JobEntry, String, String, Vec<LiveChatMessage>), CoreError> {
+        let mut store = self.lock_store()?;
+        let mut entry = load_live_session_for_update(&store, &req.session_id, req.provider)?;
+        let (row_key, prompt, prior_rows) = resolve_retry_target(&entry)?;
+        apply_session_settings(
+            &mut entry,
+            &req.model,
+            &req.system,
+            think,
+            req.max_out,
+            file_names,
+            file_paths,
+        );
+        let messages = history_messages_from_rows(&prior_rows, &prompt);
+        entry.prompts.insert(row_key.clone(), prompt.clone());
+        store.upsert_job(&entry)?;
+        Ok((entry, row_key, prompt, messages))
+    }
+
+    async fn run_auto_naming(&self, session_id: String, pending: PendingAutoName) {
+        let namer = match self.create_namer().await {
+            Ok(Some(namer)) => namer,
+            Ok(None) => return,
+            Err(err) => {
+                let reason = mask_secrets(&err.to_string());
+                tracing::warn!(
+                    session = %session_id,
+                    fallback = %pending.fallback_label,
+                    error = %reason,
+                    "Live-Chat-Auto-Naming-Client nicht verfügbar"
+                );
+                let warning =
+                    format!("Der Name ließ sich nicht aus dem Prompt erzeugen ({reason}).");
+                self.apply_auto_name_choice(
+                    &session_id,
+                    &pending.fallback_label,
+                    LabelChoice {
+                        label: pending.fallback_label.clone(),
+                        generated: false,
+                        warning: Some(warning),
+                    },
+                );
+                return;
+            }
+        };
+        let choice = namer
+            .choose_job_label(
+                "",
+                pending.provider,
+                ExecutionMode::LiveChat,
+                &[pending.prompt],
+                true,
+                &pending.config,
+            )
+            .await;
+        self.apply_auto_name_choice(&session_id, &pending.fallback_label, choice);
+    }
+
+    fn persist_auto_name_label(
+        &self,
+        session_id: &str,
+        fallback_label: &str,
+        choice: &LabelChoice,
+    ) -> Option<(JobStatus, bool)> {
+        let store = self.lock_store().ok()?;
+        let entry = store.get_job(session_id).ok()??;
+        if entry.label != fallback_label {
+            return None;
+        }
+        if !choice.generated {
+            return Some((entry.status, false));
+        }
+        store
+            .update_job_label(session_id, &choice.label)
+            .ok()
+            .filter(|updated| *updated)
+            .map(|_| (entry.status, true))
+    }
+
+    fn apply_auto_name_choice(&self, session_id: &str, fallback_label: &str, choice: LabelChoice) {
+        let Some((status, updated)) =
+            self.persist_auto_name_label(session_id, fallback_label, &choice)
+        else {
+            return;
+        };
+        if updated {
+            self.job_events.emit(JobEvent::Updated {
+                name: session_id.to_string(),
+                previous_name: None,
+                status,
+            });
+        }
+        if updated || choice.warning.is_some() {
+            let label = if updated {
+                choice.label
+            } else {
+                fallback_label.to_string()
+            };
+            self.job_events.emit(JobEvent::LabelChosen {
+                name: session_id.to_string(),
+                previous_name: None,
+                label,
+                generated: updated,
+                warning: choice.warning,
+            });
+        }
     }
 
     /// Bricht einen laufenden Stream sofort ab; gibt `true` zurück, wenn ein aktiver Stream getroffen wurde.
@@ -538,6 +850,13 @@ impl LiveChatRunner {
             active: Arc::clone(&self.active),
             session_id: task.session_id.clone(),
         };
+        if let Some(pending) = task.auto_name.take() {
+            let runner = Arc::clone(&self);
+            let session_id = task.session_id.clone();
+            tokio::spawn(async move {
+                runner.run_auto_naming(session_id, pending).await;
+            });
+        }
         let mut acc = StreamAccumulator::new();
 
         if *task.cancel_rx.borrow() {
@@ -766,6 +1085,7 @@ impl LiveChatRunner {
             entry.status = JobStatus::Cancelled;
             entry.provider_state = Some("interrupted".to_string());
             entry.error = Some(json!({ "message": INTERRUPTED_CHAT_MESSAGE }));
+            append_missing_interrupted_rows(&mut entry);
             store.upsert_job(&entry)?;
             recovered += 1;
         }

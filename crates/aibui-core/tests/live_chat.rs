@@ -15,11 +15,11 @@ use aibui_core::live_chat::openai::{OpenAiLiveChatConfig, OpenAiLiveChatProvider
 use aibui_core::{
     ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, CoreError,
     ExecutionMode, FileCacheStore, GeminiConfig, GeminiProvider, HttpClientConfig, JobEntry,
-    JobEvent, JobEventSink, JobRow, JobRunner, JobStatus, JobStore, LiveChatEvent,
-    LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest,
-    LiveChatRole, LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
-    SendLiveChatRequest, SharedJobStoreCache, TokenUsage, UploadedFile, estimate_run_cost,
-    live_chat_seed_from_job,
+    JobEvent, JobEventSink, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice,
+    LiveChatEvent, LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatProviderFactory,
+    LiveChatRequest, LiveChatRole, LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider,
+    ProviderFactory, RetryLiveChatRequest, SendLiveChatRequest, SharedJobStoreCache, TokenUsage,
+    UploadedFile, choose_label, estimate_run_cost, live_chat_seed_from_job,
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -194,14 +194,74 @@ impl LiveChatProvider for FakeLiveChatProvider {
     }
 }
 
-struct FakeLiveChatFactory(Arc<FakeLiveChatProvider>);
+struct FakeLiveChatFactory {
+    provider: Arc<FakeLiveChatProvider>,
+    namer: Mutex<Option<Arc<dyn JobNamer>>>,
+    namer_error: Mutex<Option<String>>,
+}
 
 impl LiveChatProviderFactory for FakeLiveChatFactory {
     fn create_live_chat(
         &self,
         _provider: Provider,
     ) -> Result<Arc<dyn LiveChatProvider>, CoreError> {
-        Ok(Arc::clone(&self.0) as Arc<dyn LiveChatProvider>)
+        Ok(Arc::clone(&self.provider) as Arc<dyn LiveChatProvider>)
+    }
+
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        if let Some(msg) = self.namer_error.lock().unwrap().clone() {
+            return Err(CoreError::Provider {
+                provider: "Gemini".to_string(),
+                message: msg,
+            });
+        }
+        Ok(self.namer.lock().unwrap().clone())
+    }
+}
+
+struct BlockingFakeNamer {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    result: Mutex<Option<Result<String, CoreError>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl JobNamer for BlockingFakeNamer {
+    async fn choose_job_label(
+        &self,
+        typed: &str,
+        provider: Provider,
+        mode: ExecutionMode,
+        prompts: &[String],
+        auto_enabled: bool,
+        config: &aibui_core::AutoNameConfig,
+    ) -> LabelChoice {
+        let generator = || self.generate_job_name(prompts, config);
+        choose_label(
+            typed,
+            provider,
+            mode,
+            &jiff::ZonedDateTime::now(),
+            auto_enabled,
+            Some(generator),
+        )
+        .await
+    }
+
+    async fn generate_job_name(
+        &self,
+        _prompts: &[String],
+        _config: &aibui_core::AutoNameConfig,
+    ) -> Result<String, CoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.started.notify_one();
+        self.release.notified().await;
+        self.result
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| Ok("Auto-Titel".to_string()))
     }
 }
 
@@ -241,6 +301,7 @@ struct RunnerHarness {
     runner: Arc<LiveChatRunner>,
     store: Arc<Mutex<JobStore>>,
     state: Arc<Mutex<FakeLiveChatState>>,
+    factory: Arc<FakeLiveChatFactory>,
     job_sink: Arc<RecordingJobSink>,
     chat_sink: Arc<RecordingChatSink>,
 }
@@ -256,11 +317,16 @@ fn make_runner(provider: Provider, behaviors: Vec<FakeStreamBehavior>) -> Runner
         provider,
         state: Arc::clone(&state),
     });
+    let factory = Arc::new(FakeLiveChatFactory {
+        provider: fake,
+        namer: Mutex::new(None),
+        namer_error: Mutex::new(None),
+    });
     let job_sink = Arc::new(RecordingJobSink::default());
     let chat_sink = Arc::new(RecordingChatSink::default());
     let runner = Arc::new(LiveChatRunner::new(
         Arc::clone(&store),
-        Arc::new(FakeLiveChatFactory(fake)),
+        Arc::clone(&factory) as Arc<dyn LiveChatProviderFactory>,
         job_sink.clone(),
         chat_sink.clone(),
     ));
@@ -268,9 +334,56 @@ fn make_runner(provider: Provider, behaviors: Vec<FakeStreamBehavior>) -> Runner
         runner,
         store,
         state,
+        factory,
         job_sink,
         chat_sink,
     }
+}
+
+fn simple_send_req(
+    session_id: Option<String>,
+    provider: Provider,
+    model: &str,
+    label: &str,
+    prompt: &str,
+) -> SendLiveChatRequest {
+    SendLiveChatRequest {
+        session_id,
+        provider,
+        model: model.to_string(),
+        label: label.to_string(),
+        system: String::new(),
+        file_paths: Vec::new(),
+        think: "medium".to_string(),
+        max_out: 4096,
+        seed_turns: Vec::new(),
+        prompt: prompt.to_string(),
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
+    }
+}
+
+fn simple_retry_req(session_id: &str, provider: Provider, model: &str) -> RetryLiveChatRequest {
+    RetryLiveChatRequest {
+        session_id: session_id.to_string(),
+        provider,
+        model: model.to_string(),
+        system: "Ausführlicher".to_string(),
+        file_paths: Vec::new(),
+        think: "high".to_string(),
+        max_out: 8192,
+    }
+}
+
+async fn wait_for_condition(mut pred: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        if pred() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
 }
 
 #[tokio::test]
@@ -281,6 +394,7 @@ async fn runner_handles_multi_turn_thinking_persistence_and_standard_pricing() {
         state,
         job_sink,
         chat_sink,
+        ..
     } = make_runner(
         Provider::Gemini,
         vec![
@@ -308,41 +422,35 @@ async fn runner_handles_multi_turn_thinking_persistence_and_standard_pricing() {
     let pdf = dir.path().join("kontext.pdf");
     std::fs::write(&pdf, b"%PDF-1.4").unwrap();
 
-    let task1 = runner
-        .start_turn(SendLiveChatRequest {
-            session_id: None,
-            provider: Provider::Gemini,
-            model: "gemini-4-carbon".to_string(),
-            label: "Mein Live-Chat".to_string(),
-            system: "Sei präzise.".to_string(),
-            file_paths: vec![pdf.display().to_string()],
-            think: "high".to_string(),
-            max_out: 8192,
-            seed_turns: Vec::new(),
-            prompt: "Erste Frage".to_string(),
-        })
-        .await
-        .unwrap();
+    let mut req1 = simple_send_req(
+        None,
+        Provider::Gemini,
+        "gemini-4-carbon",
+        "Mein Live-Chat",
+        "Erste Frage",
+    );
+    req1.system = "Sei präzise.".to_string();
+    req1.file_paths = vec![pdf.display().to_string()];
+    req1.think = "high".to_string();
+    req1.max_out = 8192;
+    let task1 = runner.start_turn(req1).await.unwrap();
     let session_id = task1.session_id.clone();
     assert!(session_id.starts_with("live/"));
     assert_eq!(task1.row_key, "prompt-1");
     Arc::clone(&runner).stream_turn(task1).await;
 
-    let task2 = runner
-        .start_turn(SendLiveChatRequest {
-            session_id: Some(session_id.clone()),
-            provider: Provider::Gemini,
-            model: "gemini-4-carbon".to_string(),
-            label: "Mein Live-Chat".to_string(),
-            system: "Sei präzise.".to_string(),
-            file_paths: vec![pdf.display().to_string()],
-            think: "high".to_string(),
-            max_out: 8192,
-            seed_turns: Vec::new(),
-            prompt: "Zweite Frage".to_string(),
-        })
-        .await
-        .unwrap();
+    let mut req2 = simple_send_req(
+        Some(session_id.clone()),
+        Provider::Gemini,
+        "gemini-4-carbon",
+        "Mein Live-Chat",
+        "Zweite Frage",
+    );
+    req2.system = "Sei präzise.".to_string();
+    req2.file_paths = vec![pdf.display().to_string()];
+    req2.think = "high".to_string();
+    req2.max_out = 8192;
+    let task2 = runner.start_turn(req2).await.unwrap();
     assert_eq!(task2.row_key, "prompt-2");
     Arc::clone(&runner).stream_turn(task2).await;
 
@@ -417,6 +525,9 @@ async fn runner_cancels_stream_drops_future_saves_partial_and_allows_continuatio
             max_out: 4096,
             seed_turns: Vec::new(),
             prompt: "Lange Frage".to_string(),
+            auto_name: false,
+            name_model: String::new(),
+            name_think: String::new(),
         })
         .await
         .unwrap();
@@ -465,6 +576,9 @@ async fn runner_cancels_stream_drops_future_saves_partial_and_allows_continuatio
             max_out: 4096,
             seed_turns: Vec::new(),
             prompt: "Nächste Frage".to_string(),
+            auto_name: false,
+            name_model: String::new(),
+            name_think: String::new(),
         })
         .await
         .unwrap();
@@ -503,6 +617,9 @@ async fn runner_masks_secrets_on_failure_and_keeps_partial_text() {
             max_out: 4096,
             seed_turns: Vec::new(),
             prompt: "Bitte".to_string(),
+            auto_name: false,
+            name_model: String::new(),
+            name_think: String::new(),
         })
         .await
         .unwrap();
@@ -599,6 +716,9 @@ async fn seed_from_batch_creates_new_live_chat_only_on_send_and_keeps_batch_unto
             max_out: seed.max_out,
             seed_turns: seed.turns,
             prompt: "Vertiefe Punkt 1".to_string(),
+            auto_name: false,
+            name_model: String::new(),
+            name_think: String::new(),
         })
         .await
         .unwrap();
@@ -662,6 +782,467 @@ async fn batch_job_runner_ignores_running_live_chat_sessions() {
     batch_runner.poll_job("live/running-1", true).await.unwrap();
     assert_eq!(poll_calls.load(Ordering::SeqCst), 0);
     assert!(batch_runner.cancel_job("live/running-1").await.is_err());
+}
+
+#[tokio::test]
+async fn auto_naming_runs_non_blocking_and_updates_label_via_events() {
+    let h = make_runner(
+        Provider::Gemini,
+        vec![
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["Schnelle Antwort"],
+                usage: TokenUsage::default(),
+            },
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["Zweite Antwort"],
+                usage: TokenUsage::default(),
+            },
+        ],
+    );
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    *h.factory.namer.lock().unwrap() = Some(Arc::new(BlockingFakeNamer {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+        result: Mutex::new(Some(Ok("„Kurzer Chat-Titel“.".to_string()))),
+        calls: Arc::clone(&calls),
+    }));
+
+    let mut first_req = simple_send_req(
+        None,
+        Provider::Gemini,
+        "gemini-4-carbon",
+        "   ",
+        "Erkläre Tokio-Channels",
+    );
+    first_req.auto_name = true;
+    first_req.name_model = "gemini-3.5-flash-lite".to_string();
+    first_req.name_think = "low".to_string();
+    let task = h.runner.start_turn(first_req).await.unwrap();
+    let session_id = task.session_id.clone();
+
+    // Stream schließt sofort ab, obwohl der Namer noch blockiert ist.
+    Arc::clone(&h.runner).stream_turn(task).await;
+    assert!(
+        h.chat_sink
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, LiveChatEvent::Completed { .. }))
+    );
+
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("Auto-Naming sollte gestartet sein");
+    release.notify_one();
+
+    let updated = wait_for_condition(|| {
+        h.store
+            .lock()
+            .unwrap()
+            .get_job(&session_id)
+            .unwrap()
+            .unwrap()
+            .label
+            == "Kurzer Chat-Titel"
+    })
+    .await;
+    assert!(updated, "Label wurde nicht live aktualisiert");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(h.job_sink.0.lock().unwrap().iter().any(|ev| matches!(
+        ev,
+        JobEvent::LabelChosen { name, label, generated: true, warning: None, .. }
+            if name == &session_id && label == "Kurzer Chat-Titel"
+    )));
+
+    // Ab Runde 2 läuft kein Auto-Naming mehr.
+    let mut second_req = simple_send_req(
+        Some(session_id),
+        Provider::Gemini,
+        "gemini-4-carbon",
+        "",
+        "Noch eine Frage",
+    );
+    second_req.auto_name = true;
+    let task2 = h.runner.start_turn(second_req).await.unwrap();
+    Arc::clone(&h.runner).stream_turn(task2).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn auto_naming_respects_typed_label_disabled_missing_key_and_manual_rename() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let h = make_runner(
+        Provider::Gemini,
+        vec![
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["A"],
+                usage: TokenUsage::default(),
+            },
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["B"],
+                usage: TokenUsage::default(),
+            },
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["C"],
+                usage: TokenUsage::default(),
+            },
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["D"],
+                usage: TokenUsage::default(),
+            },
+        ],
+    );
+    let make_req = |label: &str, auto_name: bool| SendLiveChatRequest {
+        session_id: None,
+        provider: Provider::Gemini,
+        model: "gemini-4-carbon".to_string(),
+        label: label.to_string(),
+        system: String::new(),
+        file_paths: Vec::new(),
+        think: "Standard".to_string(),
+        max_out: 4096,
+        seed_turns: Vec::new(),
+        prompt: "Test".to_string(),
+        auto_name,
+        name_model: String::new(),
+        name_think: String::new(),
+    };
+
+    // Kein Key (namer = None) -> kein Fehler, kein LabelChosen
+    let no_key = make_runner(
+        Provider::Gemini,
+        vec![FakeStreamBehavior::Complete {
+            thinking: Vec::new(),
+            text: vec!["A"],
+            usage: TokenUsage::default(),
+        }],
+    );
+    let t1 = no_key.runner.start_turn(make_req("", true)).await.unwrap();
+    Arc::clone(&no_key.runner).stream_turn(t1).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        no_key
+            .job_sink
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|ev| !matches!(ev, JobEvent::LabelChosen { .. }))
+    );
+
+    // Getippter Titel & auto_name=false rufen Namer nicht auf
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *h.factory.namer.lock().unwrap() = Some(Arc::new(BlockingFakeNamer {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+        result: Mutex::new(Some(Ok("Überschreibt nie".to_string()))),
+        calls: Arc::clone(&calls),
+    }));
+    let t2 = h
+        .runner
+        .start_turn(make_req("Eigener Titel", true))
+        .await
+        .unwrap();
+    Arc::clone(&h.runner).stream_turn(t2).await;
+    let t3 = h.runner.start_turn(make_req("", false)).await.unwrap();
+    Arc::clone(&h.runner).stream_turn(t3).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Manuelles Umbenennen während laufendem Auto-Naming wird nicht überschrieben
+    let t4 = h.runner.start_turn(make_req("", true)).await.unwrap();
+    let s4 = t4.session_id.clone();
+    Arc::clone(&h.runner).stream_turn(t4).await;
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+    h.store
+        .lock()
+        .unwrap()
+        .update_job_label(&s4, "Manuell umbenannt")
+        .unwrap();
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(
+        h.store.lock().unwrap().get_job(&s4).unwrap().unwrap().label,
+        "Manuell umbenannt"
+    );
+}
+
+#[tokio::test]
+async fn auto_naming_error_emits_warning_without_failing_stream() {
+    let h = make_runner(
+        Provider::Gemini,
+        vec![FakeStreamBehavior::Complete {
+            thinking: Vec::new(),
+            text: vec!["Läuft trotzdem"],
+            usage: TokenUsage::default(),
+        }],
+    );
+    *h.factory.namer_error.lock().unwrap() = Some("429 Quota".to_string());
+
+    let task = h
+        .runner
+        .start_turn(SendLiveChatRequest {
+            session_id: None,
+            provider: Provider::Gemini,
+            model: "gemini-4-carbon".to_string(),
+            label: String::new(),
+            system: String::new(),
+            file_paths: Vec::new(),
+            think: "Standard".to_string(),
+            max_out: 4096,
+            seed_turns: Vec::new(),
+            prompt: "Hallo".to_string(),
+            auto_name: true,
+            name_model: String::new(),
+            name_think: String::new(),
+        })
+        .await
+        .unwrap();
+    let session_id = task.session_id.clone();
+    Arc::clone(&h.runner).stream_turn(task).await;
+
+    let mut saw_warning = false;
+    for _ in 0..100 {
+        if h.job_sink.0.lock().unwrap().iter().any(|ev| {
+            matches!(
+                ev,
+                JobEvent::LabelChosen { name, generated: false, warning: Some(w), .. }
+                    if name == &session_id && w.contains("429 Quota")
+            )
+        }) {
+            saw_warning = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(saw_warning, "Warnung bei Naming-Fehler fehlt");
+    let saved = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job(&session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.status, JobStatus::Succeeded);
+    assert!(saved.label.starts_with("gemini-"));
+}
+
+async fn send_and_stream_simple(
+    runner: &Arc<LiveChatRunner>,
+    session_id: Option<String>,
+    label: &str,
+    prompt: &str,
+) -> String {
+    let task = runner
+        .start_turn(simple_send_req(
+            session_id,
+            Provider::Gemini,
+            "gemini-4-carbon",
+            label,
+            prompt,
+        ))
+        .await
+        .unwrap();
+    let id = task.session_id.clone();
+    Arc::clone(runner).stream_turn(task).await;
+    id
+}
+
+async fn retry_and_stream_simple(runner: &Arc<LiveChatRunner>, session_id: &str) -> String {
+    let task = runner
+        .start_retry_turn(simple_retry_req(
+            session_id,
+            Provider::Gemini,
+            "gemini-4-neon",
+        ))
+        .await
+        .unwrap();
+    let row_key = task.row_key.clone();
+    Arc::clone(runner).stream_turn(task).await;
+    row_key
+}
+
+#[tokio::test]
+async fn retry_turn_replaces_cancelled_failed_completed_and_recovers_missing_row() {
+    let h = make_runner(
+        Provider::Gemini,
+        vec![
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["Erste stabile Antwort"],
+                usage: TokenUsage::default(),
+            },
+            FakeStreamBehavior::FailAfterPartial {
+                text: vec!["Fehlerhafter Teil"],
+                message: "HTTP 500",
+            },
+            FakeStreamBehavior::Complete {
+                thinking: vec!["Neu gedacht"],
+                text: vec!["Reparierte Antwort"],
+                usage: TokenUsage::default(),
+            },
+            FakeStreamBehavior::Complete {
+                thinking: Vec::new(),
+                text: vec!["Verbesserte Antwort"],
+                usage: TokenUsage::default(),
+            },
+        ],
+    );
+
+    let session_id = send_and_stream_simple(&h.runner, None, "Retry-Test", "Runde eins").await;
+    send_and_stream_simple(
+        &h.runner,
+        Some(session_id.clone()),
+        "Retry-Test",
+        "Runde zwei",
+    )
+    .await;
+
+    // Retry nach FAILED mit geänderten Optionen: Teiltext darf nicht als Assistenten-Turn gesendet werden.
+    let retry_key = retry_and_stream_simple(&h.runner, &session_id).await;
+    assert_eq!(retry_key, "prompt-2");
+    {
+        let guard = h.state.lock().unwrap();
+        let retry_req = &guard.received_requests[2];
+        assert_eq!(retry_req.model, "gemini-4-neon");
+        assert_eq!(retry_req.max_output_tokens, 8192);
+        assert_eq!(retry_req.messages.len(), 3);
+        assert_eq!(retry_req.messages[1].text, "Erste stabile Antwort");
+        assert_eq!(retry_req.messages[2].text, "Runde zwei");
+    }
+
+    let saved = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job(&session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.rows.len(), 2);
+    assert_eq!(saved.rows[1].text, "Reparierte Antwort");
+    assert_eq!(saved.rows[1].thinking.as_deref(), Some("Neu gedacht"));
+
+    // Retry auf Wunsch nach STOP ersetzt erneut in-place.
+    retry_and_stream_simple(&h.runner, &session_id).await;
+    let saved2 = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job(&session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved2.rows.len(), 2);
+    assert_eq!(saved2.rows[1].text, "Verbesserte Antwort");
+
+    // Ungültige Retry-Fälle werden abgelehnt.
+    assert!(
+        h.runner
+            .start_retry_turn(simple_retry_req(
+                "live/unbekannt",
+                Provider::Gemini,
+                "gemini-4-carbon",
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.runner
+            .start_retry_turn(simple_retry_req(
+                &session_id,
+                Provider::OpenAi,
+                "gpt-6.3-astra",
+            ))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn recover_interrupted_adds_cancelled_placeholder_row_for_retry() {
+    let h = make_runner(
+        Provider::Gemini,
+        vec![FakeStreamBehavior::Complete {
+            thinking: Vec::new(),
+            text: vec!["Nach Absturz neu generiert"],
+            usage: TokenUsage::default(),
+        }],
+    );
+    let interrupted = JobEntry {
+        name: "live/crash-1".to_string(),
+        provider: Provider::Gemini,
+        mode: ExecutionMode::LiveChat,
+        label: "Unterbrochen".to_string(),
+        model: "gemini-4-carbon".to_string(),
+        files: Vec::new(),
+        file_paths: Vec::new(),
+        prompts: BTreeMap::from([("prompt-1".to_string(), "Wichtige Frage".to_string())]),
+        system: String::new(),
+        think: "Standard".to_string(),
+        max_out: 4096,
+        cache: None,
+        code: None,
+        interactions: None,
+        description: None,
+        created: "2026-12-25T10:00:00".to_string(),
+        status: JobStatus::Running,
+        provider_state: Some("streaming".to_string()),
+        api_model: None,
+        error: None,
+        rows: Vec::new(),
+    };
+    h.store.lock().unwrap().upsert_job(&interrupted).unwrap();
+    assert_eq!(h.runner.recover_interrupted().unwrap(), 1);
+
+    let recovered = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job("live/crash-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.status, JobStatus::Cancelled);
+    assert_eq!(recovered.rows.len(), 1);
+    assert_eq!(recovered.rows[0].key, "prompt-1");
+    assert_eq!(recovered.rows[0].finish, "CANCELLED");
+    assert_eq!(recovered.rows[0].prompt, "Wichtige Frage");
+
+    let retry = h
+        .runner
+        .start_retry_turn(RetryLiveChatRequest {
+            session_id: "live/crash-1".to_string(),
+            provider: Provider::Gemini,
+            model: "gemini-4-carbon".to_string(),
+            system: String::new(),
+            file_paths: Vec::new(),
+            think: "Standard".to_string(),
+            max_out: 4096,
+        })
+        .await
+        .unwrap();
+    assert_eq!(retry.row_key, "prompt-1");
+    Arc::clone(&h.runner).stream_turn(retry).await;
+    let final_entry = h
+        .store
+        .lock()
+        .unwrap()
+        .get_job("live/crash-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_entry.rows.len(), 1);
+    assert_eq!(final_entry.rows[0].text, "Nach Absturz neu generiert");
 }
 
 // ---------- Lokale HTTP-SSE-Mock-Server-Tests ----------

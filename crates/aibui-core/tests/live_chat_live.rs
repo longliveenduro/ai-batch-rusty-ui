@@ -534,6 +534,9 @@ async fn verify_runner_stream_cancel(provider: Provider, model: &str, effort: &s
         max_out: 4_096,
         seed_turns: Vec::new(),
         prompt: "Schreibe eine ausführliche Abhandlung mit mindestens 2000 Wörtern über die Geschichte der Kryptographie von der Antike bis zur Post-Quanten-Kryptographie.".to_string(),
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
     };
 
     let task = runner

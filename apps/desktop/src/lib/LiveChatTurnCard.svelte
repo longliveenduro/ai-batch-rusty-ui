@@ -5,7 +5,15 @@
   import type { LiveChatTurn } from './liveChatState';
   import { markdownToPlainText } from './plaintext';
 
-  let { turn }: { turn: LiveChatTurn } = $props();
+  let {
+    turn,
+    canRetry = false,
+    onRetry = () => {},
+  }: {
+    turn: LiveChatTurn;
+    canRetry?: boolean;
+    onRetry?: () => void;
+  } = $props();
 
   let copyLabel = $state('Als Text kopieren');
   let thinkingOpen = $state(false);
@@ -46,11 +54,18 @@
           <span class="badge warn">Abgebrochen</span>
         {/if}
       </div>
-      {#if turn.text.trim() && !turn.streaming}
-        <button type="button" class="copy-btn" onclick={onCopyPlain}>
-          {copyLabel}
-        </button>
-      {/if}
+      <div class="row-card-actions">
+        {#if canRetry}
+          <button type="button" class="copy-btn" onclick={onRetry}>
+            Antwort neu generieren
+          </button>
+        {/if}
+        {#if turn.text.trim() && !turn.streaming}
+          <button type="button" class="copy-btn" onclick={onCopyPlain}>
+            {copyLabel}
+          </button>
+        {/if}
+      </div>
     </div>
 
     {#if hasThinking}

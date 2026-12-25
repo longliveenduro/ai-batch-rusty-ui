@@ -26,6 +26,7 @@
     onLiveChatEvent,
     pollJobNow,
     prepareLiveChatFromRow,
+    retryLiveChatTurn,
     reuseJobInputs,
     sendLiveChatMessage,
     setApiKey,
@@ -57,6 +58,7 @@
     type SettingsNotice,
     type StatusMessage,
   } from './lib/jobState';
+  import { buildLiveChatLabelNotice } from './lib/liveChatFormat';
   import {
     applyLiveChatEvent,
     bindStartedTurn,
@@ -64,6 +66,7 @@
     failPendingTurn,
     replayLiveChatEvents,
     startPendingTurn,
+    startRetryTurn,
     toSeedTurns,
     turnsFromJob,
     turnsFromSeed,
@@ -126,8 +129,10 @@
   // Live-Chat-Zustand
   let liveChat = $state<LiveChatSnapshot>(emptyLiveChatSnapshot());
   let liveChatDraft = $state('');
+  let liveChatLabelNotice = $state<StatusMessage | null>(null);
   let awaitingLiveStart = false;
   let pendingLiveEvents: LiveChatEvent[] = [];
+  let pendingLiveLabelEvents: Extract<JobEvent, { kind: 'label_chosen' }>[] = [];
 
   // Tab „Import & Einstellungen“
   let settingsMessage = $state<SettingsNotice | null>(null);
@@ -225,12 +230,35 @@
     applyJobListState(rows, activeQuery, targetName);
   }
 
-  function handleLabelChosenEvent(event: Extract<JobEvent, { kind: 'label_chosen' }>) {
-    if (!matchesSubmittedJob(event, lastSubmittedName)) return;
-    const notice = buildLabelChosenNotice(event);
-    if (notice) {
-      submitStatus = notice;
+  function applyLiveChatLabelEvent(event: Extract<JobEvent, { kind: 'label_chosen' }>) {
+    if (event.generated && !jobLabel.trim()) {
+      jobLabel = event.label;
     }
+    const notice = buildLiveChatLabelNotice(event);
+    if (notice) {
+      liveChatLabelNotice = notice;
+    }
+  }
+
+  function handleLiveChatLabelChosen(event: Extract<JobEvent, { kind: 'label_chosen' }>) {
+    if (awaitingLiveStart) {
+      pendingLiveLabelEvents.push(event);
+      return;
+    }
+    if (liveChat.sessionId && event.name === liveChat.sessionId) {
+      applyLiveChatLabelEvent(event);
+    }
+  }
+
+  function handleLabelChosenEvent(event: Extract<JobEvent, { kind: 'label_chosen' }>) {
+    if (matchesSubmittedJob(event, lastSubmittedName)) {
+      const notice = buildLabelChosenNotice(event);
+      if (notice) {
+        submitStatus = notice;
+      }
+      return;
+    }
+    handleLiveChatLabelChosen(event);
   }
 
   async function handleUpdatedEvent(event: Extract<JobEvent, { kind: 'updated' }>) {
@@ -334,6 +362,7 @@
     submitStatus = null;
     if (liveChat.sessionId && !liveChat.streaming) {
       liveChat = emptyLiveChatSnapshot();
+      liveChatLabelNotice = null;
       jobLabel = '';
     }
     await refreshProviderData(provider);
@@ -463,6 +492,7 @@
       notice: { kind: 'ok', text: seed.note },
     };
     liveChatDraft = '';
+    liveChatLabelNotice = null;
     activeTab = 'live_chat';
   }
 
@@ -483,15 +513,27 @@
       notice: null,
     };
     liveChatDraft = '';
+    liveChatLabelNotice = null;
     activeTab = 'live_chat';
+  }
+
+  function resetLiveStartBuffers() {
+    awaitingLiveStart = false;
+    pendingLiveEvents = [];
+    pendingLiveLabelEvents = [];
   }
 
   function flushPendingLiveEvents(pendingKey: string, sessionId: string, rowKey: string) {
     const queued = pendingLiveEvents;
-    awaitingLiveStart = false;
-    pendingLiveEvents = [];
+    const queuedLabels = pendingLiveLabelEvents;
+    resetLiveStartBuffers();
     const bound = bindStartedTurn(liveChat, pendingKey, sessionId, rowKey);
     liveChat = replayLiveChatEvents(bound, queued);
+    for (const labelEv of queuedLabels) {
+      if (labelEv.name === sessionId) {
+        applyLiveChatLabelEvent(labelEv);
+      }
+    }
   }
 
   async function onSendLiveChat() {
@@ -499,9 +541,11 @@
     if (!prompt || liveChat.streaming) return;
     const pendingKey = `pending-${liveChat.turns.length + 1}`;
     const seedTurns = liveChat.sessionId ? [] : toSeedTurns(liveChat.turns);
+    if (!liveChat.sessionId) liveChatLabelNotice = null;
     liveChatDraft = '';
     awaitingLiveStart = true;
     pendingLiveEvents = [];
+    pendingLiveLabelEvents = [];
     liveChat = startPendingTurn(liveChat, pendingKey, prompt, selectedModel);
     try {
       const started = await sendLiveChatMessage({
@@ -515,14 +559,66 @@
         max_out: Number(maxOutputTokens),
         seed_turns: seedTurns,
         prompt,
+        auto_name: autoName,
+        name_model: nameModel,
+        name_think: nameThink,
       });
       flushPendingLiveEvents(pendingKey, started.session_id, started.row_key);
       await refreshJobs();
     } catch (err) {
-      awaitingLiveStart = false;
-      pendingLiveEvents = [];
+      resetLiveStartBuffers();
       liveChat = failPendingTurn(liveChat, pendingKey, String(err));
       liveChatDraft = prompt;
+    }
+  }
+
+  async function onRetryLiveChat() {
+    const sessionId = liveChat.sessionId;
+    const lastTurn = liveChat.turns[liveChat.turns.length - 1];
+    if (!sessionId || !lastTurn || liveChat.streaming) return;
+    const previous = liveChat;
+    awaitingLiveStart = true;
+    pendingLiveEvents = [];
+    pendingLiveLabelEvents = [];
+    liveChat = startRetryTurn(liveChat, lastTurn.key, selectedModel);
+    try {
+      const started = await retryLiveChatTurn({
+        session_id: sessionId,
+        provider: selectedProvider,
+        model: selectedModel,
+        system: systemPrompt,
+        file_paths: selectedFiles,
+        think: selectedEffort,
+        max_out: Number(maxOutputTokens),
+      });
+      flushPendingLiveEvents(lastTurn.key, started.session_id, started.row_key);
+      await refreshJobs();
+    } catch (err) {
+      resetLiveStartBuffers();
+      liveChat = { ...previous, notice: { kind: 'err', text: String(err) } };
+    }
+  }
+
+  async function resolveLiveChatFileStem(sessionId: string): Promise<string> {
+    const cached = storedJobs.find((j) => j.name === sessionId);
+    if (cached) return cached.file_stem;
+    return (await getJob(sessionId)).file_stem;
+  }
+
+  async function onExportLiveChatMarkdown() {
+    const sessionId = liveChat.sessionId;
+    if (!sessionId || liveChat.streaming) return;
+    try {
+      const stem = await resolveLiveChatFileStem(sessionId);
+      const targetPath = await exportJobMarkdown(sessionId, stem);
+      if (targetPath) {
+        liveChat = {
+          ...liveChat,
+          notice: { kind: 'ok', text: `Markdown exportiert: ${basenameOf(targetPath)}` },
+        };
+      }
+    } catch (err) {
+      liveChat = { ...liveChat, notice: { kind: 'err', text: String(err) } };
     }
   }
 
@@ -538,6 +634,7 @@
   function onNewLiveChat() {
     liveChat = emptyLiveChatSnapshot();
     liveChatDraft = '';
+    liveChatLabelNotice = null;
     jobLabel = '';
   }
 
@@ -787,6 +884,10 @@
           {fileProblems}
           effortsAsOf={appInfo?.efforts_as_of ?? '18.12.2026'}
           snapshot={liveChat}
+          {autoName}
+          {geminiKeyConfigured}
+          {nameSourceChars}
+          labelNotice={liveChatLabelNotice}
           bind:chatLabel={jobLabel}
           bind:systemPrompt
           bind:selectedEffort
@@ -796,6 +897,8 @@
           onSend={onSendLiveChat}
           onCancel={onCancelLiveChat}
           onNewChat={onNewLiveChat}
+          onRetry={onRetryLiveChat}
+          onExportMarkdown={onExportLiveChatMarkdown}
         />
       {:else if activeTab === 'jobs'}
         <div class="jobs-layout">

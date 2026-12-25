@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aibui_core::{
-    LiveChatEvent, LiveChatEventSink, LiveChatRunner, LiveChatSeed, SendLiveChatRequest,
-    StartedLiveChatTurn, live_chat_seed_from_job,
+    LiveChatEvent, LiveChatEventSink, LiveChatRunner, LiveChatSeed, LiveChatTurnTask,
+    RetryLiveChatRequest, SendLiveChatRequest, StartedLiveChatTurn, live_chat_seed_from_job,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -32,6 +32,19 @@ impl<R: tauri::Runtime> LiveChatEventSink for TauriLiveChatEventSink<R> {
     }
 }
 
+fn spawn_live_chat_task(
+    task: LiveChatTurnTask,
+    runner: &Arc<LiveChatRunner>,
+) -> StartedLiveChatTurn {
+    let started = StartedLiveChatTurn {
+        session_id: task.session_id.clone(),
+        row_key: task.row_key.clone(),
+    };
+    let runner_arc = Arc::clone(runner);
+    tauri::async_runtime::spawn(runner_arc.stream_turn(task));
+    started
+}
+
 /// Validiert eine Live-Chat-Nachricht, speichert sie in SQLite und startet den SSE-Stream asynchron.
 #[tauri::command]
 pub async fn send_live_chat_message(
@@ -42,13 +55,20 @@ pub async fn send_live_chat_message(
         .start_turn(request)
         .await
         .map_err(|err| err.to_string())?;
-    let started = StartedLiveChatTurn {
-        session_id: task.session_id.clone(),
-        row_key: task.row_key.clone(),
-    };
-    let runner_arc = Arc::clone(runner.inner());
-    tauri::async_runtime::spawn(runner_arc.stream_turn(task));
-    Ok(started)
+    Ok(spawn_live_chat_task(task, runner.inner()))
+}
+
+/// Streamt die letzte Runde einer bestehenden Live-Chat-Sitzung erneut (Retry in-place).
+#[tauri::command]
+pub async fn retry_live_chat_turn(
+    request: RetryLiveChatRequest,
+    runner: State<'_, Arc<LiveChatRunner>>,
+) -> Result<StartedLiveChatTurn, String> {
+    let task = runner
+        .start_retry_turn(request)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(spawn_live_chat_task(task, runner.inner()))
 }
 
 /// Bricht einen laufenden Live-Chat-Stream zuverlässig ab und sichert den bisherigen Stand.

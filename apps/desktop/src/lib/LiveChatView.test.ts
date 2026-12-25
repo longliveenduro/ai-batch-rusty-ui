@@ -2,28 +2,58 @@ import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { defaultKeyStatuses, defaultModels, defaultProviders } from '../test/tauriMock';
+import type { StatusMessage } from './jobState';
 import LiveChatView from './LiveChatView.svelte';
-import { emptyLiveChatSnapshot, type LiveChatSnapshot } from './liveChatState';
+import { emptyLiveChatSnapshot, type LiveChatSnapshot, type LiveChatTurn } from './liveChatState';
+
+function makeTurn(overrides: Partial<LiveChatTurn> = {}): LiveChatTurn {
+  return {
+    key: 'prompt-1',
+    prompt: 'Erkläre SSE',
+    text: 'Server-Sent Events',
+    thinking: 'Denkprozess-Text',
+    model: 'gemini-4-carbon',
+    finish: 'STOP',
+    usage: { input: 20, cached: 0, thinking: 5, output: 10, tool: 0 },
+    error: '',
+    secs: 2,
+    streaming: false,
+    ...overrides,
+  };
+}
 
 function makeProps(overrides: {
+  providerIndex?: number;
   snapshot?: LiveChatSnapshot;
   keyConfigured?: boolean;
   draftMessage?: string;
+  chatLabel?: string;
+  autoName?: boolean;
+  geminiKeyConfigured?: boolean;
+  labelNotice?: StatusMessage | null;
   onSend?: () => void;
   onCancel?: () => void;
   onNewChat?: () => void;
+  onRetry?: () => void;
+  onExportMarkdown?: () => void;
 } = {}) {
   const providers = defaultProviders();
+  const idx = overrides.providerIndex ?? 0;
+  const spec = providers[idx];
   return {
-    selectedProvider: 'gemini' as const,
-    currentProvider: providers[0],
-    currentModel: defaultModels().gemini[0],
-    currentKeyStatus: defaultKeyStatuses({ gemini: overrides.keyConfigured ?? true })[0],
+    selectedProvider: spec.provider,
+    currentProvider: spec,
+    currentModel: defaultModels()[spec.provider][0],
+    currentKeyStatus: defaultKeyStatuses({ [spec.provider]: overrides.keyConfigured ?? true })[idx],
     selectedFiles: [],
     fileProblems: [],
     effortsAsOf: '18.12.2026',
     snapshot: overrides.snapshot ?? emptyLiveChatSnapshot(),
-    chatLabel: '',
+    autoName: overrides.autoName ?? false,
+    geminiKeyConfigured: overrides.geminiKeyConfigured ?? false,
+    nameSourceChars: 1500,
+    labelNotice: overrides.labelNotice ?? null,
+    chatLabel: overrides.chatLabel ?? '',
     systemPrompt: '',
     selectedEffort: 'high',
     maxOutputTokens: 32768,
@@ -32,6 +62,8 @@ function makeProps(overrides: {
     onSend: overrides.onSend ?? vi.fn(),
     onCancel: overrides.onCancel ?? vi.fn(),
     onNewChat: overrides.onNewChat ?? vi.fn(),
+    onRetry: overrides.onRetry ?? vi.fn(),
+    onExportMarkdown: overrides.onExportMarkdown ?? vi.fn(),
   };
 }
 
@@ -104,5 +136,113 @@ describe('LiveChatView', () => {
     expect(screen.getByText(/Antwort wurde abgebrochen/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Neuer Chat' }));
     expect(onNewChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('kopiert gesamten Verlauf ohne Denkprozess, exportiert Markdown und zeigt Retry nur auf der letzten Runde', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const onRetry = vi.fn();
+    const onExportMarkdown = vi.fn();
+    const snap: LiveChatSnapshot = {
+      sessionId: 'live/42',
+      streaming: false,
+      progress: '',
+      notice: null,
+      turns: [
+        makeTurn({ key: 'prompt-1', prompt: 'F1', text: 'A1', thinking: 'Secret 1' }),
+        makeTurn({ key: 'prompt-2', prompt: 'F2', text: 'A2', thinking: 'Secret 2' }),
+      ],
+    };
+
+    render(LiveChatView, makeProps({ snapshot: snap, chatLabel: 'Mein Chat', onRetry, onExportMarkdown }));
+
+    expect(screen.getByText('Mein Chat')).toBeInTheDocument();
+    const retryButtons = screen.getAllByRole('button', { name: 'Antwort neu generieren' });
+    expect(retryButtons).toHaveLength(1);
+    await user.click(retryButtons[0]);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Gesamten Verlauf kopieren' }));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = writeText.mock.calls[0][0] as string;
+    expect(copied).toContain('# Mein Chat');
+    expect(copied).toContain('## Runde 1 – Du');
+    expect(copied).toContain('A2');
+    expect(copied).not.toContain('Secret 1');
+
+    await user.click(screen.getByRole('button', { name: 'Als Markdown exportieren' }));
+    expect(onExportMarkdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('schützt Entwurf und ungespeicherten Seed vor versehentlichem „Neuer Chat“', async () => {
+    const user = userEvent.setup();
+    const onNewChat = vi.fn();
+    const { rerender } = render(LiveChatView, makeProps({ draftMessage: 'Unfertiger Text', onNewChat }));
+
+    await user.click(screen.getByRole('button', { name: 'Neuer Chat' }));
+    expect(screen.getByText('Getippten Entwurf verwerfen?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Abbrechen' }));
+    expect(onNewChat).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Neuer Chat' }));
+    await user.click(screen.getByRole('button', { name: 'Verwerfen & neu' }));
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+
+    // Ungespeicherter Seed ohne Entwurf
+    onNewChat.mockClear();
+    await rerender(
+      makeProps({
+        snapshot: { sessionId: null, streaming: false, progress: '', notice: null, turns: [makeTurn()] },
+        onNewChat,
+      }),
+    );
+    expect(screen.queryByRole('button', { name: 'Als Markdown exportieren' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Neuer Chat' }));
+    expect(screen.getByText('Vorbereiteten Chat verwerfen?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Verwerfen & neu' }));
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('zeigt Multi-Turn-Thinking-Hinweis, erlaubt Ausblenden und setzt bei neuem Chat zurück', async () => {
+    const user = userEvent.setup();
+    const longTurns = Array.from({ length: 6 }, (_, idx) =>
+      makeTurn({ key: `prompt-${idx + 1}` }),
+    );
+    const { rerender } = render(
+      LiveChatView,
+      makeProps({ snapshot: { sessionId: 'live/long-1', streaming: false, progress: '', notice: null, turns: longTurns } }),
+    );
+
+    expect(screen.getByText(/Langer Verlauf \(6 Runden/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Ausblenden' }));
+    expect(screen.queryByText(/Langer Verlauf/)).not.toBeInTheDocument();
+
+    // Wechsel auf anderen langen Chat blendet Hinweis wieder ein
+    await rerender(
+      makeProps({ snapshot: { sessionId: 'live/long-2', streaming: false, progress: '', notice: null, turns: longTurns } }),
+    );
+    expect(screen.getByText(/Langer Verlauf \(6 Runden/)).toBeInTheDocument();
+  });
+
+  it('zeigt Auto-Naming-Placeholder, Cross-Provider-Hinweis und Label-Notice', async () => {
+    const user = userEvent.setup();
+    render(
+      LiveChatView,
+      makeProps({
+        providerIndex: 1,
+        autoName: true,
+        geminiKeyConfigured: true,
+        labelNotice: { kind: 'ok', text: 'Chat-Name aus dem ersten Prompt erzeugt: „Demo“.' },
+      }),
+    );
+
+    expect(screen.getByText('Chat-Name aus dem ersten Prompt erzeugt: „Demo“.')).toBeInTheDocument();
+    await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
+    expect(screen.getByLabelText('Chat-Name (optional)')).toHaveAttribute(
+      'placeholder',
+      'automatisch aus dem Prompt',
+    );
+    expect(screen.getByText(/geht dafür an Google.*OpenAI-Chat/)).toBeInTheDocument();
   });
 });

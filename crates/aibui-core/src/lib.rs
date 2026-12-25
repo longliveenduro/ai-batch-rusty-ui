@@ -68,8 +68,8 @@ pub use live_chat::{
     ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, ClaudeLiveChatConfig, DEFAULT_CLAUDE_BASE_URL,
     DEFAULT_OPENAI_BASE_URL, DefaultLiveChatProviderFactory, LiveChatEvent, LiveChatEventSink,
     LiveChatProviderFactory, LiveChatRunner, LiveChatSeed, LiveChatSeedTurn, LiveChatTurnTask,
-    NoopLiveChatEventSink, OpenAiLiveChatConfig, SendLiveChatRequest, SseEvent, SseParser,
-    StartedLiveChatTurn, consume_sse_response, live_chat_seed_from_job,
+    NoopLiveChatEventSink, OpenAiLiveChatConfig, RetryLiveChatRequest, SendLiveChatRequest,
+    SseEvent, SseParser, StartedLiveChatTurn, consume_sse_response, live_chat_seed_from_job,
 };
 pub use logging::{
     DEFAULT_LOG_FILTER, LOG_BACKUPS, LOG_FILE_NAME, LOG_MAX_BYTES, LoggingInitReport,

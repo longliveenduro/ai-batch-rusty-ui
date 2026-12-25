@@ -15,8 +15,9 @@ use aibui_core::{
     ExecutionMode, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
     LabelChoice, LiveChatEvent, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest,
     LiveChatRunner, LiveChatSeed, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
-    ReusedInputs, RowFile, SendLiveChatRequest, StartJobRequest, StartedLiveChatTurn,
-    SystemSecretStore, TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile, choose_label,
+    RetryLiveChatRequest, ReusedInputs, RowFile, SendLiveChatRequest, StartJobRequest,
+    StartedLiveChatTurn, SystemSecretStore, TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile,
+    choose_label,
 };
 use aibui_desktop_lib::{
     AppState, ArtifactPreviewDto, JOB_EVENT_NAME, LIVE_CHAT_EVENT_NAME, SystemOpener,
@@ -200,6 +201,7 @@ struct FakeLiveState {
     hang: bool,
     sent_partial: Option<Arc<tokio::sync::Notify>>,
     requests: Vec<LiveChatRequest>,
+    reply_text: Option<String>,
 }
 
 struct FakeLiveProvider {
@@ -231,16 +233,23 @@ impl LiveChatProvider for FakeLiveProvider {
         request: LiveChatRequest,
         events: tokio::sync::mpsc::UnboundedSender<LiveChatStreamEvent>,
     ) -> Result<(), CoreError> {
-        let (hang, notify) = {
+        let (hang, notify, reply_text) = {
             let mut guard = self.state.lock().unwrap();
             guard.requests.push(request.clone());
-            (guard.hang, guard.sent_partial.clone())
+            (
+                guard.hang,
+                guard.sent_partial.clone(),
+                guard
+                    .reply_text
+                    .clone()
+                    .unwrap_or_else(|| "Streaming-Antwort".to_string()),
+            )
         };
         let _ = events.send(LiveChatStreamEvent::ThinkingDelta {
             text: "Überlege…".to_string(),
         });
         let _ = events.send(LiveChatStreamEvent::TextDelta {
-            text: "Streaming-Antwort".to_string(),
+            text: reply_text.clone(),
         });
         if hang {
             if let Some(n) = notify {
@@ -249,7 +258,7 @@ impl LiveChatProvider for FakeLiveProvider {
             std::future::pending::<()>().await;
             return Ok(());
         }
-        let mut row = sample_row("prompt-1", "", "Streaming-Antwort");
+        let mut row = sample_row("prompt-1", "", &reply_text);
         row.thinking = Some("Überlege…".to_string());
         row.model = request.model;
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
@@ -257,14 +266,21 @@ impl LiveChatProvider for FakeLiveProvider {
     }
 }
 
-struct FakeLiveFactory(Arc<FakeLiveProvider>);
+struct FakeLiveFactory {
+    provider: Arc<FakeLiveProvider>,
+    namer: Mutex<Option<Arc<dyn JobNamer>>>,
+}
 
 impl LiveChatProviderFactory for FakeLiveFactory {
     fn create_live_chat(
         &self,
         _provider: Provider,
     ) -> Result<Arc<dyn LiveChatProvider>, CoreError> {
-        Ok(Arc::clone(&self.0) as Arc<dyn LiveChatProvider>)
+        Ok(Arc::clone(&self.provider) as Arc<dyn LiveChatProvider>)
+    }
+
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        Ok(self.namer.lock().unwrap().clone())
     }
 }
 
@@ -279,22 +295,28 @@ struct Harness {
     opener_state: Arc<Mutex<RecordingOpenerState>>,
     events: Arc<Mutex<Vec<JobEvent>>>,
     live_state: Arc<Mutex<FakeLiveState>>,
+    live_factory: Arc<FakeLiveFactory>,
     live_events: Arc<Mutex<Vec<LiveChatEvent>>>,
+}
+
+fn make_test_paths(root: &Path) -> AppPaths {
+    let config_dir = root.join("conf");
+    let data_dir = root.join("data");
+    AppPaths {
+        prices_file: config_dir.join("prices.toml"),
+        db_file: data_dir.join("ai-batch-rusty-ui.sqlite"),
+        artifacts_dir: data_dir.join("artifacts"),
+        logs_dir: data_dir.join("logs"),
+        config_dir,
+        data_dir,
+    }
 }
 
 impl Harness {
     fn new() -> Self {
         let tmp = tempfile::tempdir().expect("Temporärverzeichnis erstellen");
-        let config_dir = tmp.path().join("conf");
-        let data_dir = tmp.path().join("data");
-        let paths = AppPaths {
-            prices_file: config_dir.join("prices.toml"),
-            db_file: data_dir.join("ai-batch-rusty-ui.sqlite"),
-            artifacts_dir: data_dir.join("artifacts"),
-            logs_dir: data_dir.join("logs"),
-            config_dir,
-            data_dir: data_dir.clone(),
-        };
+        let paths = make_test_paths(tmp.path());
+        let data_dir = paths.data_dir.clone();
         let store = Arc::new(Mutex::new(
             JobStore::open_in_memory().expect("In-Memory-SQLite öffnen"),
         ));
@@ -318,11 +340,15 @@ impl Harness {
             hang: false,
             sent_partial: None,
             requests: Vec::new(),
+            reply_text: None,
         }));
         let live_provider = Arc::new(FakeLiveProvider {
             state: Arc::clone(&live_state),
         });
-        let live_factory = Arc::new(FakeLiveFactory(live_provider));
+        let live_factory = Arc::new(FakeLiveFactory {
+            provider: live_provider,
+            namer: Mutex::new(None),
+        });
         let live_events = Arc::new(Mutex::new(Vec::new()));
 
         let app_state = AppState {
@@ -353,7 +379,7 @@ impl Harness {
         ));
         let live_runner = Arc::new(LiveChatRunner::new(
             store_for_setup,
-            live_factory,
+            Arc::clone(&live_factory) as Arc<dyn LiveChatProviderFactory>,
             sink,
             live_sink,
         ));
@@ -388,6 +414,7 @@ impl Harness {
             opener_state,
             events,
             live_state,
+            live_factory,
             live_events,
         }
     }
@@ -1837,6 +1864,9 @@ fn live_chat_ipc_streams_persists_thinking_and_gets_job() {
         max_out: 4096,
         seed_turns: Vec::new(),
         prompt: "Hallo Live-Chat".to_string(),
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
     };
     let started: StartedLiveChatTurn = h
         .invoke("send_live_chat_message", json!({ "request": req }))
@@ -1883,6 +1913,9 @@ fn live_chat_ipc_cancels_stream_and_prepares_seed_from_batch_row() {
         max_out: 4096,
         seed_turns: Vec::new(),
         prompt: "Stopp mich".to_string(),
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
     };
     let started: StartedLiveChatTurn = h
         .invoke("send_live_chat_message", json!({ "request": req }))
@@ -1939,6 +1972,118 @@ fn live_chat_ipc_cancels_stream_and_prepares_seed_from_batch_row() {
         h.invoke::<LiveChatSeed>(
             "prepare_live_chat_from_row",
             json!({ "name": "batches/seed-1", "rowKey": "prompt-2" }),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn live_chat_ipc_auto_names_and_retries_last_turn() {
+    let h = Harness::new();
+    let namer_state = Arc::new(Mutex::new(FakeNamerState::default()));
+    namer_state
+        .lock()
+        .unwrap()
+        .results
+        .push_back(Ok("IPC Auto-Titel".to_string()));
+    *h.live_factory.namer.lock().unwrap() = Some(Arc::new(FakeNamer {
+        state: Arc::clone(&namer_state),
+    }));
+
+    let req = SendLiveChatRequest {
+        session_id: None,
+        provider: Provider::Gemini,
+        model: "gemini-4-carbon".to_string(),
+        label: String::new(),
+        system: "Kurz".to_string(),
+        file_paths: Vec::new(),
+        think: "high".to_string(),
+        max_out: 4096,
+        seed_turns: Vec::new(),
+        prompt: "Erkläre IPC".to_string(),
+        auto_name: true,
+        name_model: "gemini-3.5-flash-lite".to_string(),
+        name_think: "low".to_string(),
+    };
+    let started: StartedLiveChatTurn = h
+        .invoke("send_live_chat_message", json!({ "request": req }))
+        .expect("send_live_chat_message mit Auto-Naming sollte gelingen");
+
+    let named = h.wait_until(Duration::from_secs(3), || {
+        h.events.lock().unwrap().iter().any(|ev| {
+            matches!(
+                ev,
+                JobEvent::LabelChosen { name, label, generated: true, warning: None, .. }
+                    if name == &started.session_id && label == "IPC Auto-Titel"
+            )
+        })
+    });
+    assert!(named, "JobEvent::LabelChosen für Live-Chat fehlt");
+    let completed = h.wait_until(Duration::from_secs(3), || {
+        h.live_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, LiveChatEvent::Completed { .. }))
+    });
+    assert!(completed, "LiveChatEvent::Completed fehlt");
+
+    let dto: Value = h
+        .invoke("get_job", json!({ "name": started.session_id }))
+        .unwrap();
+    assert_eq!(dto["label"], "IPC Auto-Titel");
+
+    // Retry ersetzt die letzte Runde mit neuer Antwort.
+    h.live_events.lock().unwrap().clear();
+    h.live_state.lock().unwrap().reply_text = Some("Neu generierte IPC-Antwort".to_string());
+    let retried: StartedLiveChatTurn = h
+        .invoke(
+            "retry_live_chat_turn",
+            json!({
+                "request": RetryLiveChatRequest {
+                    session_id: started.session_id.clone(),
+                    provider: Provider::Gemini,
+                    model: "gemini-4-neon".to_string(),
+                    system: "Kurz".to_string(),
+                    file_paths: Vec::new(),
+                    think: "medium".to_string(),
+                    max_out: 8192,
+                }
+            }),
+        )
+        .expect("retry_live_chat_turn sollte gelingen");
+    assert_eq!(retried.row_key, "prompt-1");
+
+    let retry_done = h.wait_until(Duration::from_secs(3), || {
+        h.live_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, LiveChatEvent::Completed { .. }))
+    });
+    assert!(retry_done, "Completed-Event nach Retry fehlt");
+
+    let updated: Value = h
+        .invoke("get_job", json!({ "name": started.session_id }))
+        .unwrap();
+    assert_eq!(updated["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["rows"][0]["text"], "Neu generierte IPC-Antwort");
+
+    // Ungültige Retry-Anfrage wird abgewiesen.
+    assert!(
+        h.invoke::<StartedLiveChatTurn>(
+            "retry_live_chat_turn",
+            json!({
+                "request": RetryLiveChatRequest {
+                    session_id: "live/fehlt".to_string(),
+                    provider: Provider::Gemini,
+                    model: "gemini-4-carbon".to_string(),
+                    system: String::new(),
+                    file_paths: Vec::new(),
+                    think: "Standard".to_string(),
+                    max_out: 4096,
+                }
+            }),
         )
         .is_err()
     );
