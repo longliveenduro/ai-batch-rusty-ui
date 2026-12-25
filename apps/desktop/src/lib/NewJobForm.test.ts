@@ -269,17 +269,32 @@ describe('NewJobForm', () => {
       expect.stringContaining('$OUTPUT_DIR'),
     );
     expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Kostenhinweis \(Container-Upload\)/)).not.toBeInTheDocument();
 
     await userEvent.setup().click(claudeCodeCheckbox);
     expect(screen.getByText(/oberster Ebene in \$OUTPUT_DIR/)).toBeInTheDocument();
+    expect(screen.getByText(/Kostenhinweis \(Container-Upload\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Sandbox-Analysedateien/)).toBeInTheDocument();
+
+    await rerender(
+      makeProps({
+        selectedProvider: 'claude',
+        currentProvider: readyClaude,
+        selectedFiles: ['/tmp/umsatz.xlsx'],
+        enableCodeExecution: true,
+      }),
+    );
+    expect(screen.getByText(/1 Analysedatei\(en\) für Sandbox-Upload erkannt:/)).toBeInTheDocument();
 
     await rerender(
       makeProps({
         selectedProvider: 'gemini',
+        selectedFiles: ['/tmp/umsatz.xlsx'],
         enableCodeExecution: true,
       }),
     );
     expect(screen.queryByText(/oberster Ebene in \$OUTPUT_DIR/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Kostenhinweis \(Container-Upload\)/)).not.toBeInTheDocument();
     expect(
       screen.getByRole('checkbox', { name: /Bilder erzeugen lassen/ }).closest('label'),
     ).not.toHaveAttribute('title');

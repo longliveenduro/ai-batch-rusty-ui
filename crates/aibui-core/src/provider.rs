@@ -158,12 +158,14 @@ pub struct ProviderSpec {
     pub supports_code_execution: bool,
     pub code_execution_label: Option<String>,
     pub code_execution_hint: Option<String>,
+    pub code_execution_cost_hint: Option<String>,
     pub max_output_tokens_batch: u32,
     pub max_output_tokens_background: Option<u32>,
     pub supported_file_kinds: Vec<FileKind>,
     pub excluded_extensions: Vec<String>,
     pub excluded_hint: Option<String>,
     pub files_hint: String,
+    pub files_hint_code_execution: Option<String>,
     pub batch_window: String,
     pub costs_note: Option<String>,
 }
@@ -172,105 +174,140 @@ pub struct ProviderSpec {
 pub const CLAUDE_OFFICE_EXTENSIONS: &[&str] =
     &[".docx", ".doc", ".odt", ".pptx", ".ppt", ".xlsx", ".xls"];
 
+/// Endungen, die bei aktivierter Claude-Code-Ausführung über `container_upload`
+/// in der Python-Sandbox ausgewertet werden (`pandas`, `openpyxl`, `xlrd`, `python-docx`, `python-pptx`).
+pub const CLAUDE_CONTAINER_UPLOAD_EXTENSIONS: &[&str] = &[
+    ".csv", ".tsv", ".xlsx", ".xls", ".json", ".xml", ".docx", ".pptx",
+];
+
+/// Office-Endungen aus [`CLAUDE_OFFICE_EXTENSIONS`], die bei Claude ausschließlich
+/// bei aktivierter Code-Ausführung über `container_upload` zulässig sind.
+pub const CLAUDE_CODE_EXECUTION_OFFICE_EXTENSIONS: &[&str] = &[".xlsx", ".xls", ".docx", ".pptx"];
+
+fn gemini_spec() -> ProviderSpec {
+    let provider = Provider::Gemini;
+    ProviderSpec {
+        provider,
+        display_name: provider.display_name().to_string(),
+        env_var_name: provider.env_var_name().to_string(),
+        supported_modes: vec![
+            ExecutionMode::Batch,
+            ExecutionMode::Background,
+            ExecutionMode::LiveChat,
+        ],
+        has_background: true,
+        batch_ready: true,
+        live_chat_ready: true,
+        supports_prompt_cache: false,
+        supports_code_execution: true,
+        code_execution_label: Some(
+            "Bilder erzeugen lassen (Code-Ausführung / Matplotlib)".to_string(),
+        ),
+        code_execution_hint: None,
+        code_execution_cost_hint: None,
+        max_output_tokens_batch: 32_768,
+        max_output_tokens_background: Some(1_048_576),
+        supported_file_kinds: vec![
+            FileKind::Document,
+            FileKind::Image,
+            FileKind::Audio,
+            FileKind::Video,
+        ],
+        excluded_extensions: vec![],
+        excluded_hint: None,
+        files_hint: "PDF, Office, Text, Bilder, Audio und Video.".to_string(),
+        files_hint_code_execution: None,
+        batch_window: "Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden".to_string(),
+        costs_note: Some(
+            "Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis.".to_string(),
+        ),
+    }
+}
+
+fn openai_spec() -> ProviderSpec {
+    let provider = Provider::OpenAi;
+    ProviderSpec {
+        provider,
+        display_name: provider.display_name().to_string(),
+        env_var_name: provider.env_var_name().to_string(),
+        supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
+        has_background: false,
+        batch_ready: false,
+        live_chat_ready: true,
+        supports_prompt_cache: false,
+        supports_code_execution: false,
+        code_execution_label: None,
+        code_execution_hint: None,
+        code_execution_cost_hint: None,
+        max_output_tokens_batch: 128_000,
+        max_output_tokens_background: None,
+        supported_file_kinds: vec![FileKind::Document, FileKind::Image],
+        excluded_extensions: vec![],
+        excluded_hint: None,
+        files_hint: "PDF, Office, Text und Bilder.".to_string(),
+        files_hint_code_execution: None,
+        batch_window: "Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden".to_string(),
+        costs_note: Some(
+            "Das Schreiben in den Cache, das OpenAI gesondert berechnet, ist nicht eingerechnet."
+                .to_string(),
+        ),
+    }
+}
+
+fn claude_spec() -> ProviderSpec {
+    let provider = Provider::Claude;
+    ProviderSpec {
+        provider,
+        display_name: provider.display_name().to_string(),
+        env_var_name: provider.env_var_name().to_string(),
+        supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
+        has_background: false,
+        batch_ready: false,
+        live_chat_ready: true,
+        supports_prompt_cache: true,
+        supports_code_execution: true,
+        code_execution_label: Some(
+            "Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)".to_string(),
+        ),
+        code_execution_hint: Some(
+            "Hinweis: Nur Dateien direkt auf oberster Ebene in $OUTPUT_DIR erscheinen als Download-Artefakt (bei Bedarf im Prompt angeben)."
+                .to_string(),
+        ),
+        code_execution_cost_hint: Some(
+            "Kostenhinweis (Container-Upload): Angehängte Analysedateien (.csv, .tsv, .xlsx, .xls, .json, .xml, .docx, .pptx) werden vorab in die Sandbox geladen und lösen laut Anthropic Container-Abrechnung (mind. 5 Min., außerhalb des Freikontingents 0,05 USD/h) auch dann aus, wenn Claude das Code-Werkzeug im Turn nicht aufruft."
+                .to_string(),
+        ),
+        max_output_tokens_batch: 128_000,
+        max_output_tokens_background: None,
+        supported_file_kinds: vec![FileKind::Document, FileKind::Image],
+        excluded_extensions: CLAUDE_OFFICE_EXTENSIONS
+            .iter()
+            .map(|ext| (*ext).to_string())
+            .collect(),
+        excluded_hint: Some(
+            "nur PDF, Text (auch CSV) und Bilder. Exportiere sie als PDF (Tabellen als CSV) oder nutze .docx/.pptx/.xlsx/.xls mit aktivierter Code-Ausführung."
+                .to_string(),
+        ),
+        files_hint: "PDF, Text (auch CSV) und Bilder.".to_string(),
+        files_hint_code_execution: Some(
+            "PDF, Text, Bilder sowie Sandbox-Analysedateien (.csv, .tsv, .xlsx, .xls, .json, .xml, .docx, .pptx)."
+                .to_string(),
+        ),
+        batch_window: "Ergebnis meist innerhalb einer Stunde, spätestens nach 24 Stunden"
+            .to_string(),
+        costs_note: Some(
+            "Cache-Schreiben ist eingerechnet (1h: 2×, 5m: 1,25×). Sandbox-Containerzeit (auch bei vorab geladenen Analysedateien ohne Tool-Aufruf) steht nicht in der Schätzung."
+                .to_string(),
+        ),
+    }
+}
+
 /// Liefert die statische Beschreibung eines Anbieters.
 pub fn provider_spec(provider: Provider) -> ProviderSpec {
     match provider {
-        Provider::Gemini => ProviderSpec {
-            provider,
-            display_name: provider.display_name().to_string(),
-            env_var_name: provider.env_var_name().to_string(),
-            supported_modes: vec![
-                ExecutionMode::Batch,
-                ExecutionMode::Background,
-                ExecutionMode::LiveChat,
-            ],
-            has_background: true,
-            batch_ready: true,
-            live_chat_ready: true,
-            supports_prompt_cache: false,
-            supports_code_execution: true,
-            code_execution_label: Some(
-                "Bilder erzeugen lassen (Code-Ausführung / Matplotlib)".to_string(),
-            ),
-            code_execution_hint: None,
-            max_output_tokens_batch: 32_768,
-            max_output_tokens_background: Some(1_048_576),
-            supported_file_kinds: vec![
-                FileKind::Document,
-                FileKind::Image,
-                FileKind::Audio,
-                FileKind::Video,
-            ],
-            excluded_extensions: vec![],
-            excluded_hint: None,
-            files_hint: "PDF, Office, Text, Bilder, Audio und Video.".to_string(),
-            batch_window: "Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden"
-                .to_string(),
-            costs_note: Some(
-                "Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis.".to_string(),
-            ),
-        },
-        Provider::OpenAi => ProviderSpec {
-            provider,
-            display_name: provider.display_name().to_string(),
-            env_var_name: provider.env_var_name().to_string(),
-            supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
-            has_background: false,
-            batch_ready: false,
-            live_chat_ready: true,
-            supports_prompt_cache: false,
-            supports_code_execution: false,
-            code_execution_label: None,
-            code_execution_hint: None,
-            max_output_tokens_batch: 128_000,
-            max_output_tokens_background: None,
-            supported_file_kinds: vec![FileKind::Document, FileKind::Image],
-            excluded_extensions: vec![],
-            excluded_hint: None,
-            files_hint: "PDF, Office, Text und Bilder.".to_string(),
-            batch_window: "Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden"
-                .to_string(),
-            costs_note: Some(
-                "Das Schreiben in den Cache, das OpenAI gesondert berechnet, ist nicht eingerechnet."
-                    .to_string(),
-            ),
-        },
-        Provider::Claude => ProviderSpec {
-            provider,
-            display_name: provider.display_name().to_string(),
-            env_var_name: provider.env_var_name().to_string(),
-            supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
-            has_background: false,
-            batch_ready: false,
-            live_chat_ready: true,
-            supports_prompt_cache: true,
-            supports_code_execution: true,
-            code_execution_label: Some(
-                "Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)".to_string(),
-            ),
-            code_execution_hint: Some(
-                "Hinweis: Nur Dateien direkt auf oberster Ebene in $OUTPUT_DIR erscheinen als Download-Artefakt (bei Bedarf im Prompt angeben)."
-                    .to_string(),
-            ),
-            max_output_tokens_batch: 128_000,
-            max_output_tokens_background: None,
-            supported_file_kinds: vec![FileKind::Document, FileKind::Image],
-            excluded_extensions: CLAUDE_OFFICE_EXTENSIONS
-                .iter()
-                .map(|ext| (*ext).to_string())
-                .collect(),
-            excluded_hint: Some(
-                "nur PDF, Text (auch CSV) und Bilder. Exportiere sie als PDF (Tabellen als CSV)."
-                    .to_string(),
-            ),
-            files_hint: "PDF, Text (auch CSV) und Bilder.".to_string(),
-            batch_window: "Ergebnis meist innerhalb einer Stunde, spätestens nach 24 Stunden"
-                .to_string(),
-            costs_note: Some(
-                "Cache-Schreiben ist eingerechnet (1h: 2×, 5m: 1,25×). Sandbox-Rechenzeit steht nicht in der Schätzung."
-                    .to_string(),
-            ),
-        },
+        Provider::Gemini => gemini_spec(),
+        Provider::OpenAi => openai_spec(),
+        Provider::Claude => claude_spec(),
     }
 }
 
@@ -346,13 +383,31 @@ const FILE_TYPES: &[(&str, FileKind, &str)] = &[
     (".3gp", FileKind::Video, "video/3gpp"),
 ];
 
-/// Dateiendung -> (Art, MIME-Typ) exakt nach `ai-batch-ui/src/aibui/files.py`.
-pub fn classify_file(filename: &str) -> Result<(FileKind, &'static str), CoreError> {
-    let ext = Path::new(filename)
+fn file_extension(filename: &str) -> String {
+    Path::new(filename)
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| format!(".{}", s.to_ascii_lowercase()))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// `true`, wenn der Dateiname bei aktivierter Claude-Code-Ausführung über `container_upload`
+/// in die Sandbox geladen werden soll.
+pub fn is_claude_container_upload_file(filename: &str) -> bool {
+    let ext = file_extension(filename);
+    CLAUDE_CONTAINER_UPLOAD_EXTENSIONS.contains(&ext.as_str())
+}
+
+/// `true`, wenn der Dateiname bei Claude ausschließlich mit aktivierter Code-Ausführung
+/// über `container_upload` zulässig ist (`.xlsx`, `.xls`, `.docx`, `.pptx`).
+pub fn is_claude_code_execution_only_file(filename: &str) -> bool {
+    let ext = file_extension(filename);
+    CLAUDE_CODE_EXECUTION_OFFICE_EXTENSIONS.contains(&ext.as_str())
+}
+
+/// Dateiendung -> (Art, MIME-Typ) exakt nach `ai-batch-ui/src/aibui/files.py`.
+pub fn classify_file(filename: &str) -> Result<(FileKind, &'static str), CoreError> {
+    let ext = file_extension(filename);
 
     if ext.is_empty() {
         return Err(CoreError::Validation(format!(
@@ -371,56 +426,83 @@ pub fn classify_file(filename: &str) -> Result<(FileKind, &'static str), CoreErr
         })
 }
 
-/// Prüft eine Liste von Dateinamen für den gewählten Anbieter.
+fn validate_unsupported_kind(provider: Provider, name: &str, kind: FileKind) -> String {
+    let accepted = Provider::ALL
+        .into_iter()
+        .filter(|p| provider_spec(*p).supported_file_kinds.contains(&kind))
+        .map(Provider::display_name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "„{name}“: {} nimmt {} nicht an, nur {accepted}.",
+        provider.display_name(),
+        kind.label_de()
+    )
+}
+
+fn validate_excluded_extension(
+    spec: &ProviderSpec,
+    name: &str,
+    ext: &str,
+    enable_code_execution: bool,
+) -> Option<String> {
+    if !spec.excluded_extensions.contains(&ext.to_string()) {
+        return None;
+    }
+    let is_code_exec_office =
+        spec.provider == Provider::Claude && CLAUDE_CODE_EXECUTION_OFFICE_EXTENSIONS.contains(&ext);
+    if is_code_exec_office {
+        return (!enable_code_execution).then(|| {
+            format!(
+                "„{name}“: {ext}-Dateien nimmt Claude ohne Code-Ausführung nicht an. Aktiviere „Dateien erzeugen lassen (Code-Ausführung)“ für die Sandbox-Auswertung oder exportiere als PDF bzw. CSV."
+            )
+        });
+    }
+    let hint = spec
+        .excluded_hint
+        .as_deref()
+        .unwrap_or("dieser Dateityp wird vom Anbieter abgelehnt.");
+    Some(format!(
+        "„{name}“: {ext}-Dateien nimmt {} nicht an, {hint}",
+        spec.provider.display_name()
+    ))
+}
+
+fn validate_single_file(
+    spec: &ProviderSpec,
+    name: &str,
+    enable_code_execution: bool,
+) -> Option<String> {
+    let (kind, _mime) = match classify_file(name) {
+        Ok(info) => info,
+        Err(err) => return Some(err.to_string()),
+    };
+    if !spec.supported_file_kinds.contains(&kind) {
+        return Some(validate_unsupported_kind(spec.provider, name, kind));
+    }
+    let ext = file_extension(name);
+    validate_excluded_extension(spec, name, &ext, enable_code_execution)
+}
+
+/// Prüft eine Liste von Dateinamen für den gewählten Anbieter (ohne aktivierte Code-Ausführung).
 ///
 /// Gibt eine Liste verständlicher deutscher Fehlermeldungen zurück (leer = alles zulässig).
 pub fn validate_files_for_provider(provider: Provider, filenames: &[String]) -> Vec<String> {
+    validate_files_for_provider_with_options(provider, filenames, false)
+}
+
+/// Prüft eine Liste von Dateinamen für den gewählten Anbieter unter Berücksichtigung
+/// von `enable_code_execution` (erlaubt bei Claude `.xlsx`/`.xls`/`.docx`/`.pptx` in der Sandbox).
+pub fn validate_files_for_provider_with_options(
+    provider: Provider,
+    filenames: &[String],
+    enable_code_execution: bool,
+) -> Vec<String> {
     let spec = provider_spec(provider);
-    let mut problems = Vec::new();
-
-    for name in filenames {
-        let (kind, _mime) = match classify_file(name) {
-            Ok(info) => info,
-            Err(err) => {
-                problems.push(err.to_string());
-                continue;
-            }
-        };
-
-        if !spec.supported_file_kinds.contains(&kind) {
-            let accepted = Provider::ALL
-                .into_iter()
-                .filter(|p| provider_spec(*p).supported_file_kinds.contains(&kind))
-                .map(Provider::display_name)
-                .collect::<Vec<_>>()
-                .join(", ");
-            problems.push(format!(
-                "„{name}“: {} nimmt {} nicht an, nur {accepted}.",
-                provider.display_name(),
-                kind.label_de()
-            ));
-            continue;
-        }
-
-        let ext = Path::new(name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| format!(".{}", s.to_ascii_lowercase()))
-            .unwrap_or_default();
-
-        if spec.excluded_extensions.contains(&ext) {
-            let hint = spec
-                .excluded_hint
-                .as_deref()
-                .unwrap_or("dieser Dateityp wird vom Anbieter abgelehnt.");
-            problems.push(format!(
-                "„{name}“: {ext}-Dateien nimmt {} nicht an, {hint}",
-                provider.display_name()
-            ));
-        }
-    }
-
-    problems
+    filenames
+        .iter()
+        .filter_map(|name| validate_single_file(&spec, name, enable_code_execution))
+        .collect()
 }
 
 /// Referenz auf eine beim Anbieter hochgeladene Eingabedatei.
@@ -681,19 +763,103 @@ mod tests {
 
     #[test]
     fn only_claude_exposes_output_dir_code_execution_hint() {
-        let claude_hint = provider_spec(Provider::Claude)
+        let claude = provider_spec(Provider::Claude);
+        let claude_hint = claude
             .code_execution_hint
             .expect("Claude benötigt den $OUTPUT_DIR-Hinweis");
         assert!(claude_hint.contains("$OUTPUT_DIR"));
+        let cost_hint = claude
+            .code_execution_cost_hint
+            .expect("Claude benötigt den Container-Kostenhinweis");
+        assert!(cost_hint.contains("0,05 USD/h"));
+        assert!(cost_hint.contains("nicht aufruft"));
         assert!(
-            provider_spec(Provider::Gemini)
-                .code_execution_hint
-                .is_none()
+            claude
+                .files_hint_code_execution
+                .as_deref()
+                .is_some_and(|h| h.contains(".xlsx") && h.contains(".docx") && h.contains(".pptx"))
         );
         assert!(
-            provider_spec(Provider::OpenAi)
-                .code_execution_hint
-                .is_none()
+            claude
+                .costs_note
+                .as_deref()
+                .is_some_and(|n| n.contains("Containerzeit"))
         );
+
+        for other in [Provider::Gemini, Provider::OpenAi] {
+            let spec = provider_spec(other);
+            assert!(spec.code_execution_hint.is_none());
+            assert!(spec.code_execution_cost_hint.is_none());
+            assert!(spec.files_hint_code_execution.is_none());
+        }
+    }
+
+    #[test]
+    fn claude_validation_handles_container_upload_and_modern_office_by_flag() {
+        let modern_and_data = vec![
+            "daten.csv".to_string(),
+            "werte.tsv".to_string(),
+            "umsatz.xlsx".to_string(),
+            "alt.xls".to_string(),
+            "payload.json".to_string(),
+            "schema.xml".to_string(),
+            "bericht.docx".to_string(),
+            "folien.pptx".to_string(),
+            "dok.pdf".to_string(),
+            "grafik.png".to_string(),
+        ];
+
+        assert!(
+            validate_files_for_provider_with_options(Provider::Claude, &modern_and_data, true)
+                .is_empty()
+        );
+
+        let without_code =
+            validate_files_for_provider_with_options(Provider::Claude, &modern_and_data, false);
+        assert_eq!(without_code.len(), 4);
+        assert!(
+            without_code
+                .iter()
+                .all(|msg| msg.contains("Code-Ausführung"))
+        );
+        assert!(without_code[0].contains("umsatz.xlsx"));
+        assert!(without_code[1].contains("alt.xls"));
+        assert!(without_code[2].contains("bericht.docx"));
+        assert!(without_code[3].contains("folien.pptx"));
+
+        let legacy_office = vec![
+            "alt.doc".to_string(),
+            "alt.odt".to_string(),
+            "alt.ppt".to_string(),
+            "ton.mp3".to_string(),
+        ];
+        assert_eq!(
+            validate_files_for_provider_with_options(Provider::Claude, &legacy_office, true).len(),
+            4
+        );
+        assert_eq!(
+            validate_files_for_provider_with_options(Provider::Claude, &legacy_office, false).len(),
+            4
+        );
+    }
+
+    #[test]
+    fn classifies_claude_container_upload_and_code_execution_only_extensions() {
+        for name in [
+            "a.csv", "B.TSV", "c.xlsx", "D.XLS", "e.json", "f.xml", "g.DOCX", "h.pptx",
+        ] {
+            assert!(is_claude_container_upload_file(name), "erwartet: {name}");
+        }
+        for name in [
+            "a.pdf", "b.png", "c.txt", "d.md", "e.py", "f.doc", "g.odt", "ohne",
+        ] {
+            assert!(!is_claude_container_upload_file(name), "unerwartet: {name}");
+        }
+        for name in ["a.xlsx", "b.xls", "c.docx", "d.pptx"] {
+            assert!(is_claude_code_execution_only_file(name));
+        }
+        for name in ["a.csv", "b.json", "c.pdf", "d.doc", "e.ppt", "f.odt"] {
+            assert!(!is_claude_code_execution_only_file(name));
+        }
     }
 }

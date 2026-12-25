@@ -15,7 +15,8 @@ use aibui_core::{
     ModelPricingOverview, NAME_SOURCE_CHARS, NAME_THINK_LEVELS, POLL_INTERVAL, PRICES_AS_OF,
     PriceBook, Provider, ProviderSpec, RowFile, SecretStore, SharedJobStoreCache,
     SystemSecretStore, TokenUsage, estimate_run_cost, file_stem, finish_notice,
-    model_pricing_overview, provider_specs, read_price_file, validate_files_for_provider,
+    model_pricing_overview, provider_specs, read_price_file,
+    validate_files_for_provider_with_options,
 };
 use jiff::ZonedDateTime;
 use serde::Serialize;
@@ -211,8 +212,12 @@ fn model_pricing(
 }
 
 #[tauri::command]
-fn validate_files(provider: Provider, filenames: Vec<String>) -> Vec<String> {
-    validate_files_for_provider(provider, &filenames)
+fn validate_files(
+    provider: Provider,
+    filenames: Vec<String>,
+    code_execution: Option<bool>,
+) -> Vec<String> {
+    validate_files_for_provider_with_options(provider, &filenames, code_execution.unwrap_or(false))
 }
 
 pub(crate) fn job_to_dto(prices: &PriceBook, job: JobEntry) -> JobEntryDto {

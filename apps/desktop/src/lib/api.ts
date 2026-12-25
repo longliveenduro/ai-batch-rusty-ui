@@ -35,9 +35,11 @@ export interface ProviderSpec {
   supports_code_execution: boolean;
   code_execution_label: string | null;
   code_execution_hint: string | null;
+  code_execution_cost_hint: string | null;
   max_output_tokens_batch: number;
   max_output_tokens_background: number | null;
   files_hint: string;
+  files_hint_code_execution: string | null;
   batch_window: string;
   costs_note: string | null;
 }
@@ -286,9 +288,11 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supports_code_execution: true,
     code_execution_label: 'Bilder erzeugen lassen (Code-Ausführung / Matplotlib)',
     code_execution_hint: null,
+    code_execution_cost_hint: null,
     max_output_tokens_batch: 32768,
     max_output_tokens_background: 1048576,
     files_hint: 'PDF, Office, Text, Bilder, Audio und Video.',
+    files_hint_code_execution: null,
     batch_window: 'Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden',
     costs_note: 'Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis.',
   },
@@ -304,9 +308,11 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     supports_code_execution: false,
     code_execution_label: null,
     code_execution_hint: null,
+    code_execution_cost_hint: null,
     max_output_tokens_batch: 128000,
     max_output_tokens_background: null,
     files_hint: 'PDF, Office, Text und Bilder.',
+    files_hint_code_execution: null,
     batch_window: 'Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden',
     costs_note: 'Das Schreiben in den Cache ist nicht eingerechnet.',
   },
@@ -323,11 +329,16 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     code_execution_label: 'Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)',
     code_execution_hint:
       'Hinweis: Nur Dateien direkt auf oberster Ebene in $OUTPUT_DIR erscheinen als Download-Artefakt (bei Bedarf im Prompt angeben).',
+    code_execution_cost_hint:
+      'Kostenhinweis (Container-Upload): Angehängte Analysedateien (.csv, .tsv, .xlsx, .xls, .json, .xml, .docx, .pptx) werden vorab in die Sandbox geladen und lösen laut Anthropic Container-Abrechnung (mind. 5 Min., außerhalb des Freikontingents 0,05 USD/h) auch dann aus, wenn Claude das Code-Werkzeug im Turn nicht aufruft.',
     max_output_tokens_batch: 128000,
     max_output_tokens_background: null,
     files_hint: 'PDF, Text (auch CSV) und Bilder.',
+    files_hint_code_execution:
+      'PDF, Text, Bilder sowie Sandbox-Analysedateien (.csv, .tsv, .xlsx, .xls, .json, .xml, .docx, .pptx).',
     batch_window: 'Ergebnis meist innerhalb einer Stunde, spätestens nach 24 Stunden',
-    costs_note: 'Cache-Schreiben ist eingerechnet (1h: 2×, 5m: 1,25×).',
+    costs_note:
+      'Cache-Schreiben ist eingerechnet (1h: 2×, 5m: 1,25×). Sandbox-Containerzeit (auch bei vorab geladenen Analysedateien ohne Tool-Aufruf) steht nicht in der Schätzung.',
   },
 ];
 
@@ -478,13 +489,64 @@ export async function getModelPricing(
   };
 }
 
-function validateMockFilename(provider: ProviderId, name: string): string | null {
-  const ext = name.includes('.') ? '.' + name.split('.').pop()!.toLowerCase() : '';
+const CLAUDE_CONTAINER_UPLOAD_EXTENSIONS = new Set([
+  '.csv',
+  '.tsv',
+  '.xlsx',
+  '.xls',
+  '.json',
+  '.xml',
+  '.docx',
+  '.pptx',
+]);
+const CLAUDE_CODE_EXECUTION_OFFICE_EXTENSIONS = new Set(['.xlsx', '.xls', '.docx', '.pptx']);
+const CLAUDE_ALWAYS_EXCLUDED_OFFICE_EXTENSIONS = new Set(['.doc', '.odt', '.ppt']);
+
+function fileExtensionOf(pathOrName: string): string {
+  const parts = pathOrName.split(/[\\/]/);
+  const leaf = parts[parts.length - 1];
+  const dot = leaf.lastIndexOf('.');
+  return dot > 0 ? leaf.slice(dot).toLowerCase() : '';
+}
+
+export function isClaudeContainerUploadFile(pathOrName: string): boolean {
+  return CLAUDE_CONTAINER_UPLOAD_EXTENSIONS.has(fileExtensionOf(pathOrName));
+}
+
+export function activeFilesHint(
+  provider: ProviderSpec | null,
+  enableCodeExecution: boolean,
+): string {
+  if (!provider) return '';
+  if (enableCodeExecution) return provider.files_hint_code_execution ?? provider.files_hint;
+  return provider.files_hint;
+}
+
+function validateMockClaudeExtension(
+  name: string,
+  ext: string,
+  codeExecution: boolean,
+): string | null {
+  if (CLAUDE_ALWAYS_EXCLUDED_OFFICE_EXTENSIONS.has(ext)) {
+    return `„${name}“: ${ext}-Dateien nimmt Claude nicht an (Browser-Vorschau).`;
+  }
+  if (codeExecution) return null;
+  return CLAUDE_CODE_EXECUTION_OFFICE_EXTENSIONS.has(ext)
+    ? `„${name}“: ${ext}-Dateien nimmt Claude ohne Code-Ausführung nicht an (Browser-Vorschau).`
+    : null;
+}
+
+function validateMockFilename(
+  provider: ProviderId,
+  name: string,
+  codeExecution: boolean,
+): string | null {
+  const ext = fileExtensionOf(name);
   if (!ext) {
     return `„${name}“: Ohne Endung lässt sich der Dateityp nicht erkennen.`;
   }
-  if (provider === 'claude' && ['.docx', '.xlsx', '.pptx'].includes(ext)) {
-    return `„${name}“: ${ext}-Dateien nimmt Claude nicht an (Browser-Vorschau).`;
+  if (provider === 'claude') {
+    return validateMockClaudeExtension(name, ext, codeExecution);
   }
   if (provider !== 'gemini' && ['.mp3', '.wav', '.mp4'].includes(ext)) {
     return `„${name}“: Audio/Video nimmt ${provider} nicht an (Browser-Vorschau).`;
@@ -492,14 +554,22 @@ function validateMockFilename(provider: ProviderId, name: string): string | null
   return null;
 }
 
-export async function validateFiles(provider: ProviderId, filenames: string[]): Promise<string[]> {
-  if (isTauriRuntime()) return invoke<string[]>('validate_files', { provider, filenames });
-  const problems: string[] = [];
-  for (const name of filenames) {
-    const problem = validateMockFilename(provider, name);
-    if (problem) problems.push(problem);
+export async function validateFiles(
+  provider: ProviderId,
+  filenames: string[],
+  codeExecution?: boolean,
+): Promise<string[]> {
+  const allowCodeOffice = Boolean(codeExecution);
+  if (isTauriRuntime()) {
+    return invoke<string[]>('validate_files', {
+      provider,
+      filenames,
+      codeExecution: allowCodeOffice,
+    });
   }
-  return problems;
+  return filenames
+    .map((name) => validateMockFilename(provider, name, allowCodeOffice))
+    .filter((msg): msg is string => msg !== null);
 }
 
 export async function listJobs(search?: string): Promise<JobEntry[]> {

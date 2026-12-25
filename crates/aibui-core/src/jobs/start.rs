@@ -13,7 +13,7 @@ use crate::naming::{
     AutoNameConfig, default_label, normalize_label_input, resolve_auto_name_config,
 };
 use crate::provider::{
-    ExecutionMode, Provider, ProviderSpec, provider_spec, validate_files_for_provider,
+    ExecutionMode, Provider, ProviderSpec, provider_spec, validate_files_for_provider_with_options,
 };
 use crate::records::{JobEntry, JobStatus, keyed_prompts};
 use crate::talk::{TALK_NEW, split_prompts, unfinished_conversations};
@@ -116,6 +116,7 @@ fn validate_prompts(prompts_text: &str) -> Result<Vec<String>, CoreError> {
 pub(crate) fn prepare_files(
     provider: Provider,
     raw_paths: &[String],
+    enable_code_execution: bool,
 ) -> Result<(Vec<String>, Vec<String>), CoreError> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
@@ -141,7 +142,8 @@ pub(crate) fn prepare_files(
         paths.push(trimmed.to_string());
     }
 
-    let problems = validate_files_for_provider(provider, &names);
+    let problems =
+        validate_files_for_provider_with_options(provider, &names, enable_code_execution);
     if !problems.is_empty() {
         return Err(CoreError::Validation(problems.join("\n")));
     }
@@ -154,6 +156,24 @@ fn resolve_label(typed: &str, provider: Provider, mode: ExecutionMode) -> (Strin
         (default_label(provider, mode, &ZonedDateTime::now()), false)
     } else {
         (cleaned, true)
+    }
+}
+
+fn validate_max_out(max_out: u32, cap: u32) -> Result<(), CoreError> {
+    if max_out == 0 || max_out > cap {
+        return Err(CoreError::Validation(format!(
+            "Max. Ausgabe-Token muss zwischen 1 und {cap} liegen."
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_think(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "Standard".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -170,19 +190,12 @@ pub fn prepare_start(req: StartJobRequest) -> Result<PreparedStart, CoreError> {
     }
 
     let cap = max_output_cap(&spec, req.mode);
-    if req.max_out == 0 || req.max_out > cap {
-        return Err(CoreError::Validation(format!(
-            "Max. Ausgabe-Token muss zwischen 1 und {cap} liegen."
-        )));
-    }
+    validate_max_out(req.max_out, cap)?;
 
     let prompts = validate_prompts(&req.prompts_text)?;
-    let (files, file_paths) = prepare_files(req.provider, &req.file_paths)?;
-    let think = if req.think.trim().is_empty() {
-        "Standard".to_string()
-    } else {
-        req.think.trim().to_string()
-    };
+    let code_active = spec.supports_code_execution && req.code;
+    let (files, file_paths) = prepare_files(req.provider, &req.file_paths, code_active)?;
+    let think = normalize_think(&req.think);
 
     let (label, label_was_typed) = resolve_label(&req.label, req.provider, req.mode);
     let name_config = resolve_auto_name_config(&req.name_model, &req.name_think);

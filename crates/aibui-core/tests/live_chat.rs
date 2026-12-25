@@ -1664,7 +1664,13 @@ async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_
 
     assert!(
         provider
-            .upload_file("tabelle.docx", b"docx", "application/octet-stream")
+            .upload_file("alt.doc", b"doc", "application/octet-stream")
+            .await
+            .is_err()
+    );
+    assert!(
+        provider
+            .upload_file("alt.odt", b"odt", "application/octet-stream")
             .await
             .is_err()
     );
@@ -3659,4 +3665,344 @@ async fn claude_http_200_unavailable_container_resets_retries_or_clears_echoed_d
     let b2: Value = serde_json::from_str(&reqs[1].body).unwrap();
     assert_eq!(b1["container"], "container_01dead");
     assert!(b2.get("container").is_none());
+}
+
+fn claude_container_upload_mock_responses() -> Vec<(u16, &'static str, String)> {
+    let ok_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-5-5\",\"usage\":{\"input_tokens\":40}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"cntr_cu_1\",\"expires_at\":\"2026-12-25T21:00:00Z\"}},\"usage\":{\"output_tokens\":2}}\n\n",
+    );
+    vec![
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_pdf" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_csv" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_json" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_xlsx" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_xls" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_docx" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_pptx" }).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_png" }).to_string(),
+        ),
+        (200, "text/event-stream", ok_sse.to_string()),
+        (200, "text/event-stream", ok_sse.to_string()),
+        (200, "text/event-stream", ok_sse.to_string()),
+    ]
+}
+
+fn assert_multipart_mime(req: &CapturedRequest, expected_name: &str, expected_mime: &str) {
+    assert!(
+        req.body.contains(&format!("filename=\"{expected_name}\"")),
+        "Erwarteter Dateiname {expected_name} fehlt in:\n{}",
+        req.body
+    );
+    assert!(
+        req.body
+            .contains(&format!("Content-Type: {expected_mime}\r\n")),
+        "Erwarteter MIME-Typ {expected_mime} für {expected_name} fehlt in:\n{}",
+        req.body
+    );
+}
+
+async fn upload_container_test_files(provider: &ClaudeLiveChatProvider) -> Vec<UploadedFile> {
+    let specs: &[(&str, &[u8], &str)] = &[
+        ("bericht.pdf", b"%PDF-cu", "application/pdf"),
+        ("daten.csv", b"a,b\n1,2", "text/csv"),
+        ("daten.json", b"{\"k\":1}", "text/plain"),
+        ("umsatz.xlsx", b"PK-xlsx", "application/octet-stream"),
+        ("alt.xls", b"XLS", "application/octet-stream"),
+        ("bericht.docx", b"PK-docx", "application/octet-stream"),
+        ("folien.pptx", b"PK-pptx", "application/octet-stream"),
+        ("bild.png", b"\x89PNG-cu", "image/png"),
+    ];
+    let mut out = Vec::with_capacity(specs.len());
+    for (name, bytes, mime) in specs {
+        out.push(provider.upload_file(name, bytes, mime).await.unwrap());
+    }
+    out
+}
+
+fn make_cu_request(
+    files: Vec<UploadedFile>,
+    messages: Vec<LiveChatMessage>,
+    enable_prompt_cache: bool,
+    enable_code_execution: bool,
+    container_id: Option<String>,
+) -> LiveChatRequest {
+    LiveChatRequest {
+        model: "claude-sonnet-5-5".to_string(),
+        system: if enable_code_execution {
+            "Analysiere".to_string()
+        } else {
+            String::new()
+        },
+        files,
+        messages,
+        thinking_effort: None,
+        max_output_tokens: 1024,
+        enable_prompt_cache,
+        enable_code_execution,
+        artifact_entry: None,
+        artifact_row_key: None,
+        container_id,
+    }
+}
+
+fn assert_cu_multipart_uploads(reqs: &[CapturedRequest]) {
+    let expected = [
+        ("bericht.pdf", "application/pdf"),
+        ("daten.csv", "text/plain"),
+        ("daten.json", "text/plain"),
+        (
+            "umsatz.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        ("alt.xls", "application/vnd.ms-excel"),
+        (
+            "bericht.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        (
+            "folien.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        ("bild.png", "image/png"),
+    ];
+    for (idx, (name, mime)) in expected.iter().enumerate() {
+        assert_multipart_mime(&reqs[idx], name, mime);
+    }
+}
+
+fn assert_cu_prefix_body(body: &Value) {
+    let content = body["messages"][0]["content"].as_array().unwrap();
+    let expected = json!([
+        { "type": "document", "source": { "type": "file", "file_id": "file_pdf" } },
+        { "type": "container_upload", "file_id": "file_csv" },
+        { "type": "image", "source": { "type": "file", "file_id": "file_png" } },
+        { "type": "container_upload", "file_id": "file_xlsx" },
+        {
+            "type": "container_upload",
+            "file_id": "file_pptx",
+            "cache_control": { "type": "ephemeral", "ttl": CLAUDE_CACHE_TTL }
+        },
+        { "type": "text", "text": "Runde 1" }
+    ]);
+    assert_eq!(Value::Array(content.clone()), expected);
+}
+
+fn assert_cu_uploads_and_bodies(reqs: &[CapturedRequest]) {
+    assert_eq!(reqs.len(), 11);
+    assert_cu_multipart_uploads(reqs);
+
+    let body1: Value = serde_json::from_str(&reqs[8].body).unwrap();
+    assert_cu_prefix_body(&body1);
+
+    let body2: Value = serde_json::from_str(&reqs[9].body).unwrap();
+    assert_eq!(body2["container"], "cntr_cu_1");
+    assert_eq!(body2["messages"][0], body1["messages"][0]);
+
+    let body3: Value = serde_json::from_str(&reqs[10].body).unwrap();
+    assert!(body3.get("tools").is_none());
+    let types: Vec<&str> = body3["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["type"].as_str())
+        .collect();
+    assert_eq!(
+        types,
+        vec!["document", "document", "document", "image", "text"]
+    );
+}
+
+#[tokio::test]
+async fn claude_container_upload_blocks_mimes_cache_prefix_and_validation() {
+    let (base_url, captured) = spawn_mock_server(claude_container_upload_mock_responses()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = make_claude_mock_provider("cl-cu-key", base_url, dir.path());
+
+    for bad in ["alt.doc", "alt.odt", "alt.ppt"] {
+        assert!(
+            provider
+                .upload_file(bad, b"bytes", "application/octet-stream")
+                .await
+                .is_err(),
+            "{bad} muss abgelehnt werden"
+        );
+    }
+
+    let uploaded = upload_container_test_files(&provider).await;
+    let user_msg = |text: &str| LiveChatMessage {
+        role: LiveChatRole::User,
+        text: text.to_string(),
+    };
+
+    // Ohne Code-Ausführung müssen moderne Office-Dateien vor jedem HTTP-Call scheitern.
+    for office in &uploaded[3..7] {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let req = make_cu_request(
+            vec![office.clone()],
+            vec![user_msg("Lies Datei")],
+            false,
+            false,
+            None,
+        );
+        let err = provider.send_message_stream(req, tx).await.unwrap_err();
+        assert!(matches!(err, CoreError::Validation(_)));
+    }
+    assert_eq!(captured.lock().unwrap().len(), 8);
+
+    // Mit Code-Ausführung + 1h-Cache: stabile Prefix-Reihenfolge & container_upload.
+    let mixed = vec![
+        uploaded[0].clone(),
+        uploaded[1].clone(),
+        uploaded[7].clone(),
+        uploaded[3].clone(),
+        uploaded[6].clone(),
+    ];
+    let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+    let req1 = make_cu_request(mixed.clone(), vec![user_msg("Runde 1")], true, true, None);
+    provider.send_message_stream(req1, tx1).await.unwrap();
+
+    // Multi-Turn mit container_id behält identischen messages[0]-Prefix.
+    let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+    let req2 = make_cu_request(
+        mixed,
+        vec![
+            user_msg("Runde 1"),
+            LiveChatMessage {
+                role: LiveChatRole::Assistant,
+                text: "OK".to_string(),
+            },
+            user_msg("Runde 2"),
+        ],
+        true,
+        true,
+        Some("cntr_cu_1".to_string()),
+    );
+    provider.send_message_stream(req2, tx2).await.unwrap();
+
+    // Ohne Code-Ausführung bleiben PDF, CSV, JSON und Bild unverändert document/image.
+    let (tx3, _rx3) = tokio::sync::mpsc::unbounded_channel();
+    let req3 = make_cu_request(
+        vec![
+            uploaded[0].clone(),
+            uploaded[1].clone(),
+            uploaded[2].clone(),
+            uploaded[7].clone(),
+        ],
+        vec![user_msg("Ohne Code")],
+        false,
+        false,
+        None,
+    );
+    provider.send_message_stream(req3, tx3).await.unwrap();
+
+    assert_cu_uploads_and_bodies(&captured.lock().unwrap());
+}
+
+#[tokio::test]
+async fn claude_runner_validates_modern_office_against_code_execution_flag() {
+    let HarnessBundle { runner, .. } = {
+        let dir = tempfile::tempdir().unwrap();
+        let sse = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n";
+        let (base_url, _) = spawn_mock_server(vec![
+            (
+                200,
+                "application/json",
+                json!({ "id": "f_xlsx" }).to_string(),
+            ),
+            (
+                200,
+                "application/json",
+                json!({ "id": "f_docx" }).to_string(),
+            ),
+            (200, "text/event-stream", sse.to_string()),
+            (200, "text/event-stream", sse.to_string()),
+        ])
+        .await;
+        let provider = make_claude_mock_provider("cl-run-key", base_url, dir.path());
+        let (runner, store) = make_runner_with_provider(provider, dir.path());
+        HarnessBundle {
+            _dir: dir,
+            runner,
+            store,
+        }
+    };
+
+    let files_dir = tempfile::tempdir().unwrap();
+    let xlsx = files_dir.path().join("umsatz.xlsx");
+    let docx = files_dir.path().join("bericht.docx");
+    let doc = files_dir.path().join("alt.doc");
+    let csv = files_dir.path().join("daten.csv");
+    std::fs::write(&xlsx, b"xlsx").unwrap();
+    std::fs::write(&docx, b"docx").unwrap();
+    std::fs::write(&doc, b"doc").unwrap();
+    std::fs::write(&csv, b"a,b\n1,2").unwrap();
+
+    // code=false lehnt .xlsx/.docx ab, akzeptiert aber .csv
+    let mut r_off = simple_claude_req(None, false, "Prüfen");
+    r_off.file_paths = vec![xlsx.display().to_string(), docx.display().to_string()];
+    let err_off = runner.start_turn(r_off).await.err().unwrap().to_string();
+    assert!(err_off.contains("umsatz.xlsx") && err_off.contains("bericht.docx"));
+
+    // code=true akzeptiert .xlsx/.docx, lehnt aber .doc weiterhin ab
+    let mut r_doc = simple_claude_req(None, true, "Alt");
+    r_doc.file_paths = vec![doc.display().to_string()];
+    assert!(runner.start_turn(r_doc).await.is_err());
+
+    let mut r_on = simple_claude_req(None, true, "Analysieren");
+    r_on.file_paths = vec![xlsx.display().to_string(), docx.display().to_string()];
+    let task = runner.start_turn(r_on).await.unwrap();
+    let session_id = task.session_id.clone();
+    Arc::clone(&runner).stream_turn(task).await;
+
+    // Retry mit code=false muss .xlsx/.docx ablehnen; code=true erlaubt Retry
+    let mut retry_off = simple_retry_req(&session_id, Provider::Claude, "claude-sonnet-5-5");
+    retry_off.file_paths = vec![xlsx.display().to_string()];
+    retry_off.code = false;
+    assert!(runner.start_retry_turn(retry_off).await.is_err());
+
+    let mut retry_on = simple_retry_req(&session_id, Provider::Claude, "claude-sonnet-5-5");
+    retry_on.file_paths = vec![xlsx.display().to_string(), docx.display().to_string()];
+    retry_on.code = true;
+    let retry_task = runner.start_retry_turn(retry_on).await.unwrap();
+    Arc::clone(&runner).stream_turn(retry_task).await;
+}
+
+struct HarnessBundle {
+    _dir: tempfile::TempDir,
+    runner: Arc<LiveChatRunner>,
+    #[allow(dead_code)]
+    store: Arc<Mutex<JobStore>>,
 }

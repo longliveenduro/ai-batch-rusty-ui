@@ -2,7 +2,14 @@
   import FeatureToggles from './FeatureToggles.svelte';
   import FilePicker from './FilePicker.svelte';
   import LiveChatTurnCard from './LiveChatTurnCard.svelte';
-  import type { KeyStatus, ModelItem, ProviderId, ProviderSpec, RowFile } from './api';
+  import {
+    activeFilesHint,
+    type KeyStatus,
+    type ModelItem,
+    type ProviderId,
+    type ProviderSpec,
+    type RowFile,
+  } from './api';
   import { copyToClipboard } from './clipboard';
   import type { StatusMessage } from './jobState';
   import {
@@ -246,7 +253,7 @@
         files={selectedFiles}
         problems={fileProblems}
         providerName={providerName}
-        filesHint={currentProvider?.files_hint ?? ''}
+        filesHint={activeFilesHint(currentProvider, enableCodeExecution)}
         onChange={onFilesChange}
       />
       <div class="field">
@@ -298,7 +305,12 @@
           {providerName}-Chat. Abschalten: Seitenleiste, „Namen der Einträge“.
         </p>
       {/if}
-      <FeatureToggles {currentProvider} bind:enablePromptCache bind:enableCodeExecution />
+      <FeatureToggles
+        {currentProvider}
+        {selectedFiles}
+        bind:enablePromptCache
+        bind:enableCodeExecution
+      />
     </div>
   </details>
 

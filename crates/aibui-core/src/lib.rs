@@ -94,10 +94,13 @@ pub use pricing::{
     tier_for_prompt,
 };
 pub use provider::{
-    BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, ExecutionMode, FileKind,
-    LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole, LiveChatStreamEvent,
-    Provider, ProviderSpec, UploadedFile, classify_file, mime_kind, provider_spec, provider_specs,
-    validate_files_for_provider,
+    BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest,
+    CLAUDE_CODE_EXECUTION_OFFICE_EXTENSIONS, CLAUDE_CONTAINER_UPLOAD_EXTENSIONS,
+    CLAUDE_OFFICE_EXTENSIONS, ExecutionMode, FileKind, LiveChatMessage, LiveChatProvider,
+    LiveChatRequest, LiveChatRole, LiveChatStreamEvent, Provider, ProviderSpec, UploadedFile,
+    classify_file, is_claude_code_execution_only_file, is_claude_container_upload_file, mime_kind,
+    provider_spec, provider_specs, validate_files_for_provider,
+    validate_files_for_provider_with_options,
 };
 pub use records::{
     FinishNotice, JobEntry, JobRow, JobStatus, RowFile, TokenUsage, finish_notice, keyed_prompts,

@@ -1,7 +1,14 @@
 <script lang="ts">
   import FilePicker from './FilePicker.svelte';
   import NewJobOptions from './NewJobOptions.svelte';
-  import type { ExecutionMode, KeyStatus, ModelItem, ProviderId, ProviderSpec } from './api';
+  import {
+    activeFilesHint,
+    type ExecutionMode,
+    type KeyStatus,
+    type ModelItem,
+    type ProviderId,
+    type ProviderSpec,
+  } from './api';
   import { unreadyProviderHint, type StatusMessage } from './jobState';
   import { formatDefaultLabel } from './naming';
   import { TALK_NEW, splitPrompts, unfinishedConversations } from './talk';
@@ -129,7 +136,7 @@
     files={selectedFiles}
     problems={fileProblems}
     providerName={providerDisplayName}
-    filesHint={currentProvider?.files_hint ?? ''}
+    filesHint={activeFilesHint(currentProvider, enableCodeExecution)}
     onChange={onFilesChange}
   />
 
@@ -179,6 +186,7 @@
     {currentProvider}
     {currentModel}
     {selectedMode}
+    {selectedFiles}
     {effortsAsOf}
     {providerDisplayName}
     {nameFieldPlaceholder}

@@ -1543,4 +1543,54 @@ describe('App – Live-Chat (Tab-Sync, Streaming, Abbruch & Batch-Übergabe)', (
       Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: origRevoke });
     }
   });
+
+  it('validiert .xlsx beim Umschalten der Claude-Code-Ausführung im Live-Chat neu', async () => {
+    const user = userEvent.setup();
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ claude: true }),
+      dialogResult: ['/tmp/umsatz.xlsx'],
+      onInvoke(cmd, args) {
+        if (cmd === 'validate_files') {
+          const filenames = (args?.filenames as string[]) ?? [];
+          const codeExec = Boolean(args?.codeExecution);
+          if (args?.provider === 'claude' && filenames.includes('umsatz.xlsx') && !codeExec) {
+            return ['„umsatz.xlsx“: .xlsx-Dateien nimmt Claude ohne Code-Ausführung nicht an.'];
+          }
+          return [];
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Claude' }));
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
+    await user.click(screen.getByRole('button', { name: 'Dateien auswählen…' }));
+
+    expect(
+      await screen.findByText(/umsatz\.xlsx.*ohne Code-Ausführung nicht an/),
+    ).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Werte Umsatz aus');
+    const sendBtn = screen.getByRole('button', { name: 'Senden' });
+    expect(sendBtn).toBeDisabled();
+
+    // Code-Ausführung aktivieren -> erneute Validierung mit codeExecution: true -> Senden aktiv
+    await user.click(screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ }));
+    await waitFor(() => expect(sendBtn).toBeEnabled());
+    expect(
+      screen.getByText(/1 Analysedatei\(en\) für Sandbox-Upload erkannt:/),
+    ).toBeInTheDocument();
+    expect(tauri.calls).toContainEqual({
+      cmd: 'validate_files',
+      args: { provider: 'claude', filenames: ['umsatz.xlsx'], codeExecution: true },
+    });
+
+    // Deaktivieren -> wieder gesperrt
+    await user.click(screen.getByRole('checkbox', { name: /Dateien erzeugen lassen/ }));
+    await waitFor(() => expect(sendBtn).toBeDisabled());
+    expect(
+      await screen.findByText(/umsatz\.xlsx.*ohne Code-Ausführung nicht an/),
+    ).toBeInTheDocument();
+  });
 });

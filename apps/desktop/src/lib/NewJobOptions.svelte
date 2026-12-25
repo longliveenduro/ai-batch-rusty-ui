@@ -6,6 +6,7 @@
     currentProvider,
     currentModel,
     selectedMode,
+    selectedFiles = [],
     effortsAsOf,
     providerDisplayName,
     nameFieldPlaceholder,
@@ -20,6 +21,7 @@
     currentProvider: ProviderSpec | null;
     currentModel: ModelItem | null;
     selectedMode: ExecutionMode;
+    selectedFiles?: string[];
     effortsAsOf: string;
     providerDisplayName: string;
     nameFieldPlaceholder: string;
@@ -83,5 +85,10 @@
     </p>
   {/if}
 
-  <FeatureToggles {currentProvider} bind:enablePromptCache bind:enableCodeExecution />
+  <FeatureToggles
+    {currentProvider}
+    {selectedFiles}
+    bind:enablePromptCache
+    bind:enableCodeExecution
+  />
 </div>

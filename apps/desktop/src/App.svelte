@@ -107,6 +107,8 @@
   let maxOutputTokens = $state(32768);
   let enablePromptCache = $state(false);
   let enableCodeExecution = $state(false);
+  let prevCodeExecution = false;
+  let fileValidationSeq = 0;
   let starting = $state(false);
   let lastSubmittedName = $state<string | null>(null);
   let submitStatus = $state<StatusMessage | null>(null);
@@ -170,6 +172,36 @@
     saveNamingSettings({ autoName, nameModel, nameThink });
   });
 
+  $effect(() => {
+    const codeFlag = enableCodeExecution;
+    if (codeFlag === prevCodeExecution) return;
+    prevCodeExecution = codeFlag;
+    if (selectedFiles.length > 0) {
+      void revalidateSelectedFiles(selectedProvider, selectedFiles, codeFlag);
+    }
+  });
+
+  function isCodeExecutionActiveFor(provider: ProviderId, codeFlag: boolean): boolean {
+    const spec = providers.find((p) => p.provider === provider);
+    return Boolean(spec?.supports_code_execution && codeFlag);
+  }
+
+  async function revalidateSelectedFiles(
+    provider: ProviderId,
+    files: string[],
+    codeFlag: boolean,
+  ) {
+    const seq = ++fileValidationSeq;
+    const problems = await validateFiles(
+      provider,
+      files.map(basenameOf),
+      isCodeExecutionActiveFor(provider, codeFlag),
+    );
+    if (seq === fileValidationSeq) {
+      fileProblems = problems;
+    }
+  }
+
   function applyMaxOutputTokens(spec: ProviderSpec | undefined, mode: ExecutionMode) {
     const nextLimit = defaultMaxOutputTokens(spec, mode);
     if (nextLimit !== null) {
@@ -197,7 +229,7 @@
 
     pricing = selectedModel ? await getModelPricing(provider, selectedModel) : null;
     if (validateCurrentFiles) {
-      fileProblems = await validateFiles(provider, selectedFiles.map(basenameOf));
+      await revalidateSelectedFiles(provider, selectedFiles, enableCodeExecution);
     }
   }
 
@@ -410,7 +442,7 @@
 
   async function onFilesChange(next: string[]) {
     selectedFiles = next;
-    fileProblems = await validateFiles(selectedProvider, next.map(basenameOf));
+    await revalidateSelectedFiles(selectedProvider, next, enableCodeExecution);
   }
 
   async function onStartJob() {
@@ -471,8 +503,9 @@
     promptsText = reused.prompts_text;
     enablePromptCache = reused.cache;
     enableCodeExecution = reused.code;
+    prevCodeExecution = reused.code;
     selectedFiles = reused.file_paths;
-    fileProblems = await validateFiles(reused.provider, reused.file_paths.map(basenameOf));
+    await revalidateSelectedFiles(reused.provider, reused.file_paths, reused.code);
     jobLabel = '';
     submitStatus = { kind: 'ok', text: reused.note };
     activeTab = 'new';
@@ -486,9 +519,10 @@
     systemPrompt = seed.system;
     enablePromptCache = Boolean(seed.cache);
     enableCodeExecution = Boolean(seed.code);
+    prevCodeExecution = enableCodeExecution;
     jobLabel = seed.label;
     selectedFiles = seed.file_paths;
-    fileProblems = await validateFiles(seed.provider, seed.file_paths.map(basenameOf));
+    await revalidateSelectedFiles(seed.provider, seed.file_paths, enableCodeExecution);
     liveChat = {
       sessionId: null,
       turns: turnsFromSeed(seed),
@@ -509,9 +543,10 @@
     systemPrompt = entry.system;
     enablePromptCache = Boolean(entry.cache);
     enableCodeExecution = Boolean(entry.code);
+    prevCodeExecution = enableCodeExecution;
     jobLabel = entry.label;
     selectedFiles = entry.file_paths;
-    fileProblems = await validateFiles(entry.provider, entry.file_paths.map(basenameOf));
+    await revalidateSelectedFiles(entry.provider, entry.file_paths, enableCodeExecution);
     liveChat = {
       sessionId: entry.name,
       turns: turnsFromJob(entry),
