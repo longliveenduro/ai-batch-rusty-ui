@@ -127,6 +127,8 @@ pub struct JobRow {
     pub key: String,
     pub prompt: String,
     pub text: String,
+    #[serde(default)]
+    pub thinking: Option<String>,
     pub model: String,
     pub finish: String,
     pub usage: TokenUsage,
@@ -219,6 +221,19 @@ fn format_thousands_de(value: u32) -> String {
     out
 }
 
+const IGNORED_FINISH_REASONS: &[&str] = &["", "STOP", "unbekannt"];
+
+fn max_tokens_hint(provider: Provider, mode: ExecutionMode) -> Option<String> {
+    let spec = provider_spec(provider);
+    (mode == ExecutionMode::Batch && spec.has_background).then(|| {
+        format!(
+            "Ein {}-Batch ist auf {} Ausgabe-Token begrenzt. Mehr geht im Modus „Hintergrund“ (Long Decode). „Eingaben übernehmen“ holt Prompts und Einstellungen ins Formular.",
+            spec.display_name,
+            format_thousands_de(spec.max_output_tokens_batch)
+        )
+    })
+}
+
 /// Liefert Warnung und optionalen Ausweg-Hinweis für nicht-reguläre Abschlussgründe.
 pub fn finish_notice(
     finish: &str,
@@ -226,29 +241,26 @@ pub fn finish_notice(
     mode: ExecutionMode,
 ) -> Option<FinishNotice> {
     let trimmed = finish.trim();
-    if trimmed.is_empty() || trimmed == "STOP" || trimmed == "unbekannt" {
+    if IGNORED_FINISH_REASONS.contains(&trimmed) {
         return None;
     }
-    if trimmed == "MAX_TOKENS" {
-        let spec = provider_spec(provider);
-        let hint = (mode == ExecutionMode::Batch && spec.has_background).then(|| {
-            format!(
-                "Ein {}-Batch ist auf {} Ausgabe-Token begrenzt. Mehr geht im Modus „Hintergrund“ (Long Decode). „Eingaben übernehmen“ holt Prompts und Einstellungen ins Formular.",
-                spec.display_name,
-                format_thousands_de(spec.max_output_tokens_batch)
-            )
-        });
-        return Some(FinishNotice {
+    match trimmed {
+        "MAX_TOKENS" => Some(FinishNotice {
             warning: "Abgeschnitten: Denk- und Ausgabe-Token haben das Limit erreicht.".to_string(),
-            hint,
-        });
+            hint: max_tokens_hint(provider, mode),
+        }),
+        "CANCELLED" => Some(FinishNotice {
+            warning: "Die Antwort wurde abgebrochen und enthält den Stand bis zum Abbruch."
+                .to_string(),
+            hint: None,
+        }),
+        other => Some(FinishNotice {
+            warning: format!(
+                "Die Antwort endete mit dem Grund „{other}“ und ist möglicherweise unvollständig."
+            ),
+            hint: None,
+        }),
     }
-    Some(FinishNotice {
-        warning: format!(
-            "Die Antwort endete mit dem Grund „{trimmed}“ und ist möglicherweise unvollständig."
-        ),
-        hint: None,
-    })
 }
 
 #[cfg(test)]
@@ -289,6 +301,7 @@ mod tests {
             key: key.to_string(),
             prompt: String::new(),
             text: String::new(),
+            thinking: None,
             model: String::new(),
             finish: "STOP".to_string(),
             usage: TokenUsage::default(),
@@ -342,7 +355,27 @@ mod tests {
         assert!(safety.warning.contains("SAFETY"));
         assert!(safety.hint.is_none());
 
+        let cancelled = finish_notice("CANCELLED", Provider::Gemini, ExecutionMode::LiveChat)
+            .expect("Abbruch-Warnung erwartet");
+        assert!(cancelled.warning.contains("abgebrochen"));
+        assert!(cancelled.hint.is_none());
+
         assert!(finish_notice("STOP", Provider::Gemini, ExecutionMode::Batch).is_none());
         assert!(finish_notice("unbekannt", Provider::Gemini, ExecutionMode::Batch).is_none());
+    }
+
+    #[test]
+    fn job_row_deserializes_without_thinking_field() {
+        let json = r#"{
+            "key": "prompt-1",
+            "prompt": "Hallo",
+            "text": "Hi",
+            "model": "gemini-4-carbon",
+            "finish": "STOP",
+            "usage": { "input": 1, "cached": 0, "thinking": 0, "output": 2, "tool": 0 },
+            "error": null
+        }"#;
+        let row: JobRow = serde_json::from_str(json).expect("JobRow ohne thinking muss parsen");
+        assert_eq!(row.thinking, None);
     }
 }

@@ -37,7 +37,10 @@ fn sorted_prompts_text(entry: &JobEntry) -> String {
     ordered_prompts(&entry.prompts).join("\n---\n")
 }
 
-fn partition_files(entry: &JobEntry, exists: impl Fn(&Path) -> bool) -> (Vec<String>, Vec<String>) {
+pub(crate) fn partition_files(
+    entry: &JobEntry,
+    exists: impl Fn(&Path) -> bool,
+) -> (Vec<String>, Vec<String>) {
     if entry.file_paths.is_empty() {
         return (Vec::new(), entry.files.clone());
     }

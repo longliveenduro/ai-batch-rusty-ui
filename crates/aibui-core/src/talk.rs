@@ -159,6 +159,7 @@ mod tests {
                 key: "prompt-1".to_string(),
                 prompt: prompt.to_string(),
                 text: answer.to_string(),
+                thinking: None,
                 model: "gemini-4-carbon".to_string(),
                 finish: "STOP".to_string(),
                 usage: TokenUsage::default(),

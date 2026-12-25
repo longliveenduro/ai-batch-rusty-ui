@@ -26,6 +26,8 @@
     onPollNow,
     onReuse,
     onContinue,
+    onStartLiveChat = () => {},
+    onOpenLiveChat = () => {},
     onUpdateDetails,
     onGenerateLabel,
     onExportMarkdown,
@@ -42,6 +44,8 @@
     onPollNow: (name: string) => void;
     onReuse: (name: string) => void;
     onContinue: (name: string, rowKey: string) => void;
+    onStartLiveChat?: (name: string, rowKey: string) => void;
+    onOpenLiveChat?: (name: string) => void;
     onUpdateDetails: (name: string, label: string, description: string) => void;
     onGenerateLabel: (name: string) => void;
     onExportMarkdown: (name: string, fileStem: string) => void;
@@ -64,9 +68,19 @@
 
 {#if !isDemo}
   <div class="row" style="margin-top: 12px;">
-    {#if job.status === 'running'}
+    {#if job.status === 'running' && job.mode !== 'live_chat'}
       <button type="button" class="btn" disabled={actionBusy} onclick={() => onCancel(job.name)}>
         Abbrechen
+      </button>
+    {/if}
+    {#if job.mode === 'live_chat'}
+      <button
+        type="button"
+        class="btn primary"
+        disabled={actionBusy}
+        onclick={() => onOpenLiveChat(job.name)}
+      >
+        Im Live-Chat öffnen
       </button>
     {/if}
     <button type="button" class="btn" disabled={actionBusy} onclick={() => onReuse(job.name)}>
@@ -187,5 +201,6 @@
     {isDemo}
     {actionBusy}
     onContinue={(rowKey) => onContinue(job.name, rowKey)}
+    onStartLiveChat={(rowKey) => onStartLiveChat(job.name, rowKey)}
   />
 {/each}

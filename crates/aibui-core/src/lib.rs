@@ -15,6 +15,7 @@ pub mod gemini;
 pub mod http;
 pub mod jobs;
 pub mod legacy_import;
+pub mod live_chat;
 pub mod logging;
 pub mod models;
 pub mod naming;
@@ -48,8 +49,9 @@ pub use gemini::{
 pub use http::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_IPV4_FIRST_HOSTS, DEFAULT_OVERALL_TIMEOUT,
     DEFAULT_READ_TIMEOUT, DnsLookup, HttpClientConfig, Ipv4FirstResolver, QUICK_CALL_TIMEOUT,
-    QUICK_CONNECT_TIMEOUT, SystemDnsLookup, build_http_client, format_reqwest_error,
-    is_connect_timeout_error, is_ipv4_first_host, is_timeout_error, order_ipv4_first,
+    QUICK_CONNECT_TIMEOUT, STREAMING_OVERALL_TIMEOUT, SystemDnsLookup, build_http_client,
+    format_reqwest_error, is_connect_timeout_error, is_ipv4_first_host, is_timeout_error,
+    order_ipv4_first,
 };
 pub use jobs::{
     DefaultProviderFactory, JobEvent, JobEventSink, JobNamer, JobRunner, MAX_POLL_ERRORS,
@@ -59,6 +61,16 @@ pub use jobs::{
     reuse_inputs, unready_provider_message,
 };
 pub use legacy_import::{parse_legacy_batch_jobs, read_legacy_batch_jobs};
+pub use live_chat::claude::ClaudeLiveChatProvider;
+pub use live_chat::gemini::GeminiLiveChatProvider;
+pub use live_chat::openai::OpenAiLiveChatProvider;
+pub use live_chat::{
+    ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, ClaudeLiveChatConfig, DEFAULT_CLAUDE_BASE_URL,
+    DEFAULT_OPENAI_BASE_URL, DefaultLiveChatProviderFactory, LiveChatEvent, LiveChatEventSink,
+    LiveChatProviderFactory, LiveChatRunner, LiveChatSeed, LiveChatSeedTurn, LiveChatTurnTask,
+    NoopLiveChatEventSink, OpenAiLiveChatConfig, SendLiveChatRequest, SseEvent, SseParser,
+    StartedLiveChatTurn, consume_sse_response, live_chat_seed_from_job,
+};
 pub use logging::{
     DEFAULT_LOG_FILTER, LOG_BACKUPS, LOG_FILE_NAME, LOG_MAX_BYTES, LoggingInitReport,
     build_masked_subscriber, init_logging, mask_secrets, size_text,
@@ -82,8 +94,9 @@ pub use pricing::{
 };
 pub use provider::{
     BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest, ExecutionMode, FileKind,
-    LiveChatProvider, LiveChatRequest, LiveChatStreamEvent, Provider, ProviderSpec, UploadedFile,
-    classify_file, mime_kind, provider_spec, provider_specs, validate_files_for_provider,
+    LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole, LiveChatStreamEvent,
+    Provider, ProviderSpec, UploadedFile, classify_file, mime_kind, provider_spec, provider_specs,
+    validate_files_for_provider,
 };
 pub use records::{
     FinishNotice, JobEntry, JobRow, JobStatus, RowFile, TokenUsage, finish_notice, keyed_prompts,

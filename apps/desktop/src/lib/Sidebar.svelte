@@ -61,7 +61,7 @@
     <div class="brand-badge">AB</div>
     <div>
       <h1>AI Batch Rusty UI</h1>
-      <span>Ubuntu 26.04 · Wayland · M3</span>
+      <span>Ubuntu 26.04 · Wayland · M4</span>
     </div>
   </div>
 
@@ -91,7 +91,7 @@
       {#if currentProvider?.has_background}
         <option value="background">Hintergrund (Long Decode, Standardpreis)</option>
       {/if}
-      <option value="live_chat" disabled>Live-Chat / Streaming (geplant – M4)</option>
+      <option value="live_chat">Live-Chat (Streaming, Standardpreis)</option>
     </select>
   </div>
 

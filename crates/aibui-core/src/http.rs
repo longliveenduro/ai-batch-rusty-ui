@@ -27,6 +27,9 @@ pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// Standard-Gesamtzeitlimit je HTTP-Aufruf.
 pub const DEFAULT_OVERALL_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Großzügiges Gesamtzeitlimit für laufende SSE-Streams im Live-Chat (30 Minuten).
+pub const STREAMING_OVERALL_TIMEOUT: Duration = Duration::from_secs(1800);
+
 /// Verkürztes Connect-Zeitlimit für schnelle Hilfsaufrufe (z. B. Auto-Naming).
 pub const QUICK_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -68,6 +71,16 @@ impl HttpClientConfig {
             connect_timeout: QUICK_CONNECT_TIMEOUT,
             read_timeout: QUICK_CALL_TIMEOUT,
             overall_timeout: QUICK_CALL_TIMEOUT,
+            ..Self::default()
+        }
+    }
+
+    /// Preset für SSE-Streaming im Live-Chat (normales Read-Timeout, langes Gesamtlimit).
+    pub fn streaming() -> Self {
+        Self {
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            read_timeout: DEFAULT_READ_TIMEOUT,
+            overall_timeout: STREAMING_OVERALL_TIMEOUT,
             ..Self::default()
         }
     }

@@ -2,16 +2,18 @@
 
 mod artifacts;
 mod jobs;
+mod live_chat;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use aibui_core::{
-    AppPaths, ArtifactStore, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, DefaultProviderFactory,
-    EFFORTS_AS_OF, ExecutionMode, FinishNotice, ImportReport, JobEntry, JobRow, JobRunner,
-    JobStore, KeyStatus, ModelPricingOverview, NAME_SOURCE_CHARS, NAME_THINK_LEVELS, POLL_INTERVAL,
-    PRICES_AS_OF, PriceBook, Provider, ProviderSpec, RowFile, SecretStore, SharedJobStoreCache,
+    AppPaths, ArtifactStore, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
+    DefaultLiveChatProviderFactory, DefaultProviderFactory, EFFORTS_AS_OF, ExecutionMode,
+    FinishNotice, ImportReport, JobEntry, JobRow, JobRunner, JobStore, KeyStatus, LiveChatRunner,
+    ModelPricingOverview, NAME_SOURCE_CHARS, NAME_THINK_LEVELS, POLL_INTERVAL, PRICES_AS_OF,
+    PriceBook, Provider, ProviderSpec, RowFile, SecretStore, SharedJobStoreCache,
     SystemSecretStore, TokenUsage, estimate_run_cost, file_stem, finish_notice,
     model_pricing_overview, provider_specs, read_price_file, validate_files_for_provider,
 };
@@ -27,6 +29,10 @@ pub use crate::jobs::{JOB_EVENT_NAME, TauriEventSink};
 use crate::jobs::{
     cancel_job, continue_job_conversation, delete_job, generate_job_label, poll_job_now,
     reuse_job_inputs, start_job, update_job_details,
+};
+pub use crate::live_chat::{LIVE_CHAT_EVENT_NAME, TauriLiveChatEventSink};
+use crate::live_chat::{
+    cancel_live_chat, get_job, prepare_live_chat_from_row, send_live_chat_message,
 };
 
 /// Gemeinsamer Anwendungszustand im Tauri-Host.
@@ -69,6 +75,7 @@ pub struct JobRowDto {
     pub key: String,
     pub prompt: String,
     pub text: String,
+    pub thinking: Option<String>,
     pub model: String,
     pub finish: String,
     pub finish_notice: Option<FinishNotice>,
@@ -135,6 +142,7 @@ fn row_to_dto(row: JobRow, provider: Provider, mode: ExecutionMode) -> JobRowDto
         key: row.key,
         prompt: row.prompt,
         text: row.text,
+        thinking: row.thinking,
         model: row.model,
         finish: row.finish,
         finish_notice: notice,
@@ -327,6 +335,10 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         open_artifact,
         save_artifact_as,
         export_job_markdown,
+        send_live_chat_message,
+        cancel_live_chat,
+        prepare_live_chat_from_row,
+        get_job,
     ])
 }
 
@@ -359,23 +371,40 @@ pub fn run() {
             .plugin(tauri_plugin_dialog::init())
             .manage(app_state)
             .setup(move |app| {
-                let cache = Arc::new(SharedJobStoreCache::new(Arc::clone(&store)));
+                let cache: Arc<dyn aibui_core::FileCacheStore> =
+                    Arc::new(SharedJobStoreCache::new(Arc::clone(&store)));
                 let factory = Arc::new(DefaultProviderFactory::new(
+                    SystemSecretStore,
+                    Arc::clone(&cache),
+                    data_dir.clone(),
+                ));
+                let live_factory = Arc::new(DefaultLiveChatProviderFactory::new(
                     SystemSecretStore,
                     cache,
                     data_dir.clone(),
                 ));
                 let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
+                let chat_sink = Arc::new(TauriLiveChatEventSink::new(app.handle().clone()));
                 let runner = Arc::new(JobRunner::new(
                     Arc::clone(&store),
                     factory,
-                    sink,
+                    Arc::clone(&sink) as Arc<dyn aibui_core::JobEventSink>,
                     ArtifactStore::new(data_dir),
+                ));
+                let live_runner = Arc::new(LiveChatRunner::new(
+                    Arc::clone(&store),
+                    live_factory,
+                    sink,
+                    chat_sink,
                 ));
                 if let Err(err) = runner.recover_interrupted() {
                     tracing::warn!(error = %err, "Unterbrochene Starts konnten nicht bereinigt werden");
                 }
+                if let Err(err) = live_runner.recover_interrupted() {
+                    tracing::warn!(error = %err, "Unterbrochene Live-Chats konnten nicht bereinigt werden");
+                }
                 app.manage(Arc::clone(&runner));
+                app.manage(live_runner);
                 tauri::async_runtime::spawn(runner.run_polling_loop(POLL_INTERVAL));
                 Ok(())
             }),
@@ -402,6 +431,7 @@ mod tests {
             key: key.to_string(),
             prompt: format!("Prompt für {key}"),
             text: text.to_string(),
+            thinking: None,
             model: "gemini-4-carbon".to_string(),
             finish: finish.to_string(),
             usage: TokenUsage {

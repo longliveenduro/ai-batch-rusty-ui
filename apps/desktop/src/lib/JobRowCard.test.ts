@@ -413,4 +413,25 @@ describe('JobRowCard', () => {
     );
     expect(container.querySelector<HTMLDetailsElement>('.row-raw-usage')!.open).toBe(false);
   });
+
+  it('zeigt Denkprozess für Zeilen mit thinking und ruft onStartLiveChat auf', async () => {
+    const user = userEvent.setup();
+    const onStartLiveChat = vi.fn();
+    render(JobRowCard, {
+      jobName: 'batches/think-1',
+      row: makeRow({ key: 'prompt-7', thinking: 'Interne Skizze', text: 'Ergebnis' }),
+      rowUsd: undefined,
+      isDemo: false,
+      actionBusy: false,
+      onContinue: vi.fn(),
+      onStartLiveChat,
+    });
+
+    expect(screen.getByText('Denkprozess')).toBeInTheDocument();
+    expect(screen.getByText('Interne Skizze')).toBeInTheDocument();
+
+    const liveChatBtn = screen.getByRole('button', { name: 'Live-Chat starten' });
+    await user.click(liveChatBtn);
+    expect(onStartLiveChat).toHaveBeenCalledWith('prompt-7');
+  });
 });

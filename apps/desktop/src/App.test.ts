@@ -991,3 +991,144 @@ describe('App – Markdown-Export mit JobEntryDto::file_stem (#7 & #21)', () => 
     });
   });
 });
+
+describe('App – Live-Chat (Tab-Sync, Streaming, Abbruch & Batch-Übergabe)', () => {
+  it('synchronisiert Tab/Betriebsart, puffert frühe Events während Start, streamt und bricht ab', async () => {
+    const user = userEvent.setup();
+    let resolveStart!: (val: { session_id: string; row_key: string }) => void;
+    const tauri = setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'send_live_chat_message') {
+          return new Promise((resolve) => {
+            resolveStart = resolve;
+          });
+        }
+        if (cmd === 'cancel_live_chat') return true;
+        return undefined;
+      },
+    });
+    render(App);
+
+    // Tab „Live-Chat“ <-> Betriebsart
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat' }));
+    expect(screen.getByLabelText('Betriebsart')).toHaveValue('live_chat');
+    await user.click(screen.getByRole('button', { name: 'Neue Anfrage' }));
+    expect(screen.getByLabelText('Betriebsart')).toHaveValue('batch');
+    await user.selectOptions(screen.getByLabelText('Betriebsart'), 'live_chat');
+    expect(await screen.findByRole('heading', { name: 'Live-Chat (Gemini)' })).toBeInTheDocument();
+
+    // Senden mit frühem Event vor Abschluss von send_live_chat_message
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Hallo Stream');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => expect(tauri.listenerCount('live-chat-event')).toBe(1));
+
+    tauri.emitLiveChatEvent({
+      kind: 'thinking_delta',
+      session_id: 'live/s-1',
+      row_key: 'prompt-1',
+      text: 'Früher Gedanke',
+    });
+    tauri.emitLiveChatEvent({
+      kind: 'text_delta',
+      session_id: 'live/s-1',
+      row_key: 'prompt-1',
+      text: 'Früher Text',
+    });
+    resolveStart({ session_id: 'live/s-1', row_key: 'prompt-1' });
+
+    expect(await screen.findByText('Früher Gedanke')).toBeInTheDocument();
+    expect(await screen.findByText('Früher Text')).toBeInTheDocument();
+
+    // Abbruch während aktivem Stream
+    await user.click(screen.getByRole('button', { name: 'Abbrechen' }));
+    expect(tauri.calls).toContainEqual({
+      cmd: 'cancel_live_chat',
+      args: { sessionId: 'live/s-1' },
+    });
+    tauri.emitLiveChatEvent({
+      kind: 'cancelled',
+      session_id: 'live/s-1',
+      row_key: 'prompt-1',
+      row: {
+        key: 'prompt-1',
+        prompt: 'Hallo Stream',
+        text: 'Früher Text',
+        thinking: 'Früher Gedanke',
+        model: 'gemini-4-carbon',
+        finish: 'CANCELLED',
+        finish_notice: null,
+        usage: { input: 0, cached: 0, thinking: 0, output: 0, tool: 0 },
+        error: null,
+        secs: 1,
+        files: [],
+      },
+    });
+    expect(await screen.findByText(/Antwort abgebrochen/)).toBeInTheDocument();
+  });
+
+  it('startet Live-Chat aus Batch-Antwort und öffnet gespeicherten Live-Chat aus dem Verlauf', async () => {
+    const user = userEvent.setup();
+    const batchJob = makeJobEntry({ name: 'batches/b-1', label: 'Batch Quelle' });
+    const storedLive = makeJobEntry({
+      name: 'live/saved-1',
+      mode: 'live_chat',
+      label: 'Gespeicherter Chat',
+      rows: [
+        {
+          key: 'prompt-1',
+          prompt: 'Vorherige Frage',
+          text: 'Vorherige Antwort',
+          thinking: 'Alter Gedanke',
+          model: 'gemini-4-carbon',
+          finish: 'STOP',
+          finish_notice: null,
+          usage: { input: 5, cached: 0, thinking: 2, output: 8, tool: 0 },
+          error: null,
+          secs: 1,
+          files: [],
+        },
+      ],
+    });
+    const tauri = setupTauriMocks({
+      jobs: [batchJob, storedLive],
+      onInvoke(cmd, args) {
+        if (cmd === 'prepare_live_chat_from_row') {
+          return {
+            provider: 'gemini',
+            model: 'gemini-4-carbon',
+            label: 'Chat: Batch Quelle',
+            system: 'Kurz',
+            think: 'medium',
+            max_out: 32768,
+            file_paths: [],
+            missing_files: [],
+            turns: [{ prompt: 'Erkläre Rust kurz.', text: 'Rust ist sicher.', thinking: null, model: 'gemini-4-carbon' }],
+            note: 'Live-Chat aus „Batch Quelle“ vorbereitet (1 Runde(n)).',
+          };
+        }
+        if (cmd === 'get_job' && args?.name === 'live/saved-1') {
+          return storedLive;
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat starten' }));
+
+    expect(tauri.calls).toContainEqual({
+      cmd: 'prepare_live_chat_from_row',
+      args: { name: 'batches/b-1', rowKey: 'prompt-1' },
+    });
+    expect(await screen.findByText(/Vorbereitet \(wird beim Senden gespeichert\)/)).toBeInTheDocument();
+    expect(screen.getByText('Rust ist sicher.')).toBeInTheDocument();
+
+    // Gespeicherten Live-Chat aus dem Verlauf öffnen
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(screen.getByRole('button', { name: /Gespeicherter Chat/ }));
+    await user.click(await screen.findByRole('button', { name: 'Im Live-Chat öffnen' }));
+    expect(await screen.findByText('Vorherige Antwort')).toBeInTheDocument();
+    expect(screen.getByText('Gespeichert')).toBeInTheDocument();
+  });
+});

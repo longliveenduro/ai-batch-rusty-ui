@@ -90,7 +90,7 @@ fn extract_batch_text(parts: &[Value]) -> String {
     join_text_pieces(pieces)
 }
 
-fn parse_batch_usage(usage_val: &Value) -> TokenUsage {
+pub(crate) fn parse_batch_usage(usage_val: &Value) -> TokenUsage {
     TokenUsage {
         input: pick_u64(usage_val, &["promptTokenCount", "prompt_token_count"]),
         cached: pick_u64(
@@ -154,6 +154,7 @@ pub fn parse_batch_line(
         prompt: prompts.get(key).cloned().unwrap_or_default(),
         error: row_error(explicit_error, &text, &finish, &files),
         text,
+        thinking: None,
         model,
         finish,
         usage: parse_batch_usage(&usage_val),
@@ -328,6 +329,7 @@ pub fn parse_interaction(
         prompt: prompts.get(key).cloned().unwrap_or_default(),
         error: row_error(explicit_error, &text, &finish, &files),
         text,
+        thinking: None,
         model: pick_str(value, &["model"], "unbekannt").to_string(),
         finish,
         usage: parse_interaction_usage(&usage_val),

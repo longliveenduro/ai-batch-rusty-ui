@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import { makeJobEntry } from '../test/tauriMock';
+import type { JobRow, LiveChatSeed } from './api';
+import {
+  applyLiveChatEvent,
+  bindStartedTurn,
+  canSendLiveChat,
+  emptyLiveChatSnapshot,
+  failPendingTurn,
+  replayLiveChatEvents,
+  startPendingTurn,
+  toSeedTurns,
+  turnsFromJob,
+  turnsFromSeed,
+} from './liveChatState';
+
+const sampleRow = (overrides: Partial<JobRow> = {}): JobRow => ({
+  key: 'prompt-1',
+  prompt: 'Hallo',
+  text: 'Antwort',
+  thinking: 'Gedanke',
+  model: 'gemini-4-carbon',
+  finish: 'STOP',
+  finish_notice: null,
+  usage: { input: 10, cached: 0, thinking: 3, output: 7, tool: 0 },
+  error: null,
+  secs: 2,
+  files: [],
+  ...overrides,
+});
+
+describe('liveChatState', () => {
+  it('wandelt JobEntry und LiveChatSeed verlustfrei in Runden und Seed-Runden um', () => {
+    const job = makeJobEntry({ rows: [sampleRow()] });
+    const jobTurns = turnsFromJob(job);
+    expect(jobTurns).toHaveLength(1);
+    expect(jobTurns[0].thinking).toBe('Gedanke');
+    expect(jobTurns[0].streaming).toBe(false);
+
+    const seed: LiveChatSeed = {
+      provider: 'gemini',
+      model: 'gemini-4-carbon',
+      label: 'Chat: Test',
+      system: '',
+      think: 'high',
+      max_out: 4096,
+      file_paths: [],
+      missing_files: [],
+      turns: [{ prompt: 'F1', text: 'A1', thinking: 'T1', model: 'gemini-4-carbon' }],
+      note: 'Vorbereitet',
+    };
+    const seedTurns = turnsFromSeed(seed);
+    expect(seedTurns[0].key).toBe('prompt-1');
+    expect(seedTurns[0].thinking).toBe('T1');
+    expect(toSeedTurns(seedTurns)).toEqual(seed.turns);
+  });
+
+  it('verarbeitet alle 6 Event-Arten, ignoriert fremde session_id und spielt gepufferte Events ab', () => {
+    let snap = startPendingTurn(emptyLiveChatSnapshot(), 'pending-1', 'Frage', 'gemini-4-carbon');
+    // Fremde session_id vor Binding wird ignoriert
+    const ignored = applyLiveChatEvent(snap, {
+      kind: 'text_delta',
+      session_id: 'live/other',
+      row_key: 'prompt-1',
+      text: 'NOPE',
+    });
+    expect(ignored).toBe(snap);
+
+    snap = bindStartedTurn(snap, 'pending-1', 'live/s1', 'prompt-1');
+    snap = replayLiveChatEvents(snap, [
+      { kind: 'progress', session_id: 'live/s1', step: 'Lade Datei hoch' },
+      { kind: 'thinking_delta', session_id: 'live/s1', row_key: 'prompt-1', text: 'Plan ' },
+      { kind: 'text_delta', session_id: 'live/s1', row_key: 'prompt-1', text: 'Hi ' },
+      { kind: 'text_delta', session_id: 'live/s1', row_key: 'prompt-1', text: 'Welt' },
+    ]);
+    expect(snap.progress).toBe('Lade Datei hoch');
+    expect(snap.turns[0].thinking).toBe('Plan ');
+    expect(snap.turns[0].text).toBe('Hi Welt');
+
+    // Completed setzt streaming auf false und leert progress
+    const done = applyLiveChatEvent(snap, {
+      kind: 'completed',
+      session_id: 'live/s1',
+      row_key: 'prompt-1',
+      row: sampleRow({ text: 'Hi Welt', thinking: 'Plan ' }),
+    });
+    expect(done.streaming).toBe(false);
+    expect(done.progress).toBe('');
+    expect(done.notice).toBeNull();
+
+    // Cancelled zeigt Hinweis
+    const cancelled = applyLiveChatEvent(snap, {
+      kind: 'cancelled',
+      session_id: 'live/s1',
+      row_key: 'prompt-1',
+      row: sampleRow({ text: 'Hi ', finish: 'CANCELLED' }),
+    });
+    expect(cancelled.streaming).toBe(false);
+    expect(cancelled.notice?.kind).toBe('warn');
+
+    // Failed zeigt Fehlertext
+    const failed = applyLiveChatEvent(snap, {
+      kind: 'failed',
+      session_id: 'live/s1',
+      row_key: 'prompt-1',
+      row: sampleRow({ text: 'Hi ', finish: 'FAILED', error: 'Boom' }),
+      message: 'Boom',
+    });
+    expect(failed.streaming).toBe(false);
+    expect(failed.notice).toEqual({ kind: 'err', text: 'Boom' });
+    expect(failed.turns[0].error).toBe('Boom');
+
+    // failPendingTurn entfernt die vorläufige Runde
+    const pending = startPendingTurn(emptyLiveChatSnapshot(), 'pending-9', 'Test', 'm');
+    const reverted = failPendingTurn(pending, 'pending-9', 'Key fehlt');
+    expect(reverted.turns).toHaveLength(0);
+    expect(reverted.notice).toEqual({ kind: 'err', text: 'Key fehlt' });
+  });
+
+  it('prüft canSendLiveChat korrekt', () => {
+    expect(canSendLiveChat(true, true, 0, 'Hallo', false)).toBe(true);
+    expect(canSendLiveChat(false, true, 0, 'Hallo', false)).toBe(false);
+    expect(canSendLiveChat(true, false, 0, 'Hallo', false)).toBe(false);
+    expect(canSendLiveChat(true, true, 1, 'Hallo', false)).toBe(false);
+    expect(canSendLiveChat(true, true, 0, '   ', false)).toBe(false);
+    expect(canSendLiveChat(true, true, 0, 'Hallo', true)).toBe(false);
+  });
+});

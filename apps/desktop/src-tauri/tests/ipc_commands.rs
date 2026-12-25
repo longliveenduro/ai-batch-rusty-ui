@@ -13,11 +13,14 @@ use aibui_core::{
     AppPaths, ArtifactKind, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult,
     BatchProvider, BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
     ExecutionMode, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
-    LabelChoice, PriceBook, Provider, ProviderFactory, ReusedInputs, RowFile, StartJobRequest,
+    LabelChoice, LiveChatEvent, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest,
+    LiveChatRunner, LiveChatSeed, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
+    ReusedInputs, RowFile, SendLiveChatRequest, StartJobRequest, StartedLiveChatTurn,
     SystemSecretStore, TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile, choose_label,
 };
 use aibui_desktop_lib::{
-    AppState, ArtifactPreviewDto, JOB_EVENT_NAME, SystemOpener, TauriEventSink, register_commands,
+    AppState, ArtifactPreviewDto, JOB_EVENT_NAME, LIVE_CHAT_EVENT_NAME, SystemOpener,
+    TauriEventSink, TauriLiveChatEventSink, register_commands,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -193,6 +196,78 @@ impl SystemOpener for RecordingOpener {
     }
 }
 
+struct FakeLiveState {
+    hang: bool,
+    sent_partial: Option<Arc<tokio::sync::Notify>>,
+    requests: Vec<LiveChatRequest>,
+}
+
+struct FakeLiveProvider {
+    state: Arc<Mutex<FakeLiveState>>,
+}
+
+#[async_trait]
+impl LiveChatProvider for FakeLiveProvider {
+    fn provider(&self) -> Provider {
+        Provider::Gemini
+    }
+
+    async fn upload_file(
+        &self,
+        filename: &str,
+        _bytes: &[u8],
+        mime_type: &str,
+    ) -> Result<UploadedFile, CoreError> {
+        Ok(UploadedFile {
+            id: format!("files/{filename}"),
+            original_name: filename.to_string(),
+            mime_type: mime_type.to_string(),
+            sha256: "livehash".to_string(),
+        })
+    }
+
+    async fn send_message_stream(
+        &self,
+        request: LiveChatRequest,
+        events: tokio::sync::mpsc::UnboundedSender<LiveChatStreamEvent>,
+    ) -> Result<(), CoreError> {
+        let (hang, notify) = {
+            let mut guard = self.state.lock().unwrap();
+            guard.requests.push(request.clone());
+            (guard.hang, guard.sent_partial.clone())
+        };
+        let _ = events.send(LiveChatStreamEvent::ThinkingDelta {
+            text: "Überlege…".to_string(),
+        });
+        let _ = events.send(LiveChatStreamEvent::TextDelta {
+            text: "Streaming-Antwort".to_string(),
+        });
+        if hang {
+            if let Some(n) = notify {
+                n.notify_one();
+            }
+            std::future::pending::<()>().await;
+            return Ok(());
+        }
+        let mut row = sample_row("prompt-1", "", "Streaming-Antwort");
+        row.thinking = Some("Überlege…".to_string());
+        row.model = request.model;
+        let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
+        Ok(())
+    }
+}
+
+struct FakeLiveFactory(Arc<FakeLiveProvider>);
+
+impl LiveChatProviderFactory for FakeLiveFactory {
+    fn create_live_chat(
+        &self,
+        _provider: Provider,
+    ) -> Result<Arc<dyn LiveChatProvider>, CoreError> {
+        Ok(Arc::clone(&self.0) as Arc<dyn LiveChatProvider>)
+    }
+}
+
 struct Harness {
     _tmp: TempDir,
     _app: App<MockRuntime>,
@@ -203,6 +278,8 @@ struct Harness {
     artifacts: ArtifactStore,
     opener_state: Arc<Mutex<RecordingOpenerState>>,
     events: Arc<Mutex<Vec<JobEvent>>>,
+    live_state: Arc<Mutex<FakeLiveState>>,
+    live_events: Arc<Mutex<Vec<LiveChatEvent>>>,
 }
 
 impl Harness {
@@ -237,6 +314,16 @@ impl Harness {
             state: Arc::clone(&opener_state),
         });
         let events = Arc::new(Mutex::new(Vec::new()));
+        let live_state = Arc::new(Mutex::new(FakeLiveState {
+            hang: false,
+            sent_partial: None,
+            requests: Vec::new(),
+        }));
+        let live_provider = Arc::new(FakeLiveProvider {
+            state: Arc::clone(&live_state),
+        });
+        let live_factory = Arc::new(FakeLiveFactory(live_provider));
+        let live_events = Arc::new(Mutex::new(Vec::new()));
 
         let app_state = AppState {
             paths,
@@ -250,22 +337,39 @@ impl Harness {
         let factory_for_setup = Arc::clone(&factory);
         let artifacts_for_setup = artifacts.clone();
         let events_for_listener = Arc::clone(&events);
+        let live_events_for_listener = Arc::clone(&live_events);
 
         let app = register_commands(mock_builder().manage(app_state))
             .build(mock_context(noop_assets()))
             .expect("Mock-Tauri-App erstellen");
 
         let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
+        let live_sink = Arc::new(TauriLiveChatEventSink::new(app.handle().clone()));
         let runner = Arc::new(JobRunner::new(
-            store_for_setup,
+            Arc::clone(&store_for_setup),
             factory_for_setup,
-            sink,
+            Arc::clone(&sink) as Arc<dyn aibui_core::JobEventSink>,
             artifacts_for_setup,
         ));
+        let live_runner = Arc::new(LiveChatRunner::new(
+            store_for_setup,
+            live_factory,
+            sink,
+            live_sink,
+        ));
         assert!(app.manage(runner), "JobRunner sollte verwaltet werden");
+        assert!(
+            app.manage(live_runner),
+            "LiveChatRunner sollte verwaltet werden"
+        );
         app.listen(JOB_EVENT_NAME, move |event| {
             if let Ok(parsed) = serde_json::from_str::<JobEvent>(event.payload()) {
                 events_for_listener.lock().unwrap().push(parsed);
+            }
+        });
+        app.listen(LIVE_CHAT_EVENT_NAME, move |event| {
+            if let Ok(parsed) = serde_json::from_str::<LiveChatEvent>(event.payload()) {
+                live_events_for_listener.lock().unwrap().push(parsed);
             }
         });
 
@@ -283,6 +387,8 @@ impl Harness {
             artifacts,
             opener_state,
             events,
+            live_state,
+            live_events,
         }
     }
 
@@ -390,6 +496,7 @@ fn sample_row(key: &str, prompt: &str, text: &str) -> JobRow {
         key: key.to_string(),
         prompt: prompt.to_string(),
         text: text.to_string(),
+        thinking: None,
         model: "gemini-4-carbon".to_string(),
         finish: "STOP".to_string(),
         usage: TokenUsage {
@@ -1089,6 +1196,7 @@ fn detailed_row(
         } else {
             format!("Antwort für {key}")
         },
+        thinking: None,
         model: "gemini-4-carbon".to_string(),
         finish: finish.to_string(),
         usage: TokenUsage {
@@ -1713,4 +1821,125 @@ fn list_jobs_serializes_request_details_numerical_rows_and_raw_usage() {
     assert_eq!(rows[0]["usage"]["raw"], raw_claude);
     assert_eq!(rows[1]["usage"]["raw"], json!({}));
     assert!(rows[2]["usage"]["raw"].is_null());
+}
+
+#[test]
+fn live_chat_ipc_streams_persists_thinking_and_gets_job() {
+    let h = Harness::new();
+    let req = SendLiveChatRequest {
+        session_id: None,
+        provider: Provider::Gemini,
+        model: "gemini-4-carbon".to_string(),
+        label: "IPC Live-Chat".to_string(),
+        system: "Kurz".to_string(),
+        file_paths: Vec::new(),
+        think: "high".to_string(),
+        max_out: 4096,
+        seed_turns: Vec::new(),
+        prompt: "Hallo Live-Chat".to_string(),
+    };
+    let started: StartedLiveChatTurn = h
+        .invoke("send_live_chat_message", json!({ "request": req }))
+        .expect("send_live_chat_message sollte gelingen");
+    assert!(started.session_id.starts_with("live/"));
+    assert_eq!(started.row_key, "prompt-1");
+
+    let completed = h.wait_until(Duration::from_secs(3), || {
+        h.live_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, LiveChatEvent::Completed { .. }))
+    });
+    assert!(completed, "LiveChatEvent::Completed fehlt");
+
+    let dto: Value = h
+        .invoke("get_job", json!({ "name": started.session_id }))
+        .expect("get_job sollte gelingen");
+    assert_eq!(dto["mode"], "live_chat");
+    assert_eq!(dto["rows"][0]["text"], "Streaming-Antwort");
+    assert_eq!(dto["rows"][0]["thinking"], "Überlege…");
+    assert_eq!(h.live_state.lock().unwrap().requests.len(), 1);
+}
+
+#[test]
+fn live_chat_ipc_cancels_stream_and_prepares_seed_from_batch_row() {
+    let h = Harness::new();
+    let notify = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut live = h.live_state.lock().unwrap();
+        live.hang = true;
+        live.sent_partial = Some(Arc::clone(&notify));
+    }
+
+    let req = SendLiveChatRequest {
+        session_id: None,
+        provider: Provider::Claude,
+        model: "claude-sonnet-5-5".to_string(),
+        label: "Cancel IPC".to_string(),
+        system: String::new(),
+        file_paths: Vec::new(),
+        think: "Standard".to_string(),
+        max_out: 4096,
+        seed_turns: Vec::new(),
+        prompt: "Stopp mich".to_string(),
+    };
+    let started: StartedLiveChatTurn = h
+        .invoke("send_live_chat_message", json!({ "request": req }))
+        .expect("Start sollte gelingen");
+    let got_delta = h.wait_until(Duration::from_secs(3), || {
+        h.live_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, LiveChatEvent::TextDelta { .. }))
+    });
+    assert!(got_delta, "TextDelta vor Abbruch erwartet");
+
+    let cancelled: bool = h
+        .invoke(
+            "cancel_live_chat",
+            json!({ "sessionId": started.session_id }),
+        )
+        .expect("cancel_live_chat sollte gelingen");
+    assert!(cancelled);
+    let saw_cancelled = h.wait_until(Duration::from_secs(3), || {
+        h.live_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| matches!(ev, LiveChatEvent::Cancelled { .. }))
+    });
+    assert!(saw_cancelled, "Cancelled-Event fehlt");
+    let dto: Value = h
+        .invoke("get_job", json!({ "name": started.session_id }))
+        .unwrap();
+    assert_eq!(dto["status"], "cancelled");
+    assert_eq!(dto["rows"][0]["finish"], "CANCELLED");
+
+    // Seed aus Batch-Antwort + Fehler bei leerer Antwort.
+    let batch = sample_job(
+        "batches/seed-1",
+        JobStatus::Succeeded,
+        vec![
+            sample_row("prompt-1", "Frage 1", "Gute Antwort"),
+            sample_row("prompt-2", "Frage 2", "  "),
+        ],
+    );
+    h.insert_job(&batch);
+    let seed: LiveChatSeed = h
+        .invoke(
+            "prepare_live_chat_from_row",
+            json!({ "name": "batches/seed-1", "rowKey": "prompt-1" }),
+        )
+        .expect("Seed sollte gelingen");
+    assert_eq!(seed.turns.len(), 1);
+    assert_eq!(seed.turns[0].text, "Gute Antwort");
+    assert!(
+        h.invoke::<LiveChatSeed>(
+            "prepare_live_chat_from_row",
+            json!({ "name": "batches/seed-1", "rowKey": "prompt-2" }),
+        )
+        .is_err()
+    );
 }

@@ -979,6 +979,7 @@ fn interaction_parser_matches_real_issue_131_shape_and_settled_rows() {
         key: "prompt-2".to_string(),
         prompt: String::new(),
         text: String::new(),
+        thinking: None,
         model: String::new(),
         finish: "STOP".to_string(),
         usage: TokenUsage::default(),

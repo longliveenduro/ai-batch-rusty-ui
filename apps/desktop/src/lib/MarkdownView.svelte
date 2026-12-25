@@ -5,9 +5,10 @@
 
   interface Props {
     markdown: string;
+    streaming?: boolean;
   }
 
-  let { markdown }: Props = $props();
+  let { markdown, streaming = false }: Props = $props();
   let container: HTMLDivElement | null = $state(null);
   let renderRun = 0;
 
@@ -56,7 +57,7 @@
   $effect(() => {
     const blocks = rendered.mermaidBlocks;
     const root = container;
-    if (!root || blocks.length === 0) return;
+    if (streaming || !root || blocks.length === 0) return;
 
     const currentRun = ++renderRun;
     let cancelled = false;

@@ -100,9 +100,11 @@ describe('Sidebar', () => {
 
     const modeSelect = screen.getByLabelText('Betriebsart');
     expect(within(modeSelect).getByRole('option', { name: /Hintergrund/ })).toBeInTheDocument();
-    expect(within(modeSelect).getByRole('option', { name: /Live-Chat/ })).toBeDisabled();
+    expect(within(modeSelect).getByRole('option', { name: /Live-Chat/ })).not.toBeDisabled();
     await user.selectOptions(modeSelect, 'background');
     expect(onModeChange).toHaveBeenCalledWith('background');
+    await user.selectOptions(modeSelect, 'live_chat');
+    expect(onModeChange).toHaveBeenCalledWith('live_chat');
 
     const modelSelect = screen.getByLabelText('Modell');
     expect(within(modelSelect).getByRole('option', { name: 'gemini-4-carbon ★' })).toBeInTheDocument();
@@ -136,11 +138,11 @@ describe('Sidebar', () => {
     expect(screen.getByText('Nicht gesetzt (OPENAI_API_KEY)')).toBeInTheDocument();
   });
 
-  it('zeigt M3-Label, Preistabelle, Key-Quellen, Status-Badge und Auto-Naming-Hinweis', async () => {
+  it('zeigt M4-Label, Preistabelle, Key-Quellen, Status-Badge und Auto-Naming-Hinweis', async () => {
     const user = userEvent.setup();
     const { rerender } = render(Sidebar, makeProps());
 
-    expect(screen.getByText('Ubuntu 26.04 · Wayland · M3')).toBeInTheDocument();
+    expect(screen.getByText('Ubuntu 26.04 · Wayland · M4')).toBeInTheDocument();
     expect(screen.getByText('Stand: 18.12.2026 · inkl. Denk-Token')).toBeInTheDocument();
     expect(screen.getByText('Konfiguriert (Schlüsselbund)')).toBeInTheDocument();
     expect(

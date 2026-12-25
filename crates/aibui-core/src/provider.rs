@@ -83,7 +83,7 @@ impl ExecutionMode {
         match self {
             ExecutionMode::Batch => "Batch (50 % Rabatt)",
             ExecutionMode::Background => "Hintergrund (Long Decode)",
-            ExecutionMode::LiveChat => "Live-Chat (geplant – M4)",
+            ExecutionMode::LiveChat => "Live-Chat (Streaming)",
         }
     }
 
@@ -153,6 +153,7 @@ pub struct ProviderSpec {
     pub supported_modes: Vec<ExecutionMode>,
     pub has_background: bool,
     pub batch_ready: bool,
+    pub live_chat_ready: bool,
     pub supports_prompt_cache: bool,
     pub supports_code_execution: bool,
     pub code_execution_label: Option<String>,
@@ -184,6 +185,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             ],
             has_background: true,
             batch_ready: true,
+            live_chat_ready: true,
             supports_prompt_cache: false,
             supports_code_execution: true,
             code_execution_label: Some(
@@ -213,6 +215,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
             has_background: false,
             batch_ready: false,
+            live_chat_ready: true,
             supports_prompt_cache: false,
             supports_code_execution: false,
             code_execution_label: None,
@@ -236,6 +239,7 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
             supported_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
             has_background: false,
             batch_ready: false,
+            live_chat_ready: true,
             supports_prompt_cache: true,
             supports_code_execution: true,
             code_execution_label: Some(
@@ -534,19 +538,34 @@ pub trait BatchProvider: Send + Sync {
     async fn cancel_batch(&self, handle: &BatchJobHandle) -> Result<(), CoreError>;
 }
 
-/// Anfrage für einen interaktiven Live-Chat-Zug (geplant für Meilenstein M4).
+/// Rolle einer Nachricht im interaktiven Live-Chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveChatRole {
+    User,
+    Assistant,
+}
+
+/// Einzelne Textnachricht im Multi-Turn-Live-Chat-Verlauf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveChatMessage {
+    pub role: LiveChatRole,
+    pub text: String,
+}
+
+/// Anfrage für einen interaktiven Live-Chat-Zug (Meilenstein M4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveChatRequest {
     pub model: String,
     pub system: String,
     pub files: Vec<UploadedFile>,
-    pub messages: Vec<String>,
+    pub messages: Vec<LiveChatMessage>,
     pub thinking_effort: Option<String>,
     pub max_output_tokens: u32,
 }
 
-/// Stream-Ereignis während einer Live-Chat-Antwort (ab M4).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Stream-Ereignis während einer Live-Chat-Antwort (M4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LiveChatStreamEvent {
     ThinkingDelta { text: String },
@@ -555,10 +574,17 @@ pub enum LiveChatStreamEvent {
     Failed { message: String },
 }
 
-/// Vorbereitete Schnittstelle für direkten Streaming-Chat (Meilenstein M4).
+/// Schnittstelle für direkten Streaming-Chat (Meilenstein M4).
 #[async_trait]
 pub trait LiveChatProvider: Send + Sync {
     fn provider(&self) -> Provider;
+
+    async fn upload_file(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        mime_type: &str,
+    ) -> Result<UploadedFile, CoreError>;
 
     async fn send_message_stream(
         &self,

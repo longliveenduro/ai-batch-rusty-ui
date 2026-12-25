@@ -17,6 +17,7 @@
     isDemo,
     actionBusy,
     onContinue,
+    onStartLiveChat = () => {},
   }: {
     jobName?: string;
     row: JobRow;
@@ -25,6 +26,7 @@
     isDemo: boolean;
     actionBusy: boolean;
     onContinue: (rowKey: string) => void;
+    onStartLiveChat?: (rowKey: string) => void;
   } = $props();
 
   let copyLabel = $state('Als Text kopieren');
@@ -51,6 +53,7 @@
   const historyTurns = $derived(rowHistoryTurns(row.prompt, row.text, fallbackPrompt));
   const historyText = $derived(showHistory && historyTurns ? conversationText(historyTurns) : '');
   const rawUsageJson = $derived(formatRawUsage(row.usage.raw));
+  const hasThinking = $derived(Boolean(row.thinking && row.thinking.trim()));
 
   async function onCopyPlainText() {
     const plain = markdownToPlainText(row.text);
@@ -100,6 +103,15 @@
       />
     </div>
   {/if}
+  {#if hasThinking}
+    <details class="thinking-box" style="margin-bottom: 10px;">
+      <summary class="thinking-summary">
+        <span class="details-title">Denkprozess</span>
+        <span class="muted">{formatInteger(row.thinking!.length)} Zeichen</span>
+      </summary>
+      <div class="thinking-body">{row.thinking}</div>
+    </details>
+  {/if}
   {#if row.text}
     <MarkdownView markdown={row.text} />
   {/if}
@@ -143,6 +155,15 @@
         </button>
       {/if}
       {#if !isDemo}
+        <button
+          type="button"
+          class="btn"
+          title="Aus Batch-Antwort Live-Chat starten"
+          disabled={actionBusy || !row.text.trim()}
+          onclick={() => onStartLiveChat(row.key)}
+        >
+          Live-Chat starten
+        </button>
         <button
           type="button"
           class="btn"
