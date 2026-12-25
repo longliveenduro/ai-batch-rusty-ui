@@ -2,11 +2,22 @@
   import FilePicker from './FilePicker.svelte';
   import LiveChatTurnCard from './LiveChatTurnCard.svelte';
   import type { KeyStatus, ModelItem, ProviderId, ProviderSpec } from './api';
+  import { copyToClipboard } from './clipboard';
+  import type { StatusMessage } from './jobState';
   import {
+    evaluateLongChatWarning,
+    formatLiveChatTranscript,
+    formatLongChatStats,
+    needsNewChatConfirmation,
+    newChatConfirmMessage,
+  } from './liveChatFormat';
+  import {
+    canRetryTurn,
     canSendLiveChat,
     isLiveChatSubmitShortcut,
     type LiveChatSnapshot,
   } from './liveChatState';
+  import { formatDefaultLabel } from './naming';
 
   let {
     selectedProvider,
@@ -17,6 +28,10 @@
     fileProblems,
     effortsAsOf,
     snapshot,
+    autoName = false,
+    geminiKeyConfigured = false,
+    nameSourceChars = 1500,
+    labelNotice = null,
     chatLabel = $bindable(),
     systemPrompt = $bindable(),
     selectedEffort = $bindable(),
@@ -26,6 +41,8 @@
     onSend,
     onCancel,
     onNewChat,
+    onRetry = () => {},
+    onExportMarkdown = () => {},
   }: {
     selectedProvider: ProviderId;
     currentProvider: ProviderSpec | null;
@@ -35,6 +52,10 @@
     fileProblems: string[];
     effortsAsOf: string;
     snapshot: LiveChatSnapshot;
+    autoName?: boolean;
+    geminiKeyConfigured?: boolean;
+    nameSourceChars?: number;
+    labelNotice?: StatusMessage | null;
     chatLabel: string;
     systemPrompt: string;
     selectedEffort: string;
@@ -44,9 +65,15 @@
     onSend: () => void;
     onCancel: () => void;
     onNewChat: () => void;
+    onRetry?: () => void;
+    onExportMarkdown?: () => void;
   } = $props();
 
   let optionsOpen = $state(false);
+  let confirmingNewChat = $state(false);
+  let copyTranscriptLabel = $state('Gesamten Verlauf kopieren');
+  let longChatWarningDismissed = $state(false);
+  let lastWarningScope = '';
   let messagesEl: HTMLDivElement | null = $state(null);
 
   const providerName = $derived(currentProvider?.display_name ?? selectedProvider);
@@ -60,6 +87,34 @@
   const sendEnabled = $derived(
     canSendLiveChat(ready, keyConfigured, fileProblems.length, draftMessage, snapshot.streaming),
   );
+  const hasTurns = $derived(snapshot.turns.length > 0);
+  const canExport = $derived(Boolean(snapshot.sessionId) && hasTurns && !snapshot.streaming);
+  const needsNewConfirm = $derived(needsNewChatConfirmation(snapshot, draftMessage));
+  const confirmNewText = $derived(newChatConfirmMessage(snapshot, draftMessage));
+  const namingActive = $derived(!snapshot.sessionId && autoName && geminiKeyConfigured);
+  const labelPlaceholder = $derived(
+    namingActive
+      ? 'automatisch aus dem Prompt'
+      : formatDefaultLabel(selectedProvider, 'live_chat', false),
+  );
+  const showCrossProviderHint = $derived(
+    namingActive && selectedProvider !== 'gemini' && !chatLabel.trim(),
+  );
+  const longChatWarning = $derived(evaluateLongChatWarning(snapshot.turns));
+
+  $effect(() => {
+    const scope = snapshot.turns.length === 0 ? '' : (snapshot.sessionId ?? '__seed__');
+    if (scope !== lastWarningScope) {
+      lastWarningScope = scope;
+      longChatWarningDismissed = false;
+    }
+  });
+
+  $effect(() => {
+    if (!needsNewConfirm || snapshot.streaming) {
+      confirmingNewChat = false;
+    }
+  });
 
   $effect(() => {
     const last = snapshot.turns[snapshot.turns.length - 1];
@@ -75,15 +130,39 @@
       onSend();
     }
   }
+
+  async function onCopyTranscript() {
+    const ok = await copyToClipboard(formatLiveChatTranscript(snapshot.turns, chatLabel));
+    copyTranscriptLabel = ok ? 'Kopiert ✓' : 'Fehler';
+    setTimeout(() => {
+      copyTranscriptLabel = 'Gesamten Verlauf kopieren';
+    }, 1600);
+  }
+
+  function onNewChatClick() {
+    if (needsNewConfirm) {
+      confirmingNewChat = true;
+      return;
+    }
+    onNewChat();
+  }
+
+  function onConfirmNewChat() {
+    confirmingNewChat = false;
+    onNewChat();
+  }
 </script>
 
 <div class="card live-chat-card">
   <div class="live-chat-header">
     <div class="row" style="gap: 10px;">
       <h2>Live-Chat ({providerName})</h2>
+      {#if chatLabel.trim()}
+        <span class="live-chat-title" title={chatLabel.trim()}>{chatLabel.trim()}</span>
+      {/if}
       {#if snapshot.sessionId}
         <span class="badge ok">Gespeichert</span>
-      {:else if snapshot.turns.length > 0}
+      {:else if hasTurns}
         <span class="badge accent">Vorbereitet (wird beim Senden gespeichert)</span>
       {:else}
         <span class="badge">Neu</span>
@@ -91,9 +170,53 @@
     </div>
     <div class="row" style="gap: 8px;">
       <span class="muted">Standardpreis · SSE-Streaming</span>
-      <button type="button" class="btn btn-compact" disabled={snapshot.streaming} onclick={onNewChat}>
-        Neuer Chat
-      </button>
+      {#if hasTurns}
+        <button
+          type="button"
+          class="btn btn-compact"
+          disabled={snapshot.streaming}
+          onclick={onCopyTranscript}
+        >
+          {copyTranscriptLabel}
+        </button>
+      {/if}
+      {#if snapshot.sessionId && hasTurns}
+        <button
+          type="button"
+          class="btn btn-compact"
+          disabled={!canExport}
+          onclick={onExportMarkdown}
+        >
+          Als Markdown exportieren
+        </button>
+      {/if}
+      {#if confirmingNewChat}
+        <span class="muted">{confirmNewText}</span>
+        <button
+          type="button"
+          class="btn danger btn-compact"
+          disabled={snapshot.streaming}
+          onclick={onConfirmNewChat}
+        >
+          Verwerfen & neu
+        </button>
+        <button
+          type="button"
+          class="btn btn-compact"
+          onclick={() => (confirmingNewChat = false)}
+        >
+          Abbrechen
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="btn btn-compact"
+          disabled={snapshot.streaming}
+          onclick={onNewChatClick}
+        >
+          Neuer Chat
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -150,30 +273,58 @@
           <input
             id="chat-label-input"
             type="text"
-            placeholder="z. B. Architektur-Rückfragen"
+            placeholder={labelPlaceholder}
             bind:value={chatLabel}
           />
         </div>
       </div>
+      {#if showCrossProviderHint}
+        <p class="muted options-hint">
+          Der Chat-Name wird mit Gemini erzeugt: Ein Auszug des ersten Prompts (höchstens
+          {nameSourceChars} Zeichen, ohne Dateien) geht dafür an Google, auch bei einem
+          {providerName}-Chat. Abschalten: Seitenleiste, „Namen der Einträge“.
+        </p>
+      {/if}
     </div>
   </details>
 
+  {#if longChatWarning && !longChatWarningDismissed}
+    <div class="notice warn live-chat-long-warning">
+      <span>
+        <strong>Langer Verlauf ({formatLongChatStats(longChatWarning)}):</strong>
+        Bei jeder weiteren Nachricht wird der gesamte bisherige Textverlauf erneut zum
+        Standardpreis gesendet (frühere Denkprozesse werden nicht erneut übertragen). Bei einem
+        Themenwechsel spart „Neuer Chat“ Token.
+      </span>
+      <button
+        type="button"
+        class="btn btn-compact"
+        onclick={() => (longChatWarningDismissed = true)}
+      >
+        Ausblenden
+      </button>
+    </div>
+  {/if}
+
   <div class="chat-messages" bind:this={messagesEl}>
-    {#if snapshot.turns.length === 0}
+    {#if !hasTurns}
       <p class="muted chat-empty">
         Stelle eine Frage für eine direkte Streaming-Antwort über {providerName}. Alle Runden und
         der Denkprozess werden automatisch in SQLite gespeichert und erscheinen auch im Tab
         „Jobs & Ergebnisse“.
       </p>
     {:else}
-      {#each snapshot.turns as turn (turn.key)}
-        <LiveChatTurnCard {turn} />
+      {#each snapshot.turns as turn, index (turn.key)}
+        <LiveChatTurnCard {turn} canRetry={canRetryTurn(snapshot, index)} {onRetry} />
       {/each}
     {/if}
   </div>
 
   {#if snapshot.progress}
     <div class="notice warn">{snapshot.progress}</div>
+  {/if}
+  {#if labelNotice}
+    <div class={['notice', labelNotice.kind]}>{labelNotice.text}</div>
   {/if}
   {#if snapshot.notice}
     <div class={['notice', snapshot.notice.kind]}>{snapshot.notice.text}</div>

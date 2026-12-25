@@ -1131,4 +1131,153 @@ describe('App – Live-Chat (Tab-Sync, Streaming, Abbruch & Batch-Übergabe)', (
     expect(await screen.findByText('Vorherige Antwort')).toBeInTheDocument();
     expect(screen.getByText('Gespeichert')).toBeInTheDocument();
   });
+
+  it('sendet Auto-Naming-Optionen, puffert frühes label_chosen und aktualisiert den Titel live', async () => {
+    const user = userEvent.setup();
+    let resolveStart!: (val: { session_id: string; row_key: string }) => void;
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true }),
+      onInvoke(cmd) {
+        if (cmd === 'send_live_chat_message') {
+          return new Promise((resolve) => {
+            resolveStart = resolve;
+          });
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat' }));
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Was ist Rust?');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+
+    await waitFor(() => {
+      const call = tauri.calls.find((c) => c.cmd === 'send_live_chat_message');
+      expect(call?.args?.request).toMatchObject({
+        auto_name: true,
+        name_model: 'gemini-3.5-flash-lite',
+        name_think: 'medium',
+      });
+    });
+
+    // Frühes label_chosen während send_live_chat_message wird gepuffert
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'live/an-1',
+      previous_name: null,
+      label: 'Rust kurz erklärt',
+      generated: true,
+      warning: null,
+    });
+    resolveStart({ session_id: 'live/an-1', row_key: 'prompt-1' });
+
+    expect(await screen.findByText('Rust kurz erklärt')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Chat-Name aus dem ersten Prompt erzeugt: „Rust kurz erklärt“.'),
+    ).toBeInTheDocument();
+
+    // Warnungsfall für den aktuellen Chat bleibt sichtbar
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'live/an-1',
+      previous_name: null,
+      label: 'Rust kurz erklärt',
+      generated: false,
+      warning: 'Quota voll.',
+    });
+    expect(await screen.findByText(/Quota voll\./)).toHaveClass('notice', 'warn');
+  });
+
+  it('wiederholt die letzte Runde (inkl. Fehler-Rollback) und exportiert Markdown via get_job-Fallback', async () => {
+    const user = userEvent.setup();
+    const savedLive = makeJobEntry({
+      name: 'live/retry-ui',
+      mode: 'live_chat',
+      label: 'Retry Chat',
+      file_stem: 'Retry Chat',
+      rows: [
+        {
+          key: 'prompt-1',
+          prompt: 'Erkläre Retry',
+          text: 'Alte Antwort',
+          thinking: null,
+          model: 'gemini-4-carbon',
+          finish: 'CANCELLED',
+          finish_notice: null,
+          usage: { input: 10, cached: 0, thinking: 0, output: 5, tool: 0 },
+          error: null,
+          secs: 1,
+          files: [],
+        },
+      ],
+    });
+    let failRetry = true;
+    const tauri = setupTauriMocks({
+      jobs: [],
+      saveDialogResult: '/tmp/export/retry-chat.md',
+      onInvoke(cmd, args) {
+        if (cmd === 'list_jobs') {
+          return args?.search === 'unbekannt' ? [] : [savedLive];
+        }
+        if (cmd === 'get_job' && args?.name === 'live/retry-ui') return savedLive;
+        if (cmd === 'retry_live_chat_turn') {
+          if (failRetry) throw new Error('Provider überlastet');
+          return { session_id: 'live/retry-ui', row_key: 'prompt-1' };
+        }
+        if (cmd === 'export_job_markdown') return 64;
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Im Live-Chat öffnen' }));
+    expect(await screen.findByText('Alte Antwort')).toBeInTheDocument();
+
+    // Fehler bei Retry stellt vorherige Antwort wieder her
+    await user.click(screen.getByRole('button', { name: 'Antwort neu generieren' }));
+    expect(await screen.findByText(/Provider überlastet/)).toHaveClass('notice', 'err');
+    expect(screen.getByText('Alte Antwort')).toBeInTheDocument();
+
+    // Erfolgreicher Retry
+    failRetry = false;
+    await user.click(screen.getByRole('button', { name: 'Antwort neu generieren' }));
+    await waitFor(() => {
+      expect(tauri.calls.filter((c) => c.cmd === 'retry_live_chat_turn')).toHaveLength(2);
+    });
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: 'live/retry-ui',
+      row_key: 'prompt-1',
+      row: {
+        ...savedLive.rows[0],
+        text: 'Neue Antwort',
+        finish: 'STOP',
+      },
+    });
+    expect(await screen.findByText('Neue Antwort')).toBeInTheDocument();
+
+    // Direkter Markdown-Export nutzt get_job-Fallback, falls Chat nicht in storedJobs liegt
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    const searchInput = await screen.findByPlaceholderText('Verlauf durchsuchen…');
+    await user.type(searchInput, 'unbekannt');
+    await waitFor(() => {
+      expect(screen.getAllByText(/Kein Eintrag passt zu „unbekannt“/).length).toBeGreaterThan(0);
+    });
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    const getJobCallsBefore = tauri.calls.filter((c) => c.cmd === 'get_job').length;
+    await user.click(screen.getByRole('button', { name: 'Als Markdown exportieren' }));
+
+    await waitFor(() => {
+      expect(tauri.calls.filter((c) => c.cmd === 'get_job').length).toBeGreaterThan(
+        getJobCallsBefore,
+      );
+    });
+    expect(saveDialogMock).toHaveBeenLastCalledWith({
+      defaultPath: 'Retry Chat.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    expect(await screen.findByText('Markdown exportiert: retry-chat.md')).toBeInTheDocument();
+  });
 });

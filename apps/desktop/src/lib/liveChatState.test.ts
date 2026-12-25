@@ -4,14 +4,17 @@ import type { JobRow, LiveChatSeed } from './api';
 import {
   applyLiveChatEvent,
   bindStartedTurn,
+  canRetryTurn,
   canSendLiveChat,
   emptyLiveChatSnapshot,
   failPendingTurn,
   replayLiveChatEvents,
   startPendingTurn,
+  startRetryTurn,
   toSeedTurns,
   turnsFromJob,
   turnsFromSeed,
+  type LiveChatSnapshot,
 } from './liveChatState';
 
 const sampleRow = (overrides: Partial<JobRow> = {}): JobRow => ({
@@ -124,5 +127,63 @@ describe('liveChatState', () => {
     expect(canSendLiveChat(true, true, 1, 'Hallo', false)).toBe(false);
     expect(canSendLiveChat(true, true, 0, '   ', false)).toBe(false);
     expect(canSendLiveChat(true, true, 0, 'Hallo', true)).toBe(false);
+  });
+
+  it('unterstützt Retry-Statuswechsel und canRetryTurn', () => {
+    const snap: LiveChatSnapshot = {
+      sessionId: 'live/r1',
+      streaming: false,
+      progress: 'Alt',
+      notice: { kind: 'err', text: 'Fehler' },
+      turns: [
+        {
+          key: 'prompt-1',
+          prompt: 'Erste Frage',
+          text: 'Erste Antwort',
+          thinking: '',
+          model: 'gemini-4-carbon',
+          finish: 'STOP',
+          usage: null,
+          error: '',
+          secs: 1,
+          streaming: false,
+        },
+        {
+          key: 'prompt-2',
+          prompt: 'Zweite Frage',
+          text: 'Teiltext',
+          thinking: 'Teilgedanke',
+          model: 'gemini-4-carbon',
+          finish: 'CANCELLED',
+          usage: { input: 5, cached: 0, thinking: 1, output: 2, tool: 0 },
+          error: 'Abgebrochen',
+          secs: 3,
+          streaming: false,
+        },
+      ],
+    };
+
+    expect(canRetryTurn(snap, 0)).toBe(false);
+    expect(canRetryTurn(snap, 1)).toBe(true);
+    expect(canRetryTurn({ ...snap, sessionId: null }, 1)).toBe(false);
+    expect(canRetryTurn({ ...snap, streaming: true }, 1)).toBe(false);
+
+    const retrying = startRetryTurn(snap, 'prompt-2', 'gemini-4-neon');
+    expect(retrying.streaming).toBe(true);
+    expect(retrying.progress).toBe('');
+    expect(retrying.notice).toBeNull();
+    expect(retrying.turns[0].text).toBe('Erste Antwort');
+    expect(retrying.turns[1]).toMatchObject({
+      key: 'prompt-2',
+      prompt: 'Zweite Frage',
+      text: '',
+      thinking: '',
+      model: 'gemini-4-neon',
+      finish: '',
+      usage: null,
+      error: '',
+      secs: null,
+      streaming: true,
+    });
   });
 });

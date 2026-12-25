@@ -1357,6 +1357,25 @@ details[open] > summary .details-title::before {
   font-size: 16px;
 }
 
+.live-chat-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-chat-long-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
 .live-chat-options-body {
   margin-top: 10px;
   display: flex;

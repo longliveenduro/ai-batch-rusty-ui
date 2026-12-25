@@ -108,8 +108,8 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v3):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,12** (`MAX_AVERAGE_CC`)
-   - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,45** (`MAX_MODULE_AVERAGE_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,11** (`MAX_AVERAGE_CC`)
+   - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,40** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 
 ```bash

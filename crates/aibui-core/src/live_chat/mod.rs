@@ -16,7 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::CoreError;
 use crate::file_cache::FileCacheStore;
-use crate::jobs::factory::missing_key_message;
+use crate::jobs::factory::{JobNamer, create_gemini_namer, missing_key_message};
 use crate::live_chat::claude::ClaudeLiveChatProvider;
 use crate::live_chat::gemini::GeminiLiveChatProvider;
 use crate::live_chat::openai::OpenAiLiveChatProvider;
@@ -33,7 +33,7 @@ pub use gemini::GeminiLiveChatProvider as GeminiStreamProvider;
 pub use openai::{DEFAULT_OPENAI_BASE_URL, OpenAiLiveChatConfig};
 pub use runner::{
     LiveChatEvent, LiveChatEventSink, LiveChatRunner, LiveChatTurnTask, NoopLiveChatEventSink,
-    SendLiveChatRequest, StartedLiveChatTurn,
+    RetryLiveChatRequest, SendLiveChatRequest, StartedLiveChatTurn,
 };
 pub use seed::{LiveChatSeed, LiveChatSeedTurn, live_chat_seed_from_job};
 pub use sse::{SseEvent, SseParser, consume_sse_response};
@@ -43,6 +43,11 @@ const MAX_ERROR_BODY_CHARS: usize = 300;
 /// Schnittstelle zum Erzeugen konkreter [`LiveChatProvider`]-Instanzen (austauschbar in Tests).
 pub trait LiveChatProviderFactory: Send + Sync {
     fn create_live_chat(&self, provider: Provider) -> Result<Arc<dyn LiveChatProvider>, CoreError>;
+
+    /// Liefert optional einen Namensgenerator (`Ok(None)`, falls kein Gemini-API-Key hinterlegt ist).
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        Ok(None)
+    }
 }
 
 /// Produktive Factory für Live-Chat-Provider auf Basis von [`SecretStore`] und [`FileCacheStore`].
@@ -85,6 +90,10 @@ impl<S: SecretStore> LiveChatProviderFactory for DefaultLiveChatProviderFactory<
             Provider::OpenAi => Ok(Arc::new(OpenAiLiveChatProvider::new(api_key, cache)?)),
             Provider::Claude => Ok(Arc::new(ClaudeLiveChatProvider::new(api_key, cache)?)),
         }
+    }
+
+    fn create_namer(&self) -> Result<Option<Arc<dyn JobNamer>>, CoreError> {
+        create_gemini_namer(&self.secrets, &self.cache, &self.data_dir)
     }
 }
 

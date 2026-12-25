@@ -32,7 +32,8 @@ use crate::jobs::{
 };
 pub use crate::live_chat::{LIVE_CHAT_EVENT_NAME, TauriLiveChatEventSink};
 use crate::live_chat::{
-    cancel_live_chat, get_job, prepare_live_chat_from_row, send_live_chat_message,
+    cancel_live_chat, get_job, prepare_live_chat_from_row, retry_live_chat_turn,
+    send_live_chat_message,
 };
 
 /// Gemeinsamer Anwendungszustand im Tauri-Host.
@@ -336,6 +337,7 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         save_artifact_as,
         export_job_markdown,
         send_live_chat_message,
+        retry_live_chat_turn,
         cancel_live_chat,
         prepare_live_chat_from_row,
         get_job,
