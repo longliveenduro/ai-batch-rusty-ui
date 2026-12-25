@@ -25,17 +25,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aibui_core::{
-    ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, ArtifactStore, ClaudeLiveChatProvider,
-    DEFAULT_CLAUDE_BASE_URL, DefaultLiveChatProviderFactory, ExecutionMode, FileCacheStore,
-    GeminiLiveChatProvider, HttpClientConfig, JobRow, JobStatus, JobStore, KeySource,
-    LiveChatEvent, LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatRequest,
-    LiveChatRole, LiveChatRunner, LiveChatStreamEvent, NoopEventSink, OpenAiLiveChatProvider,
-    PriceBook, Provider, SecretStore, SendLiveChatRequest, SharedJobStoreCache, SystemSecretStore,
-    UploadedFile, build_http_client, estimate_row_cost, mask_secrets, sha256_hex,
+    ANTHROPIC_API_VERSION, ArtifactStore, ClaudeLiveChatProvider, DEFAULT_CLAUDE_BASE_URL,
+    DefaultLiveChatProviderFactory, ExecutionMode, FileCacheStore, GeminiLiveChatProvider,
+    HttpClientConfig, JobRow, JobStatus, JobStore, KeySource, LiveChatEvent, LiveChatEventSink,
+    LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole, LiveChatRunner,
+    LiveChatStreamEvent, NoopEventSink, OpenAiLiveChatProvider, PriceBook, Provider, SecretStore,
+    SendLiveChatRequest, SharedJobStoreCache, SystemSecretStore, UploadedFile, build_http_client,
+    estimate_row_cost, mask_secrets, sha256_hex,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
@@ -973,6 +973,14 @@ async fn live_claude_stream_thinking_usage_and_file_cache() {
         "Unerwartete Claude-File-ID: {}",
         uploaded.id
     );
+    let cached = cache
+        .get_cached_file(Provider::Claude, &uploaded.sha256)
+        .expect("Cache lesen")
+        .expect("Cache-Eintrag vorhanden");
+    let expires_at = cached
+        .expires_at
+        .expect("Server-expires_at im Claude-GA-Cache erwartet");
+    assert_claude_ga_ttl_approx_72h(expires_at, "live-chat-claude");
 
     let (collected, elapsed) = run_stream_roundtrip(
         &provider,
@@ -1242,6 +1250,14 @@ async fn live_claude_prompt_cache_1h_write_and_read() {
     assert_eq!(row_2.usage.cached, raw_read);
 }
 
+fn assert_claude_ga_ttl_approx_72h(expires_at: Timestamp, tag: &str) {
+    let remaining = expires_at.duration_since(Timestamp::now());
+    assert!(
+        remaining >= SignedDuration::from_hours(71) && remaining <= SignedDuration::from_hours(73),
+        "[{tag}] Erwartet expires_at ~72 h in der Zukunft, tatsächlich: {expires_at} ({remaining:?})"
+    );
+}
+
 async fn claude_files_probe_get(
     client: &reqwest::Client,
     api_key: &str,
@@ -1252,7 +1268,6 @@ async fn claude_files_probe_get(
         .get(&url)
         .header("x-api-key", api_key)
         .header("anthropic-version", ANTHROPIC_API_VERSION)
-        .header("anthropic-beta", ANTHROPIC_FILES_BETA)
         .send()
         .await
         .unwrap_or_else(|err| {
@@ -1270,65 +1285,135 @@ async fn claude_files_probe_get(
     (status, body)
 }
 
-async fn verify_claude_files_api_error_codes(
-    provider: &ClaudeLiveChatProvider,
+async fn verify_claude_generated_file_meta(
+    client: &reqwest::Client,
     api_key: &str,
     generated_file_id: &str,
+    expected_png_bytes: usize,
     tag: &str,
 ) {
-    let client = build_http_client(&HttpClientConfig::quick()).expect("HTTP-Client");
-    let (gen_status, gen_meta) =
-        claude_files_probe_get(&client, api_key, &format!("/v1/files/{generated_file_id}")).await;
-    println!("[{tag}] probe generated_meta status={gen_status} body={gen_meta}");
-    assert_eq!(gen_status, 200, "[{tag}] Metadaten der erzeugten Datei");
-    let gen_json: serde_json::Value = serde_json::from_str(&gen_meta).expect("JSON");
+    let (status, body) =
+        claude_files_probe_get(client, api_key, &format!("/v1/files/{generated_file_id}")).await;
+    println!("[{tag}] probe generated_meta status={status} body={body}");
+    assert_eq!(status, 200, "[{tag}] Metadaten der erzeugten Datei");
+    let json: serde_json::Value = serde_json::from_str(&body).expect("JSON");
     assert_eq!(
-        gen_json
-            .get("downloadable")
-            .and_then(serde_json::Value::as_bool),
-        Some(true),
-        "[{tag}] erzeugte Datei sollte downloadable=true sein"
+        json.get("id").and_then(serde_json::Value::as_str),
+        Some(generated_file_id)
     );
-
-    let uploaded = provider
-        .upload_file(
-            "nicht-downloadbar.txt",
-            format!("Probe {}", unique_nonce()).as_bytes(),
-            "text/plain",
-        )
-        .await
-        .unwrap_or_else(|err| panic!("[{tag}] Test-Upload fehlgeschlagen: {err}"));
-
-    let (up_status, up_meta) =
-        claude_files_probe_get(&client, api_key, &format!("/v1/files/{}", uploaded.id)).await;
-    println!("[{tag}] probe uploaded_meta status={up_status} body={up_meta}");
-    assert_eq!(up_status, 200, "[{tag}] Metadaten der hochgeladenen Datei");
-    let up_json: serde_json::Value = serde_json::from_str(&up_meta).expect("JSON");
+    assert!(
+        json.get("filename")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    );
+    assert!(json.get("expires_at").is_some());
     assert_eq!(
-        up_json
-            .get("downloadable")
+        json.get("downloadable")
             .and_then(serde_json::Value::as_bool),
-        Some(false),
-        "[{tag}] hochgeladene Datei sollte downloadable=false sein"
+        Some(true)
     );
+    assert_eq!(
+        json.get("size_bytes").and_then(serde_json::Value::as_u64),
+        Some(expected_png_bytes as u64)
+    );
+}
 
-    let (not_dl_status, not_dl_body) = claude_files_probe_get(
-        &client,
-        api_key,
-        &format!("/v1/files/{}/content", uploaded.id),
-    )
-    .await;
+async fn verify_claude_uploaded_file_meta(
+    client: &reqwest::Client,
+    api_key: &str,
+    file_id: &str,
+    expected_bytes: usize,
+    tag: &str,
+) {
+    let (status, body) =
+        claude_files_probe_get(client, api_key, &format!("/v1/files/{file_id}")).await;
+    println!("[{tag}] probe uploaded_meta status={status} body={body}");
+    assert_eq!(status, 200, "[{tag}] Metadaten der hochgeladenen Datei");
+    let json: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(
+        json.get("id").and_then(serde_json::Value::as_str),
+        Some(file_id)
+    );
+    assert_eq!(
+        json.get("filename").and_then(serde_json::Value::as_str),
+        Some("nicht-downloadbar.txt")
+    );
+    let expires_at = json
+        .get("expires_at")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| s.parse::<Timestamp>().ok())
+        .unwrap_or_else(|| panic!("[{tag}] RFC-3339 expires_at erwartet: {body}"));
+    assert_claude_ga_ttl_approx_72h(expires_at, tag);
+    assert_eq!(
+        json.get("downloadable")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        json.get("size_bytes").and_then(serde_json::Value::as_u64),
+        Some(expected_bytes as u64)
+    );
+}
+
+async fn verify_claude_file_error_probes(
+    client: &reqwest::Client,
+    api_key: &str,
+    uploaded_id: &str,
+    tag: &str,
+) {
+    let (not_dl_status, not_dl_body) =
+        claude_files_probe_get(client, api_key, &format!("/v1/files/{uploaded_id}/content")).await;
     println!("[{tag}] probe not_downloadable_content status={not_dl_status} body={not_dl_body}");
     assert_eq!(not_dl_status, 400, "[{tag}] Erwartet HTTP 400");
+    let not_dl_json: serde_json::Value = serde_json::from_str(&not_dl_body).expect("JSON");
+    assert_eq!(
+        not_dl_json
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("invalid_request_error")
+    );
+    assert_eq!(
+        not_dl_json
+            .pointer("/error/details/error_code")
+            .and_then(serde_json::Value::as_str),
+        Some("file_not_downloadable")
+    );
 
     let (missing_status, missing_body) = claude_files_probe_get(
-        &client,
+        client,
         api_key,
         &format!("/v1/files/{NONEXISTENT_CLAUDE_FILE_ID}/content"),
     )
     .await;
     println!("[{tag}] probe missing_content status={missing_status} body={missing_body}");
     assert_eq!(missing_status, 404, "[{tag}] Erwartet HTTP 404");
+    let missing_json: serde_json::Value = serde_json::from_str(&missing_body).expect("JSON");
+    assert_eq!(
+        missing_json
+            .pointer("/error/type")
+            .and_then(serde_json::Value::as_str),
+        Some("not_found_error")
+    );
+}
+
+async fn verify_claude_files_api_error_codes(
+    provider: &ClaudeLiveChatProvider,
+    api_key: &str,
+    generated_file_id: &str,
+    expected_png_bytes: usize,
+    tag: &str,
+) {
+    let client = build_http_client(&HttpClientConfig::quick()).expect("HTTP-Client");
+    verify_claude_generated_file_meta(&client, api_key, generated_file_id, expected_png_bytes, tag)
+        .await;
+    let upload_bytes = format!("Probe {}", unique_nonce()).into_bytes();
+    let uploaded = provider
+        .upload_file("nicht-downloadbar.txt", &upload_bytes, "text/plain")
+        .await
+        .unwrap_or_else(|err| panic!("[{tag}] Test-Upload fehlgeschlagen: {err}"));
+    verify_claude_uploaded_file_meta(&client, api_key, &uploaded.id, upload_bytes.len(), tag).await;
+    verify_claude_file_error_probes(&client, api_key, &uploaded.id, tag).await;
 }
 
 #[tokio::test]
@@ -1397,5 +1482,5 @@ async fn live_claude_code_execution_artifact_download_and_error_codes() {
     );
     assert_no_base64_and_no_secret(&row, &api_key, Provider::Claude, Some(&png_bytes));
 
-    verify_claude_files_api_error_codes(&provider, &api_key, &file_id, tag).await;
+    verify_claude_files_api_error_codes(&provider, &api_key, &file_id, png_bytes.len(), tag).await;
 }

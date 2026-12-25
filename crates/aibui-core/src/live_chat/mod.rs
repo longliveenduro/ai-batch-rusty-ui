@@ -27,8 +27,8 @@ use crate::provider::{
 use crate::secrets::SecretStore;
 
 pub use claude::{
-    ANTHROPIC_API_VERSION, ANTHROPIC_FILES_BETA, CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE,
-    ClaudeLiveChatConfig, DEFAULT_CLAUDE_BASE_URL,
+    ANTHROPIC_API_VERSION, CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE, ClaudeLiveChatConfig,
+    DEFAULT_CLAUDE_BASE_URL,
 };
 pub use gemini::GeminiLiveChatProvider as GeminiStreamProvider;
 pub use openai::{DEFAULT_OPENAI_BASE_URL, OpenAiLiveChatConfig};

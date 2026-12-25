@@ -42,9 +42,6 @@ pub const DEFAULT_CLAUDE_BASE_URL: &str = "https://api.anthropic.com";
 /// API-Version für Anthropic `/v1/messages` und `/v1/files`.
 pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
-/// Beta-Header für die Anthropic Files API.
-pub const ANTHROPIC_FILES_BETA: &str = "files-api-2025-04-14";
-
 /// Lebensdauer der expliziten Prompt-Cache-Marke auf dem Datei-Prefix (GA, kein Beta-Header nötig).
 pub const CLAUDE_CACHE_TTL: &str = "1h";
 
@@ -122,8 +119,7 @@ impl ClaudeLiveChatProvider {
             .client
             .get(url)
             .header("x-api-key", self.key_header()?)
-            .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .header("anthropic-beta", ANTHROPIC_FILES_BETA))
+            .header("anthropic-version", ANTHROPIC_API_VERSION))
     }
 
     async fn verify_remote_file(&self, file_id: &str) -> bool {
@@ -134,7 +130,13 @@ impl ClaudeLiveChatProvider {
         let Ok(resp) = req.send().await else {
             return false;
         };
-        resp.status().is_success()
+        let Some(resp) = resp.status().is_success().then_some(resp) else {
+            return false;
+        };
+        let Ok(val) = resp.json::<Value>().await else {
+            return false;
+        };
+        is_claude_file_unexpired(&val, Timestamp::now(), CLAUDE_LIVE_MIN_REMAINING)
     }
 
     async fn upload_remote_file(
@@ -148,7 +150,10 @@ impl ClaudeLiveChatProvider {
             .file_name(safe_name)
             .mime_str(claude_mime)
             .map_err(|err| make_provider_error(Provider::Claude, err.to_string()))?;
-        let form = Form::new().part("file", part);
+        let ttl_secs = CLAUDE_FILE_TTL.as_secs().to_string();
+        let form = Form::new()
+            .text("expires_in_seconds", ttl_secs)
+            .part("file", part);
         let url = format!("{}/v1/files", self.base_url);
 
         let resp = self
@@ -156,7 +161,6 @@ impl ClaudeLiveChatProvider {
             .post(&url)
             .header("x-api-key", self.key_header()?)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .header("anthropic-beta", ANTHROPIC_FILES_BETA)
             .multipart(form)
             .send()
             .await
@@ -373,6 +377,13 @@ pub(crate) fn sanitize_claude_filename(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn is_claude_file_unexpired(val: &Value, now: Timestamp, min_remaining: SignedDuration) -> bool {
+    val.get("expires_at")
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.parse::<Timestamp>().ok())
+        .is_none_or(|exp| exp.duration_since(now) >= min_remaining)
 }
 
 fn parse_claude_upload_receipt(body: &str) -> Result<UploadReceipt, CoreError> {
@@ -712,15 +723,12 @@ impl LiveChatProvider for ClaudeLiveChatProvider {
         let prompt = last_user_prompt(&request);
         let url = format!("{}/v1/messages", self.base_url);
         let body = build_claude_stream_body(&request);
-        let mut req_builder = self
+        let req_builder = self
             .streaming_client
             .post(&url)
             .header("x-api-key", self.key_header()?)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
             .header(ACCEPT, "text/event-stream");
-        if !request.files.is_empty() {
-            req_builder = req_builder.header("anthropic-beta", ANTHROPIC_FILES_BETA);
-        }
 
         let response = req_builder.json(&body).send().await.map_err(|err| {
             emit_stream_failed(
