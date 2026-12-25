@@ -2,7 +2,7 @@
   import ArtifactCard from './ArtifactCard.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import VerbatimTextBox from './VerbatimTextBox.svelte';
-  import type { JobRow } from './api';
+  import type { JobRow, ProviderId, RowFile } from './api';
   import { copyToClipboard } from './clipboard';
   import { formatDuration, formatInteger, formatRawUsage, formatUsd } from './format';
   import { markdownToPlainText } from './plaintext';
@@ -11,6 +11,8 @@
 
   let {
     jobName = '',
+    provider,
+    canRetryArtifacts,
     row,
     fallbackPrompt = '',
     rowUsd,
@@ -18,8 +20,11 @@
     actionBusy,
     onContinue,
     onStartLiveChat = () => {},
+    onArtifactUpdated,
   }: {
     jobName?: string;
+    provider?: ProviderId;
+    canRetryArtifacts?: boolean;
     row: JobRow;
     fallbackPrompt?: string;
     rowUsd: string | undefined;
@@ -27,6 +32,7 @@
     actionBusy: boolean;
     onContinue: (rowKey: string) => void;
     onStartLiveChat?: (rowKey: string) => void;
+    onArtifactUpdated?: (file: RowFile) => void;
   } = $props();
 
   let copyLabel = $state('Als Text kopieren');
@@ -54,6 +60,9 @@
   const historyText = $derived(showHistory && historyTurns ? conversationText(historyTurns) : '');
   const rawUsageJson = $derived(formatRawUsage(row.usage.raw));
   const hasThinking = $derived(Boolean(row.thinking && row.thinking.trim()));
+  const allowArtifactRetry = $derived(
+    (canRetryArtifacts ?? provider === 'claude') && !isDemo && !actionBusy && Boolean(jobName),
+  );
 
   async function onCopyPlainText() {
     const plain = markdownToPlainText(row.text);
@@ -125,7 +134,14 @@
   {#if row.files.length > 0}
     <div class="artifacts">
       {#each row.files as file (file.id)}
-        <ArtifactCard {jobName} rowKey={row.key} {file} {isDemo} />
+        <ArtifactCard
+          {jobName}
+          rowKey={row.key}
+          {file}
+          {isDemo}
+          canRetryDownload={allowArtifactRetry}
+          onFileUpdated={onArtifactUpdated}
+        />
       {/each}
     </div>
   {/if}

@@ -1,4 +1,12 @@
-import type { ExecutionMode, JobEntry, JobEvent, ModelItem, ProviderSpec } from './api';
+import type {
+  ExecutionMode,
+  JobEntry,
+  JobEvent,
+  JobRow,
+  ModelItem,
+  ProviderSpec,
+  RowFile,
+} from './api';
 import { splitPrompts } from './talk';
 
 export const STANDARD_EFFORT = 'Standard';
@@ -102,4 +110,25 @@ export function unreadyProviderHint(provider: ProviderSpec | null): string {
     return 'Der Claude-Provider ist noch nicht angebunden (folgt mit Issue #5).';
   }
   return `${provider.display_name} ist noch nicht angebunden.`;
+}
+
+function replaceRowFile(files: RowFile[], updated: RowFile): RowFile[] {
+  return files.map((item) => (item.id === updated.id ? updated : item));
+}
+
+function replaceRowsFile(rows: JobRow[], rowKey: string, updated: RowFile): JobRow[] {
+  return rows.map((row) =>
+    row.key === rowKey ? { ...row, files: replaceRowFile(row.files, updated) } : row,
+  );
+}
+
+export function replaceJobRowFile(
+  jobs: JobEntry[],
+  jobName: string,
+  rowKey: string,
+  updated: RowFile,
+): JobEntry[] {
+  return jobs.map((job) =>
+    job.name === jobName ? { ...job, rows: replaceRowsFile(job.rows, rowKey, updated) } : job,
+  );
 }

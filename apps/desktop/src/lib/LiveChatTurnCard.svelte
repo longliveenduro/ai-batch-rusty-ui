@@ -1,6 +1,7 @@
 <script lang="ts">
   import ArtifactCard from './ArtifactCard.svelte';
   import MarkdownView from './MarkdownView.svelte';
+  import type { ProviderId, RowFile } from './api';
   import { copyToClipboard } from './clipboard';
   import { formatDuration, formatInteger } from './format';
   import type { LiveChatTurn } from './liveChatState';
@@ -9,13 +10,19 @@
   let {
     turn,
     sessionId = '',
+    provider,
+    chatStreaming = false,
     canRetry = false,
     onRetry = () => {},
+    onArtifactUpdated,
   }: {
     turn: LiveChatTurn;
     sessionId?: string;
+    provider?: ProviderId;
+    chatStreaming?: boolean;
     canRetry?: boolean;
     onRetry?: () => void;
+    onArtifactUpdated?: (file: RowFile) => void;
   } = $props();
 
   let copyLabel = $state('Als Text kopieren');
@@ -25,6 +32,9 @@
   const isOnlyThinking = $derived(turn.streaming && hasThinking && !turn.text);
   const isCancelled = $derived(turn.finish === 'CANCELLED');
   const showFooter = $derived(!turn.streaming && (turn.usage !== null || turn.secs !== null));
+  const canRetryArtifacts = $derived(
+    provider === 'claude' && Boolean(sessionId) && !turn.streaming && !chatStreaming,
+  );
 
   $effect(() => {
     if (isOnlyThinking) {
@@ -102,7 +112,14 @@
     {#if turn.files.length > 0}
       <div class="artifacts">
         {#each turn.files as file (file.id)}
-          <ArtifactCard jobName={sessionId} rowKey={turn.key} {file} isDemo={false} />
+          <ArtifactCard
+            jobName={sessionId}
+            rowKey={turn.key}
+            {file}
+            isDemo={false}
+            canRetryDownload={canRetryArtifacts}
+            onFileUpdated={onArtifactUpdated}
+          />
         {/each}
       </div>
     {/if}

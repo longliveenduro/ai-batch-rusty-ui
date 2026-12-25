@@ -23,10 +23,10 @@ use crate::http::{HttpClientConfig, build_http_client, format_reqwest_error};
 use crate::live_chat::sse::{SseEvent, consume_sse_response};
 use crate::live_chat::{
     artifact_scope, copy_non_empty_str, custom_effort, default_finish_reason, elapsed_secs,
-    emit_stream_failed, ensure_http_ok, ensure_upload_ok, extract_nested_error, last_user_prompt,
-    make_provider_error, map_messages_with_files, non_empty_str, non_empty_string, parse_sse_json,
-    push_text_with_sep, push_thinking_chunk, require_upload_id, sensitive_header,
-    validate_live_request,
+    emit_stream_failed, ensure_upload_ok, extract_api_error_message, extract_nested_error,
+    last_user_prompt, make_provider_error, map_messages_with_files, non_empty_str,
+    non_empty_string, parse_sse_json, push_text_with_sep, push_thinking_chunk, require_upload_id,
+    sensitive_header, validate_live_request,
 };
 use crate::logging::mask_secrets;
 use crate::provider::{
@@ -172,13 +172,12 @@ impl ClaudeLiveChatProvider {
             .send()
             .await
             .map_err(|err| format_reqwest_error(Provider::Claude, &err))?;
-        let body = ensure_upload_ok(Provider::Claude, resp).await?;
-        let val: Value = serde_json::from_str(&body).map_err(|err| {
-            make_provider_error(Provider::Claude, format!("Ungültiges JSON: {err}"))
-        })?;
-        Ok(non_empty_str(&val, "filename")
-            .unwrap_or(file_id)
-            .to_string())
+        let body = ensure_claude_file_ok(resp)
+            .await?
+            .text()
+            .await
+            .unwrap_or_default();
+        parse_claude_file_metadata(&body, file_id)
     }
 
     async fn download_generated_file_bytes(&self, file_id: &str) -> Result<Vec<u8>, CoreError> {
@@ -188,7 +187,7 @@ impl ClaudeLiveChatProvider {
             .send()
             .await
             .map_err(|err| format_reqwest_error(Provider::Claude, &err))?;
-        let resp = ensure_http_ok(Provider::Claude, resp).await?;
+        let resp = ensure_claude_file_ok(resp).await?;
         resp.bytes()
             .await
             .map(|b| b.to_vec())
@@ -214,7 +213,8 @@ impl ClaudeLiveChatProvider {
             .map_err(|err| (Some(name), err))
     }
 
-    async fn download_generated_file(
+    /// Lädt eine einzelne erzeugte Claude-Sandbox-Datei (mit `saved_artifact`-Cache-Prüfung).
+    pub async fn download_generated_file(
         &self,
         entry_name: &str,
         row_key: &str,
@@ -252,6 +252,55 @@ impl ClaudeLiveChatProvider {
         }
         files
     }
+}
+
+fn claude_file_error_code(body: &str) -> Option<String> {
+    let parsed: Value = serde_json::from_str(body).ok()?;
+    parsed
+        .get("error")?
+        .get("details")?
+        .get("error_code")?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn format_claude_file_http_error(status: u16, body: &str) -> CoreError {
+    let detail = extract_api_error_message(body);
+    let code = claude_file_error_code(body);
+    let message = match status {
+        400 if code.as_deref() == Some("file_not_downloadable") => format!(
+            "HTTP 400: Diese Datei ist bei Claude nicht zum Herunterladen freigegeben ({detail})."
+        ),
+        404 => {
+            format!("HTTP 404: Datei bei Claude nicht gefunden oder bereits abgelaufen ({detail}).")
+        }
+        _ => format!("HTTP {status}: {detail}"),
+    };
+    make_provider_error(Provider::Claude, message)
+}
+
+async fn ensure_claude_file_ok(resp: reqwest::Response) -> Result<reqwest::Response, CoreError> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(format_claude_file_http_error(status.as_u16(), &body))
+}
+
+fn parse_claude_file_metadata(body: &str, file_id: &str) -> Result<String, CoreError> {
+    let val: Value = serde_json::from_str(body)
+        .map_err(|err| make_provider_error(Provider::Claude, format!("Ungültiges JSON: {err}")))?;
+    if val.get("downloadable").and_then(Value::as_bool) == Some(false) {
+        return Err(make_provider_error(
+            Provider::Claude,
+            "HTTP 400: Diese Datei ist bei Claude nicht zum Herunterladen freigegeben (file_not_downloadable).",
+        ));
+    }
+    Ok(non_empty_str(&val, "filename")
+        .unwrap_or(file_id)
+        .to_string())
 }
 
 fn failed_claude_file(
@@ -697,5 +746,16 @@ impl LiveChatProvider for ClaudeLiveChatProvider {
         let row = acc.into_row(prompt, elapsed_secs(started), files);
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
         Ok(())
+    }
+
+    async fn download_artifact(
+        &self,
+        entry_name: &str,
+        row_key: &str,
+        file_id: &str,
+    ) -> Result<RowFile, CoreError> {
+        Ok(self
+            .download_generated_file(entry_name, row_key, file_id)
+            .await)
     }
 }

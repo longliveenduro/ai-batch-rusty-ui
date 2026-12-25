@@ -2,10 +2,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use aibui_core::{
-    ArtifactKind, ArtifactStore, MAX_PREVIEW_BYTES, RowFile, artifact_kind, artifact_mime_type,
-    job_markdown, write_file_atomic,
+    ArtifactKind, ArtifactStore, LiveChatRunner, MAX_PREVIEW_BYTES, RowFile, artifact_kind,
+    artifact_mime_type, job_markdown, mask_secrets, write_file_atomic,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -184,4 +185,19 @@ pub fn export_job_markdown(
     let entry = load_job_entry(state.inner(), &name)?;
     let markdown = job_markdown(&state.prices, &entry);
     write_file_atomic(&target, markdown.as_bytes()).map_err(|err| err.to_string())
+}
+
+/// Lädt ein fehlgeschlagenes Claude-Artefakt gezielt nach (Keyring via `spawn_blocking`,
+/// lokaler `saved_artifact`-Cache-Hit, atomares SQLite-Update & Secret-Maskierung).
+#[tauri::command]
+pub async fn retry_artifact_download(
+    job_name: String,
+    row_key: String,
+    file_id: String,
+    runner: State<'_, Arc<LiveChatRunner>>,
+) -> Result<RowFile, String> {
+    runner
+        .retry_artifact_download(&job_name, &row_key, &file_id)
+        .await
+        .map_err(|err| mask_secrets(&err.to_string()))
 }

@@ -2,7 +2,7 @@
   import FeatureToggles from './FeatureToggles.svelte';
   import FilePicker from './FilePicker.svelte';
   import LiveChatTurnCard from './LiveChatTurnCard.svelte';
-  import type { KeyStatus, ModelItem, ProviderId, ProviderSpec } from './api';
+  import type { KeyStatus, ModelItem, ProviderId, ProviderSpec, RowFile } from './api';
   import { copyToClipboard } from './clipboard';
   import type { StatusMessage } from './jobState';
   import {
@@ -47,6 +47,7 @@
     onNewChat,
     onRetry = () => {},
     onExportMarkdown = () => {},
+    onArtifactUpdated,
   }: {
     selectedProvider: ProviderId;
     currentProvider: ProviderSpec | null;
@@ -73,6 +74,7 @@
     onNewChat: () => void;
     onRetry?: () => void;
     onExportMarkdown?: () => void;
+    onArtifactUpdated?: (rowKey: string, file: RowFile) => void;
   } = $props();
 
   let optionsOpen = $state(false);
@@ -330,8 +332,11 @@
         <LiveChatTurnCard
           {turn}
           sessionId={snapshot.sessionId ?? ''}
+          provider={selectedProvider}
+          chatStreaming={snapshot.streaming}
           canRetry={canRetryTurn(snapshot, index)}
           {onRetry}
+          onArtifactUpdated={(file) => onArtifactUpdated?.(turn.key, file)}
         />
       {/each}
     {/if}

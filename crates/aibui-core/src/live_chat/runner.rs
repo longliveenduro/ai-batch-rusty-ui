@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::CoreError;
+use crate::artifacts::ArtifactStore;
 use crate::jobs::events::{JobEvent, JobEventSink};
 use crate::jobs::factory::JobNamer;
 use crate::jobs::start::prepare_files;
@@ -25,7 +26,9 @@ use crate::provider::{
     ExecutionMode, LiveChatMessage, LiveChatProvider, LiveChatRequest, LiveChatRole,
     LiveChatStreamEvent, Provider, UploadedFile, classify_file, provider_spec,
 };
-use crate::records::{JobEntry, JobRow, JobStatus, TokenUsage, prompt_key, prompt_key_number};
+use crate::records::{
+    JobEntry, JobRow, JobStatus, RowFile, TokenUsage, prompt_key, prompt_key_number,
+};
 use crate::storage::JobStore;
 
 const INTERRUPTED_CHAT_MESSAGE: &str =
@@ -561,12 +564,51 @@ fn enrich_completed_row(
     row
 }
 
+fn require_non_empty_id<'a>(value: &'a str, label: &str) -> Result<&'a str, CoreError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "{label} darf nicht leer sein."
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn find_artifact_in_entry(
+    entry: &JobEntry,
+    row_key: &str,
+    file_id: &str,
+) -> Result<RowFile, CoreError> {
+    let row = entry
+        .rows
+        .iter()
+        .find(|row| row.key == row_key)
+        .ok_or_else(|| {
+            CoreError::Validation(format!("Ergebniszeile „{row_key}“ wurde nicht gefunden."))
+        })?;
+    row.files
+        .iter()
+        .find(|file| file.id == file_id)
+        .cloned()
+        .ok_or_else(|| CoreError::Validation(format!("Artefakt „{file_id}“ wurde nicht gefunden.")))
+}
+
+fn merge_retried_file(existing: &RowFile, mut updated: RowFile) -> RowFile {
+    updated.id = existing.id.clone();
+    if updated.name.is_none() {
+        updated.name = existing.name.clone();
+    }
+    updated.error = updated.error.map(|reason| mask_secrets(&reason));
+    updated
+}
+
 /// Koordiniert Streaming-Runden, Abbruchsignale und konsistente SQLite-Persistenz.
 pub struct LiveChatRunner {
     store: Arc<Mutex<JobStore>>,
     factory: Arc<dyn LiveChatProviderFactory>,
     job_events: Arc<dyn JobEventSink>,
     chat_events: Arc<dyn LiveChatEventSink>,
+    artifacts: ArtifactStore,
     active: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
 }
 
@@ -576,12 +618,14 @@ impl LiveChatRunner {
         factory: Arc<dyn LiveChatProviderFactory>,
         job_events: Arc<dyn JobEventSink>,
         chat_events: Arc<dyn LiveChatEventSink>,
+        artifacts: ArtifactStore,
     ) -> Self {
         Self {
             store,
             factory,
             job_events,
             chat_events,
+            artifacts,
             active: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -1116,6 +1160,100 @@ impl LiveChatRunner {
             previous_name: None,
             status: JobStatus::Failed,
         });
+    }
+
+    fn load_retryable_artifact(
+        &self,
+        job_name: &str,
+        row_key: &str,
+        file_id: &str,
+    ) -> Result<(JobEntry, RowFile), CoreError> {
+        let entry = self.lock_store()?.get_job(job_name)?.ok_or_else(|| {
+            CoreError::Validation(format!("Job „{job_name}“ wurde nicht gefunden."))
+        })?;
+        if entry.provider != Provider::Claude {
+            return Err(CoreError::Validation(format!(
+                "Gezieltes Nachladen einzelner Artefakte wird nur für Claude-Dateien unterstützt (nicht für {}).",
+                entry.provider.display_name()
+            )));
+        }
+        let file = find_artifact_in_entry(&entry, row_key, file_id)?;
+        Ok((entry, file))
+    }
+
+    fn is_valid_saved_file(&self, file: &RowFile) -> bool {
+        file.path.is_some()
+            && file.error.is_none()
+            && self.artifacts.resolve_artifact_file(file).is_some()
+    }
+
+    fn find_cached_artifact(
+        &self,
+        job_name: &str,
+        row_key: &str,
+        existing: &RowFile,
+    ) -> Option<(RowFile, bool)> {
+        if self.is_valid_saved_file(existing) {
+            return Some((existing.clone(), false));
+        }
+        self.artifacts
+            .saved_artifact(job_name, row_key, &existing.id)
+            .map(|saved| (saved, true))
+    }
+
+    fn persist_retried_file(
+        &self,
+        job_name: &str,
+        row_key: &str,
+        status: JobStatus,
+        file: &RowFile,
+    ) -> Result<(), CoreError> {
+        let updated = self
+            .lock_store()?
+            .update_row_file(job_name, row_key, file)?;
+        if !updated {
+            return Err(CoreError::Validation(format!(
+                "Artefakt „{}“ wurde nicht gefunden.",
+                file.id
+            )));
+        }
+        self.job_events.emit(JobEvent::Updated {
+            name: job_name.to_string(),
+            previous_name: None,
+            status,
+        });
+        Ok(())
+    }
+
+    /// Lädt eine einzelne fehlgeschlagene Claude-Datei gezielt nach und aktualisiert `row_files` atomar.
+    ///
+    /// Bereits lokal gespeicherte Dateien werden ohne Netzwerk- oder Keyring-Zugriff geliefert.
+    pub async fn retry_artifact_download(
+        &self,
+        job_name: &str,
+        row_key: &str,
+        file_id: &str,
+    ) -> Result<RowFile, CoreError> {
+        let job_name = require_non_empty_id(job_name, "Job-Name")?;
+        let row_key = require_non_empty_id(row_key, "Zeilenschlüssel")?;
+        let file_id = require_non_empty_id(file_id, "Datei-ID")?;
+        self.ensure_not_streaming(job_name)?;
+        let (entry, existing) = self.load_retryable_artifact(job_name, row_key, file_id)?;
+        if let Some((cached, needs_persist)) =
+            self.find_cached_artifact(job_name, row_key, &existing)
+        {
+            if needs_persist {
+                self.persist_retried_file(job_name, row_key, entry.status, &cached)?;
+            }
+            return Ok(cached);
+        }
+        let provider = self.create_provider(entry.provider).await?;
+        let downloaded = provider
+            .download_artifact(job_name, row_key, file_id)
+            .await?;
+        let merged = merge_retried_file(&existing, downloaded);
+        self.persist_retried_file(job_name, row_key, entry.status, &merged)?;
+        Ok(merged)
     }
 
     /// Markiert beim App-Start unterbrochene Live-Chat-Streams konsistent als abgebrochen.

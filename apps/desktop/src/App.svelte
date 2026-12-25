@@ -45,6 +45,7 @@
     type ProviderId,
     type ProviderSpec,
     type ReusedInputs,
+    type RowFile,
   } from './lib/api';
   import { DEMO_JOB } from './lib/demo';
   import {
@@ -54,6 +55,7 @@
     defaultMaxOutputTokens,
     matchesSubmittedJob,
     omitKeys,
+    replaceJobRowFile,
     resolveSelectedJobName,
     type SettingsNotice,
     type StatusMessage,
@@ -64,6 +66,7 @@
     bindStartedTurn,
     emptyLiveChatSnapshot,
     failPendingTurn,
+    replaceTurnFile,
     replayLiveChatEvents,
     startPendingTurn,
     startRetryTurn,
@@ -644,6 +647,19 @@
     }
   }
 
+  function onArtifactUpdated(jobName: string, rowKey: string, file: RowFile) {
+    storedJobs = replaceJobRowFile(storedJobs, jobName, rowKey, file);
+    if (liveChat.sessionId === jobName) {
+      liveChat = replaceTurnFile(liveChat, rowKey, file);
+    }
+  }
+
+  function onLiveChatArtifactUpdated(rowKey: string, file: RowFile) {
+    if (liveChat.sessionId) {
+      onArtifactUpdated(liveChat.sessionId, rowKey, file);
+    }
+  }
+
   function onNewLiveChat() {
     liveChat = emptyLiveChatSnapshot();
     liveChatDraft = '';
@@ -914,6 +930,7 @@
           onNewChat={onNewLiveChat}
           onRetry={onRetryLiveChat}
           onExportMarkdown={onExportLiveChatMarkdown}
+          onArtifactUpdated={onLiveChatArtifactUpdated}
         />
       {:else if activeTab === 'jobs'}
         <div class="jobs-layout">
@@ -951,6 +968,7 @@
                 onUpdateDetails={onUpdateJobDetails}
                 onGenerateLabel={onGenerateJobLabel}
                 onExportMarkdown={onExportJobMarkdown}
+                {onArtifactUpdated}
               />
             {:else if noSearchMatches}
               <p class="muted" style="margin: 0;">

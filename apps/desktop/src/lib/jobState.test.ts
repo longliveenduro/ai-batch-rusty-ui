@@ -7,6 +7,7 @@ import {
   defaultMaxOutputTokens,
   matchesSubmittedJob,
   omitKeys,
+  replaceJobRowFile,
   resolveSelectedJobName,
   unreadyProviderHint,
 } from './jobState';
@@ -114,5 +115,30 @@ describe('jobState', () => {
     expect(defaultEffortForModel(geminiModels, 'gemini-4-neon')).toBe(STANDARD_EFFORT);
     expect(defaultEffortForModel(geminiModels, 'unbekanntes-modell')).toBe(STANDARD_EFFORT);
     expect(defaultEffortForModel([], 'gemini-4-carbon')).toBe(STANDARD_EFFORT);
+  });
+
+  it('ersetzt gezielt eine einzelne RowFile via replaceJobRowFile ohne Nebeneffekte', () => {
+    const failFile = { id: 'f1', name: 'a.pdf', path: null, size: null, error: 'HTTP 500' };
+    const sibling = { id: 'f2', name: 'b.png', path: 'artifacts/j1/p1/f2/b.png', size: 7, error: null };
+    const healed = { id: 'f1', name: 'a.pdf', path: 'artifacts/j1/p1/f1/a.pdf', size: 42, error: null };
+    const job1 = makeJobEntry({
+      name: 'live/j1',
+      rows: [
+        {
+          ...makeJobEntry().rows[0],
+          key: 'prompt-1',
+          files: [failFile, sibling],
+        },
+      ],
+    });
+    const job2 = makeJobEntry({
+      name: 'live/j2',
+      rows: [{ ...makeJobEntry().rows[0], key: 'prompt-1', files: [failFile] }],
+    });
+
+    const next = replaceJobRowFile([job1, job2], 'live/j1', 'prompt-1', healed);
+    expect(next[0].rows[0].files).toEqual([healed, sibling]);
+    expect(next[1].rows[0].files).toEqual([failFile]);
+    expect(job1.rows[0].files[0]).toEqual(failFile);
   });
 });

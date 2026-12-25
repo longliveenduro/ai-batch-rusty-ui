@@ -8,6 +8,7 @@ import {
   canSendLiveChat,
   emptyLiveChatSnapshot,
   failPendingTurn,
+  replaceTurnFile,
   replayLiveChatEvents,
   startPendingTurn,
   startRetryTurn,
@@ -212,5 +213,69 @@ describe('liveChatState', () => {
       files: [],
       streaming: true,
     });
+  });
+
+  it('ersetzt gezielt eine Datei via replaceTurnFile ohne andere Daten zu ändern', () => {
+    const okFile = {
+      id: 'f-ok',
+      name: 'ok.txt',
+      path: 'artifacts/live/r1/prompt-1/f-ok/ok.txt',
+      size: 10,
+      error: null,
+    };
+    const failFile = {
+      id: 'f-fail',
+      name: 'chart.png',
+      path: null,
+      size: null,
+      error: 'HTTP 500',
+    };
+    const healedFile = {
+      id: 'f-fail',
+      name: 'chart.png',
+      path: 'artifacts/live/r1/prompt-1/f-fail/chart.png',
+      size: 99,
+      error: null,
+    };
+    const snap: LiveChatSnapshot = {
+      sessionId: 'live/r1',
+      streaming: false,
+      progress: '',
+      notice: null,
+      turns: [
+        {
+          key: 'prompt-1',
+          prompt: 'F1',
+          text: 'Antwort 1',
+          thinking: 'Gedanke',
+          model: 'claude-sonnet-5-5',
+          finish: 'STOP',
+          usage: { input: 5, cached: 0, thinking: 0, output: 2, tool: 0 },
+          error: '',
+          secs: 1,
+          files: [failFile, okFile],
+          streaming: false,
+        },
+        {
+          key: 'prompt-2',
+          prompt: 'F2',
+          text: 'Antwort 2',
+          thinking: '',
+          model: 'claude-sonnet-5-5',
+          finish: 'STOP',
+          usage: null,
+          error: '',
+          secs: 1,
+          files: [failFile],
+          streaming: false,
+        },
+      ],
+    };
+
+    const next = replaceTurnFile(snap, 'prompt-1', healedFile);
+    expect(next.turns[0].text).toBe('Antwort 1');
+    expect(next.turns[0].files).toEqual([healedFile, okFile]);
+    expect(next.turns[1].files).toEqual([failFile]);
+    expect(snap.turns[0].files[0]).toEqual(failFile);
   });
 });

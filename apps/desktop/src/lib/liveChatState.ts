@@ -176,6 +176,20 @@ function updateTurn(
   return turns.map((turn) => (turn.key === rowKey ? updater(turn) : turn));
 }
 
+export function replaceTurnFile(
+  snapshot: LiveChatSnapshot,
+  rowKey: string,
+  updated: RowFile,
+): LiveChatSnapshot {
+  return {
+    ...snapshot,
+    turns: updateTurn(snapshot.turns, rowKey, (turn) => ({
+      ...turn,
+      files: turn.files.map((item) => (item.id === updated.id ? updated : item)),
+    })),
+  };
+}
+
 function finalizeTurn(row: JobRow, fallbackError = ''): LiveChatTurn {
   const base = turnFromJobRow(row);
   return { ...base, error: fallbackError || base.error, streaming: false };
