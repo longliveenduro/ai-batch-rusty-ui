@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "check:tauri-parity": "node ./scripts/check-tauri-parity.mjs",
+    "check:version": "node ./scripts/check-release-version.mjs",
     "lint": "eslint --max-warnings=0 . && node ./scripts/complexity-report.mjs --check",
     "lint:report": "node ./scripts/complexity-report.mjs",
     "test": "vitest run",
