@@ -1667,3 +1667,50 @@ fn export_job_markdown_writes_report_and_reflects_updated_file_stem() {
         .is_err()
     );
 }
+
+#[test]
+fn list_jobs_serializes_request_details_numerical_rows_and_raw_usage() {
+    let h = Harness::new();
+    let raw_claude = json!({
+        "input_tokens": 500,
+        "cache_creation": {
+            "ephemeral_5m_input_tokens": 25,
+            "ephemeral_1h_input_tokens": 120
+        }
+    });
+    let mut r1 = detailed_row("prompt-1", "STOP", 500, 120, None, None);
+    r1.usage.raw = raw_claude.clone();
+    let mut r2 = detailed_row("prompt-2", "STOP", 200, 80, None, None);
+    r2.usage.raw = json!({});
+    let r10 = detailed_row("prompt-10", "STOP", 100, 40, None, None);
+
+    let mut job = sample_job("batches/detail-26", JobStatus::Succeeded, vec![r10, r2, r1]);
+    job.provider = Provider::Claude;
+    job.model = "claude-sonnet-5-5".to_string();
+    job.system = "Systemanweisung für Cache-Test.".to_string();
+    job.files = vec!["zweite.pdf".to_string(), "erste.csv".to_string()];
+    job.prompts = BTreeMap::from([
+        ("prompt-10".to_string(), "Frage 10".to_string()),
+        ("prompt-2".to_string(), "Frage 2".to_string()),
+        ("prompt-1".to_string(), "Frage 1".to_string()),
+    ]);
+    h.insert_job(&job);
+
+    let listed: Vec<Value> = h
+        .invoke("list_jobs", json!({ "search": null }))
+        .expect("list_jobs sollte gelingen");
+    assert_eq!(listed.len(), 1);
+    let dto = &listed[0];
+    assert_eq!(dto["system"], "Systemanweisung für Cache-Test.");
+    assert_eq!(dto["files"], json!(["zweite.pdf", "erste.csv"]));
+    assert_eq!(dto["prompts"]["prompt-1"], "Frage 1");
+    assert_eq!(dto["prompts"]["prompt-2"], "Frage 2");
+    assert_eq!(dto["prompts"]["prompt-10"], "Frage 10");
+
+    let rows = dto["rows"].as_array().expect("rows-Array");
+    let keys: Vec<&str> = rows.iter().filter_map(|r| r["key"].as_str()).collect();
+    assert_eq!(keys, vec!["prompt-1", "prompt-2", "prompt-10"]);
+    assert_eq!(rows[0]["usage"]["raw"], raw_claude);
+    assert_eq!(rows[1]["usage"]["raw"], json!({}));
+    assert!(rows[2]["usage"]["raw"].is_null());
+}

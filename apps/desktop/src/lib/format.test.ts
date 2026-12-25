@@ -5,6 +5,8 @@ import {
   formatCreated,
   formatDuration,
   formatInteger,
+  formatNumberedFiles,
+  formatRawUsage,
   formatSize,
   formatUsd,
   modeLabel,
@@ -190,5 +192,31 @@ describe('format – Zahlen, Dauer, Dateigröße & Token-Summen', () => {
       tool: 0,
       cachePercent: 100,
     });
+  });
+
+  it('formatiert nummerierte Dateilisten und prüft/formatiert Roh-Usage-JSON', () => {
+    expect(formatNumberedFiles([])).toBe('keine');
+    expect(formatNumberedFiles(['bericht.pdf', 'daten.csv'])).toBe(
+      '1. bericht.pdf, 2. daten.csv',
+    );
+
+    expect(formatRawUsage(undefined)).toBeNull();
+    expect(formatRawUsage(null)).toBeNull();
+    expect(formatRawUsage('')).toBeNull();
+    expect(formatRawUsage('   ')).toBeNull();
+    expect(formatRawUsage({})).toBeNull();
+    expect(formatRawUsage([])).toBeNull();
+
+    const claudeRaw = {
+      input_tokens: 120,
+      cache_creation: {
+        ephemeral_5m_input_tokens: 10,
+        ephemeral_1h_input_tokens: 45,
+      },
+    };
+    expect(formatRawUsage(claudeRaw)).toBe(JSON.stringify(claudeRaw, null, 2));
+    expect(formatRawUsage(['detail'])).toBe(JSON.stringify(['detail'], null, 2));
+    expect(formatRawUsage(42)).toBe('42');
+    expect(formatRawUsage('raw-text')).toBe('"raw-text"');
   });
 });

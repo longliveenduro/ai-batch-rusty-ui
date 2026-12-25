@@ -686,4 +686,75 @@ describe('JobDetail – Zeilenfehler, finish_notice, Kostenvergleich & Metadaten
     await rerender(baseProps({ isDemo: true, onExportMarkdown }));
     expect(screen.queryByRole('button', { name: 'Als Markdown exportieren' })).not.toBeInTheDocument();
   });
+
+  it('zeigt „Gesendete Anfrage im Detail“ auch ohne Ergebniszeilen und im Demo-Modus', async () => {
+    const user = userEvent.setup();
+    const runningJob = makeJobEntry({
+      name: 'batches/running-detail',
+      status: 'running',
+      files: ['eins.pdf', 'zwei.csv'],
+      system: 'Strikte Systemregel.',
+      prompts: { 'prompt-2': 'Zweite Frage', 'prompt-1': 'Erste Frage' },
+      rows: [],
+    });
+
+    const { container, rerender } = render(JobDetail, baseProps({ job: runningJob }));
+    const details = container.querySelector<HTMLDetailsElement>('.request-details')!;
+    expect(details).not.toBeNull();
+    expect(details.open).toBe(false);
+
+    await user.click(details.querySelector('summary')!);
+    expect(container.textContent?.replace(/\s+/g, ' ')).toContain(
+      'Dateien (Reihenfolge in jeder Anfrage): 1. eins.pdf, 2. zwei.csv',
+    );
+    expect(screen.getByText('Strikte Systemregel.')).toBeInTheDocument();
+
+    await rerender(baseProps({ job: runningJob, isDemo: true }));
+    expect(container.querySelector('.request-details')).not.toBeNull();
+  });
+
+  it('setzt geöffnete Zeilen-Details beim Jobwechsel mit gleichem row.key zurück', async () => {
+    const user = userEvent.setup();
+    const rawUsage = { cache_creation: { ephemeral_1h_input_tokens: 42 } };
+    const jobA = makeJobEntry({
+      name: 'batches/switch-a',
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          prompt: 'Prompt A',
+          text: 'Antwort A',
+          usage: { input: 100, cached: 0, thinking: 0, output: 20, tool: 0, raw: rawUsage },
+        }),
+      ],
+    });
+    const jobB = makeJobEntry({
+      name: 'batches/switch-b',
+      rows: [
+        makeRow({
+          key: 'prompt-1',
+          prompt: 'Prompt B',
+          text: 'Antwort B',
+          usage: { input: 100, cached: 0, thinking: 0, output: 20, tool: 0, raw: rawUsage },
+        }),
+      ],
+    });
+
+    const { container, rerender } = render(JobDetail, baseProps({ job: jobA }));
+    await user.click(screen.getByRole('button', { name: 'Prompt im Wortlaut' }));
+    await user.click(screen.getByRole('button', { name: 'Verlaufstext zeigen' }));
+    const rawDetailsA = container.querySelector<HTMLDetailsElement>('.row-raw-usage')!;
+    await user.click(rawDetailsA.querySelector('summary')!);
+    expect(rawDetailsA.open).toBe(true);
+
+    await rerender(baseProps({ job: jobB }));
+    expect(screen.getByRole('button', { name: 'Prompt im Wortlaut' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.getByRole('button', { name: 'Verlaufstext zeigen' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(container.querySelector<HTMLDetailsElement>('.row-raw-usage')!.open).toBe(false);
+  });
 });

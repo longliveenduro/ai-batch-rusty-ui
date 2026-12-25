@@ -107,6 +107,27 @@ export function formatSize(bytes: number | null): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+export function formatNumberedFiles(files: readonly string[]): string {
+  if (files.length === 0) return 'keine';
+  return files.map((file, idx) => `${idx + 1}. ${file}`).join(', ');
+}
+
+function isNonEmptyCollection(raw: object): boolean {
+  return Array.isArray(raw) ? raw.length > 0 : Object.keys(raw).length > 0;
+}
+
+function hasRawUsageContent(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return false;
+  if (typeof raw === 'string') return raw.trim().length > 0;
+  if (typeof raw === 'object') return isNonEmptyCollection(raw);
+  return true;
+}
+
+export function formatRawUsage(raw: unknown): string | null {
+  if (!hasRawUsageContent(raw)) return null;
+  return JSON.stringify(raw, null, 2) ?? null;
+}
+
 export function summarizeRowTokens(rows: JobRow[]): TokenTotals {
   let input = 0;
   let cached = 0;

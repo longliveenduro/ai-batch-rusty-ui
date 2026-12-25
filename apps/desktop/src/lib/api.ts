@@ -96,6 +96,15 @@ export interface FinishNotice {
   hint: string | null;
 }
 
+export interface TokenUsage {
+  input: number;
+  cached: number;
+  thinking: number;
+  output: number;
+  tool: number;
+  raw?: unknown;
+}
+
 export interface JobRow {
   key: string;
   prompt: string;
@@ -103,13 +112,7 @@ export interface JobRow {
   model: string;
   finish: string;
   finish_notice: FinishNotice | null;
-  usage: {
-    input: number;
-    cached: number;
-    thinking: number;
-    output: number;
-    tool: number;
-  };
+  usage: TokenUsage;
   error: unknown;
   secs: number | null;
   files: RowFile[];

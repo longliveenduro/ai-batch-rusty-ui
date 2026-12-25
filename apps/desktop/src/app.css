@@ -835,6 +835,145 @@ details[open] > summary .details-title::before {
   font-size: 13px;
 }
 
+.request-details {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+
+.request-details-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  user-select: none;
+}
+
+.request-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.request-details-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(44, 50, 68, 0.7);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.request-files {
+  margin: 0;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+
+.request-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.request-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.verbatim-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0d1117;
+}
+
+.verbatim-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: #161b22;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.verbatim-label {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.verbatim-pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 400px;
+  overflow: auto;
+}
+
+.row-card-header {
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 8px;
+}
+
+.row-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.row-detail-panel {
+  margin: 8px 0 10px;
+}
+
+.row-raw-usage {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  padding: 6px 10px;
+}
+
+.row-raw-usage-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.row-raw-usage-summary::-webkit-details-marker {
+  display: none;
+}
+
+.row-raw-usage-body {
+  margin-top: 8px;
+}
+
+.btn.active,
+.copy-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .details-editor {
   margin-top: 12px;
   padding: 12px;

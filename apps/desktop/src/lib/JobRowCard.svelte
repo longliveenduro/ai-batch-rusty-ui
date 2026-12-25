@@ -1,15 +1,18 @@
 <script lang="ts">
   import ArtifactCard from './ArtifactCard.svelte';
   import MarkdownView from './MarkdownView.svelte';
+  import VerbatimTextBox from './VerbatimTextBox.svelte';
   import type { JobRow } from './api';
   import { copyToClipboard } from './clipboard';
-  import { formatDuration, formatInteger, formatUsd } from './format';
+  import { formatDuration, formatInteger, formatRawUsage, formatUsd } from './format';
   import { markdownToPlainText } from './plaintext';
   import { formatJobError } from './status';
+  import { conversationText, parseConversation, rowHistoryTurns, shortPrompt } from './talk';
 
   let {
     jobName = '',
     row,
+    fallbackPrompt = '',
     rowUsd,
     isDemo,
     actionBusy,
@@ -17,6 +20,7 @@
   }: {
     jobName?: string;
     row: JobRow;
+    fallbackPrompt?: string;
     rowUsd: string | undefined;
     isDemo: boolean;
     actionBusy: boolean;
@@ -24,8 +28,29 @@
   } = $props();
 
   let copyLabel = $state('Als Text kopieren');
+  let showPrompt = $state(false);
+  let showHistory = $state(false);
+  let showRawUsage = $state(false);
+  let lastIdentity: string | null = null;
+
+  $effect(() => {
+    const identity = `${jobName}\0${row.key}`;
+    if (identity !== lastIdentity) {
+      lastIdentity = identity;
+      showPrompt = false;
+      showHistory = false;
+      showRawUsage = false;
+    }
+  });
+
   const errorText = $derived(formatJobError(row.error));
   const costText = $derived(formatUsd(rowUsd));
+  const effectivePrompt = $derived(row.prompt || fallbackPrompt);
+  const promptPreview = $derived(shortPrompt(effectivePrompt));
+  const promptTurnsCount = $derived(showPrompt ? parseConversation(effectivePrompt).turns.length : 0);
+  const historyTurns = $derived(rowHistoryTurns(row.prompt, row.text, fallbackPrompt));
+  const historyText = $derived(showHistory && historyTurns ? conversationText(historyTurns) : '');
+  const rawUsageJson = $derived(formatRawUsage(row.usage.raw));
 
   async function onCopyPlainText() {
     const plain = markdownToPlainText(row.text);
@@ -38,16 +63,43 @@
 </script>
 
 <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);">
-  <div class="row" style="justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
+  <div class="row row-card-header">
     <p class="muted" style="margin: 0;">
-      <strong>{row.key}</strong> · Prompt: {row.prompt}
+      <strong>{row.key}</strong> · Prompt: {promptPreview}
     </p>
-    {#if row.text.trim()}
-      <button type="button" class="copy-btn" onclick={onCopyPlainText}>
-        {copyLabel}
-      </button>
-    {/if}
+    <div class="row-card-actions">
+      {#if effectivePrompt}
+        <button
+          type="button"
+          class={['copy-btn', { active: showPrompt }]}
+          aria-expanded={showPrompt}
+          onclick={() => (showPrompt = !showPrompt)}
+        >
+          Prompt im Wortlaut
+        </button>
+      {/if}
+      {#if row.text.trim()}
+        <button type="button" class="copy-btn" onclick={onCopyPlainText}>
+          {copyLabel}
+        </button>
+      {/if}
+    </div>
   </div>
+  {#if showPrompt && effectivePrompt}
+    <div class="row-detail-panel">
+      {#if promptTurnsCount > 0}
+        <p class="muted" style="margin: 0 0 6px;">
+          Setzt ein früheres Gespräch fort: Der Prompt enthält den Verlauf von
+          {formatInteger(promptTurnsCount)} Runde(n) vor dem neuen Prompt.
+        </p>
+      {/if}
+      <VerbatimTextBox
+        text={effectivePrompt}
+        label={`Prompt (${row.key})`}
+        copyAriaLabel={`Prompt ${row.key} kopieren`}
+      />
+    </div>
+  {/if}
   {#if row.text}
     <MarkdownView markdown={row.text} />
   {/if}
@@ -79,15 +131,56 @@
       {formatInteger(row.usage.thinking)} · Out {formatInteger(row.usage.output)} · Tool
       {formatInteger(row.usage.tool)}{costText ? ` · ca. ${costText} USD` : ''}{row.secs !== null ? ` · Dauer ${formatDuration(row.secs)}` : ''}
     </p>
-    {#if !isDemo}
-      <button
-        type="button"
-        class="btn"
-        disabled={actionBusy || !row.text.trim()}
-        onclick={() => onContinue(row.key)}
-      >
-        Gespräch fortsetzen
-      </button>
-    {/if}
+    <div class="row-card-actions">
+      {#if historyTurns}
+        <button
+          type="button"
+          class={['btn', 'btn-compact', { active: showHistory }]}
+          aria-expanded={showHistory}
+          onclick={() => (showHistory = !showHistory)}
+        >
+          Verlaufstext zeigen
+        </button>
+      {/if}
+      {#if !isDemo}
+        <button
+          type="button"
+          class="btn"
+          disabled={actionBusy || !row.text.trim()}
+          onclick={() => onContinue(row.key)}
+        >
+          Gespräch fortsetzen
+        </button>
+      {/if}
+    </div>
   </div>
+  {#if showHistory && historyTurns}
+    <div class="row-detail-panel">
+      <p class="muted" style="margin: 0 0 6px;">
+        Verlauf aus {formatInteger(historyTurns.length)} Runde(n),
+        {formatInteger(historyText.length)} Zeichen.
+      </p>
+      <VerbatimTextBox
+        text={historyText}
+        label="Verlaufstext"
+        copyAriaLabel="Verlaufstext kopieren"
+      />
+    </div>
+  {/if}
+  {#if rawUsageJson}
+    <details class="row-raw-usage" bind:open={showRawUsage}>
+      <summary class="row-raw-usage-summary">
+        <span class="details-title">Roh-Usage (JSON)</span>
+      </summary>
+      {#if showRawUsage}
+        <div class="row-raw-usage-body">
+          <VerbatimTextBox
+            text={rawUsageJson}
+            label="usage.raw"
+            copyAriaLabel={`Roh-Usage von ${row.key} kopieren`}
+          />
+        </div>
+      {/if}
+    </details>
+  {/if}
 </div>
