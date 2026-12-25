@@ -1,6 +1,5 @@
 //! Anthropic-Claude-Implementierung von [`LiveChatProvider`] (`/v1/messages` SSE & `/v1/files`).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,13 +19,14 @@ use crate::file_cache::{
 };
 use crate::gemini::SharedCacheRef;
 use crate::http::{HttpClientConfig, build_http_client, format_reqwest_error};
-use crate::live_chat::sse::{SseEvent, consume_sse_response};
+use crate::live_chat::claude_stream::{
+    ClaudeSegmentResult, ClaudeStreamAcc, ClaudeTurnTotals, is_expired_container_http_error,
+};
+use crate::live_chat::sse::consume_sse_response;
 use crate::live_chat::{
-    artifact_scope, copy_non_empty_str, custom_effort, default_finish_reason, elapsed_secs,
-    emit_stream_failed, ensure_upload_ok, extract_api_error_message, extract_nested_error,
-    last_user_prompt, make_provider_error, map_messages_with_files, non_empty_str,
-    non_empty_string, parse_sse_json, push_text_with_sep, push_thinking_chunk, require_upload_id,
-    sensitive_header, validate_live_request,
+    artifact_scope, custom_effort, elapsed_secs, emit_stream_failed, ensure_upload_ok,
+    extract_api_error_message, last_user_prompt, make_provider_error, map_messages_with_files,
+    non_empty_str, require_upload_id, sensitive_header, validate_live_request,
 };
 use crate::logging::mask_secrets;
 use crate::provider::{
@@ -34,7 +34,7 @@ use crate::provider::{
     LiveChatStreamEvent, Provider, UploadedFile, classify_file, mime_kind,
     validate_files_for_provider,
 };
-use crate::records::{JobRow, RowFile, TokenUsage};
+use crate::records::RowFile;
 
 /// Standard-Basis-URL der Anthropic REST API.
 pub const DEFAULT_CLAUDE_BASE_URL: &str = "https://api.anthropic.com";
@@ -50,7 +50,15 @@ pub const CLAUDE_CACHE_TTL: &str = "1h";
 /// bei Container-Wiederverwendung & PTC, zusätzlich mit 90-s-Zellenhinweis).
 pub const CLAUDE_CODE_EXECUTION_TOOL_TYPE: &str = "code_execution_20260521";
 
+/// Maximale Anzahl automatischer Fortsetzungen bei `stop_reason: "pause_turn"` (5 Requests gesamt).
+pub const CLAUDE_MAX_PAUSE_TURN_CONTINUATIONS: usize = 4;
+
 const CLAUDE_LIVE_MIN_REMAINING: SignedDuration = SignedDuration::from_mins(5);
+
+enum ClaudeAttemptError {
+    ExpiredContainer,
+    Fatal(CoreError),
+}
 
 /// Konfiguration für [`ClaudeLiveChatProvider`] (auch wiederverwendbar in Issue #5).
 #[derive(Debug, Clone)]
@@ -258,6 +266,51 @@ impl ClaudeLiveChatProvider {
         }
         files
     }
+
+    async fn post_messages_stream(
+        &self,
+        url: &str,
+        body: &Value,
+    ) -> Result<reqwest::Response, ClaudeAttemptError> {
+        let key_header = self.key_header().map_err(ClaudeAttemptError::Fatal)?;
+        self.streaming_client
+            .post(url)
+            .header("x-api-key", key_header)
+            .header("anthropic-version", ANTHROPIC_API_VERSION)
+            .header(ACCEPT, "text/event-stream")
+            .json(body)
+            .send()
+            .await
+            .map_err(|err| ClaudeAttemptError::Fatal(format_reqwest_error(Provider::Claude, &err)))
+    }
+
+    async fn send_stream_attempt(
+        &self,
+        url: &str,
+        body: &Value,
+        totals: &mut ClaudeTurnTotals,
+        can_reset: bool,
+        events: &UnboundedSender<LiveChatStreamEvent>,
+    ) -> Result<ClaudeSegmentResult, ClaudeAttemptError> {
+        let response = self.post_messages_stream(url, body).await?;
+        if !response.status().is_success() {
+            return Err(map_http_error(response, can_reset).await);
+        }
+        let mut acc = ClaudeStreamAcc::new(totals, can_reset);
+        let result =
+            consume_sse_response(Provider::Claude, response, |ev| acc.apply_event(ev, events))
+                .await;
+        let saw_expired = acc.saw_expired_container_error;
+        match result {
+            Ok(()) => Ok(acc.finish()),
+            Err(err) => Err(classify_sse_error(
+                err,
+                can_reset,
+                saw_expired,
+                totals.has_no_output(),
+            )),
+        }
+    }
 }
 
 fn claude_file_error_code(body: &str) -> Option<String> {
@@ -458,221 +511,120 @@ pub(crate) fn build_claude_stream_body(request: &LiveChatRequest) -> Value {
             "tools".to_string(),
             json!([{ "type": CLAUDE_CODE_EXECUTION_TOOL_TYPE, "name": "code_execution" }]),
         );
+        if let Some(cid) = clean_container_id(request.container_id.as_deref()) {
+            body.insert("container".to_string(), json!(cid));
+        }
     }
     body.insert("messages".to_string(), Value::Array(messages));
     Value::Object(body)
 }
 
-fn claude_finish_reason(stop_reason: &str) -> String {
-    match stop_reason {
-        "end_turn" => "STOP".to_string(),
-        "max_tokens" => "MAX_TOKENS".to_string(),
-        other => other.to_ascii_uppercase(),
+async fn map_http_error(response: reqwest::Response, can_reset: bool) -> ClaudeAttemptError {
+    let status = response.status().as_u16();
+    let err_body = response.text().await.unwrap_or_default();
+    if can_reset && is_expired_container_http_error(status, &err_body) {
+        return ClaudeAttemptError::ExpiredContainer;
+    }
+    ClaudeAttemptError::Fatal(make_provider_error(
+        Provider::Claude,
+        format!("HTTP {status}: {}", extract_api_error_message(&err_body)),
+    ))
+}
+
+fn classify_sse_error(
+    err: CoreError,
+    can_reset: bool,
+    saw_expired: bool,
+    no_output: bool,
+) -> ClaudeAttemptError {
+    if [can_reset, saw_expired, no_output].into_iter().all(|ok| ok) {
+        ClaudeAttemptError::ExpiredContainer
+    } else {
+        ClaudeAttemptError::Fatal(err)
     }
 }
 
-fn merge_usage_object(target: &mut serde_json::Map<String, Value>, source: &Value) {
-    if let Some(src) = source.as_object() {
-        for (k, v) in src {
-            if v.is_null() && target.get(k).is_some_and(|existing| !existing.is_null()) {
-                continue;
-            }
-            target.insert(k.clone(), v.clone());
-        }
-    }
+fn can_reset_container(body: &Value, totals: &ClaudeTurnTotals, retried: bool) -> bool {
+    [
+        totals.continuations == 0,
+        !retried,
+        totals.has_no_output(),
+        body.get("container").is_some(),
+    ]
+    .into_iter()
+    .all(|ok| ok)
 }
 
-fn cache_creation_detail_sum(raw: &Value) -> u64 {
-    let Some(detail) = raw.get("cache_creation").and_then(Value::as_object) else {
-        return 0;
+fn maybe_continue_pause_turn(
+    segment: ClaudeSegmentResult,
+    body: &mut Value,
+    totals: &mut ClaudeTurnTotals,
+    enable_code_execution: bool,
+    events: &UnboundedSender<LiveChatStreamEvent>,
+) -> bool {
+    let should_continue = [
+        segment.stop_reason == "pause_turn",
+        totals.continuations < CLAUDE_MAX_PAUSE_TURN_CONTINUATIONS,
+        !segment.content_blocks.is_empty(),
+    ]
+    .into_iter()
+    .all(|ok| ok);
+    if !should_continue {
+        return false;
+    }
+    prepare_pause_turn_continuation(
+        body,
+        totals,
+        segment.content_blocks,
+        enable_code_execution,
+        events,
+    );
+    true
+}
+
+fn clean_container_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn reset_expired_container_request(
+    body: &mut Value,
+    totals: &mut ClaudeTurnTotals,
+    events: &UnboundedSender<LiveChatStreamEvent>,
+) {
+    totals.invalidate_container(events);
+    if let Some(obj) = body.as_object_mut() {
+        obj.remove("container");
+    }
+    let _ = events.send(LiveChatStreamEvent::Progress {
+        step: "Sandbox-Container abgelaufen oder nicht verfügbar – starte neuen Container …"
+            .to_string(),
+    });
+}
+
+fn prepare_pause_turn_continuation(
+    body: &mut Value,
+    totals: &mut ClaudeTurnTotals,
+    content_blocks: Vec<Value>,
+    enable_code_execution: bool,
+    events: &UnboundedSender<LiveChatStreamEvent>,
+) {
+    totals.prepare_continuation();
+    let count = totals.continuations;
+    let _ = events.send(LiveChatStreamEvent::Progress {
+        step: format!(
+            "Claude pausiert Zwischenschritt – setze Ausführung fort ({count}/{CLAUDE_MAX_PAUSE_TURN_CONTINUATIONS}) …"
+        ),
+    });
+    let Some(obj) = body.as_object_mut() else {
+        return;
     };
-    let five = detail
-        .get("ephemeral_5m_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let hour = detail
-        .get("ephemeral_1h_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    five.saturating_add(hour)
-}
-
-fn build_claude_token_usage(raw_map: serde_json::Map<String, Value>) -> TokenUsage {
-    let raw = Value::Object(raw_map);
-    let pick = |k: &str| raw.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let cached = pick("cache_read_input_tokens");
-    let created = pick("cache_creation_input_tokens").max(cache_creation_detail_sum(&raw));
-    let input = pick("input_tokens")
-        .saturating_add(cached)
-        .saturating_add(created);
-    let thinking = raw
-        .get("output_tokens_details")
-        .and_then(|d| d.get("thinking_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output_total = pick("output_tokens");
-    TokenUsage {
-        input,
-        cached,
-        thinking,
-        output: output_total.saturating_sub(thinking),
-        tool: 0,
-        raw,
+    if let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.push(json!({ "role": "assistant", "content": content_blocks }));
     }
-}
-
-fn extract_tool_result_file_ids(block: &Value) -> Vec<String> {
-    const TOOL_RESULT_TYPES: &[&str] = &[
-        "bash_code_execution_tool_result",
-        "code_execution_tool_result",
-    ];
-    let is_result = block
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| TOOL_RESULT_TYPES.contains(&kind));
-    let outputs = is_result
-        .then(|| {
-            block
-                .get("content")
-                .and_then(|c| c.get("content"))
-                .and_then(Value::as_array)
-        })
-        .flatten();
-    outputs
-        .into_iter()
-        .flatten()
-        .filter_map(|item| non_empty_str(item, "file_id").map(ToOwned::to_owned))
-        .collect()
-}
-
-struct ClaudeStreamAcc {
-    text: String,
-    thinking: String,
-    pending_text_sep: bool,
-    file_ids: Vec<String>,
-    seen_file_ids: HashSet<String>,
-    model: String,
-    stop_reason: String,
-    usage_raw: serde_json::Map<String, Value>,
-}
-
-impl ClaudeStreamAcc {
-    fn new(default_model: &str) -> Self {
-        Self {
-            text: String::new(),
-            thinking: String::new(),
-            pending_text_sep: false,
-            file_ids: Vec::new(),
-            seen_file_ids: HashSet::new(),
-            model: default_model.to_string(),
-            stop_reason: String::new(),
-            usage_raw: serde_json::Map::new(),
-        }
-    }
-
-    fn apply_content_block_start(&mut self, value: &Value) {
-        let Some(block) = value.get("content_block") else {
-            return;
-        };
-        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
-        if kind.contains("tool") && !self.text.is_empty() {
-            self.pending_text_sep = true;
-        }
-        for file_id in extract_tool_result_file_ids(block) {
-            if self.seen_file_ids.insert(file_id.clone()) {
-                self.file_ids.push(file_id);
-            }
-        }
-    }
-
-    fn apply_content_delta(
-        &mut self,
-        value: &Value,
-        events: &UnboundedSender<LiveChatStreamEvent>,
-    ) {
-        let Some(delta) = value.get("delta") else {
-            return;
-        };
-        let kind = delta.get("type").and_then(Value::as_str);
-        if kind == Some("thinking_delta") {
-            let chunk = delta.get("thinking").and_then(Value::as_str).unwrap_or("");
-            push_thinking_chunk(&mut self.thinking, chunk, events);
-        } else if kind == Some("text_delta") {
-            let chunk = delta.get("text").and_then(Value::as_str).unwrap_or("");
-            push_text_with_sep(&mut self.text, &mut self.pending_text_sep, chunk, events);
-        }
-    }
-
-    fn apply_message_start(&mut self, value: &Value) {
-        let msg = value.get("message").unwrap_or(&Value::Null);
-        copy_non_empty_str(&mut self.model, msg, "model");
-        self.merge_usage(msg.get("usage"));
-    }
-
-    fn apply_message_delta(&mut self, value: &Value) {
-        if let Some(delta) = value.get("delta") {
-            copy_non_empty_str(&mut self.stop_reason, delta, "stop_reason");
-        }
-        self.merge_usage(value.get("usage"));
-    }
-
-    fn merge_usage(&mut self, usage: Option<&Value>) {
-        if let Some(src) = usage {
-            merge_usage_object(&mut self.usage_raw, src);
-        }
-    }
-
-    fn apply_event(
-        &mut self,
-        ev: SseEvent,
-        events: &UnboundedSender<LiveChatStreamEvent>,
-    ) -> Result<(), CoreError> {
-        let trimmed = ev.data.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        let value = parse_sse_json(Provider::Claude, trimmed)?;
-        let kind = ev
-            .event
-            .as_deref()
-            .or_else(|| value.get("type").and_then(Value::as_str))
-            .unwrap_or("");
-        match kind {
-            "message_start" => self.apply_message_start(&value),
-            "content_block_start" => self.apply_content_block_start(&value),
-            "content_block_delta" => self.apply_content_delta(&value, events),
-            "message_delta" => self.apply_message_delta(&value),
-            "error" => {
-                let msg = extract_nested_error(&value)
-                    .unwrap_or_else(|| "Die Claude-Antwort ist fehlgeschlagen.".to_string());
-                return Err(make_provider_error(Provider::Claude, msg));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn into_row(self, prompt: String, secs: Option<u64>, files: Vec<RowFile>) -> JobRow {
-        let finish = default_finish_reason(claude_finish_reason(&self.stop_reason));
-        let error = if self.stop_reason == "refusal" && self.text.is_empty() {
-            Some(json!("Das Modell hat die Antwort abgelehnt."))
-        } else if self.text.is_empty() && files.is_empty() {
-            Some(json!(format!("Keine Antwort (Abschlussgrund: {finish})")))
-        } else {
-            None
-        };
-        JobRow {
-            key: String::new(),
-            prompt,
-            text: self.text,
-            thinking: non_empty_string(self.thinking),
-            model: self.model,
-            finish,
-            usage: build_claude_token_usage(self.usage_raw),
-            error,
-            secs,
-            files,
-        }
+    if enable_code_execution && let Some(ref cid) = totals.container_id {
+        obj.insert("container".to_string(), json!(cid));
     }
 }
 
@@ -724,36 +676,45 @@ impl LiveChatProvider for ClaudeLiveChatProvider {
         let started = Instant::now();
         let prompt = last_user_prompt(&request);
         let url = format!("{}/v1/messages", self.base_url);
-        let body = build_claude_stream_body(&request);
-        let req_builder = self
-            .streaming_client
-            .post(&url)
-            .header("x-api-key", self.key_header()?)
-            .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .header(ACCEPT, "text/event-stream");
+        let mut body = build_claude_stream_body(&request);
+        let initial_container = request
+            .enable_code_execution
+            .then(|| clean_container_id(request.container_id.as_deref()))
+            .flatten();
+        let mut totals = ClaudeTurnTotals::new(&request.model, initial_container);
+        let mut retried_expired = false;
 
-        let response = req_builder.json(&body).send().await.map_err(|err| {
-            emit_stream_failed(
-                &events,
-                Provider::Claude,
-                format_reqwest_error(Provider::Claude, &err),
-            )
-        })?;
-
-        let mut acc = ClaudeStreamAcc::new(&request.model);
-        let result = consume_sse_response(Provider::Claude, response, |ev| {
-            acc.apply_event(ev, &events)
-        })
-        .await;
-
-        if let Err(err) = result {
-            return Err(emit_stream_failed(&events, Provider::Claude, err));
+        loop {
+            let can_reset = can_reset_container(&body, &totals, retried_expired);
+            match self
+                .send_stream_attempt(&url, &body, &mut totals, can_reset, &events)
+                .await
+            {
+                Ok(seg) => {
+                    if !maybe_continue_pause_turn(
+                        seg,
+                        &mut body,
+                        &mut totals,
+                        request.enable_code_execution,
+                        &events,
+                    ) {
+                        break;
+                    }
+                }
+                Err(ClaudeAttemptError::ExpiredContainer) => {
+                    retried_expired = true;
+                    reset_expired_container_request(&mut body, &mut totals, &events);
+                }
+                Err(ClaudeAttemptError::Fatal(err)) => {
+                    return Err(emit_stream_failed(&events, Provider::Claude, err));
+                }
+            }
         }
 
         let files = self
-            .download_generated_files(&request, &acc.file_ids, &events)
+            .download_generated_files(&request, &totals.file_ids, &events)
             .await;
-        let row = acc.into_row(prompt, elapsed_secs(started), files);
+        let row = totals.into_row(prompt, elapsed_secs(started), files);
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
         Ok(())
     }

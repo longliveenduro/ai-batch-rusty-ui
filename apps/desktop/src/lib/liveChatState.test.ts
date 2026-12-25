@@ -118,6 +118,17 @@ describe('liveChatState', () => {
     expect(cancelled.streaming).toBe(false);
     expect(cancelled.notice?.kind).toBe('warn');
 
+    // PAUSE_TURN zeigt Warnhinweis trotz Completed-Event
+    const paused = applyLiveChatEvent(snap, {
+      kind: 'completed',
+      session_id: 'live/s1',
+      row_key: 'prompt-1',
+      row: sampleRow({ text: 'Teil', finish: 'PAUSE_TURN' }),
+    });
+    expect(paused.streaming).toBe(false);
+    expect(paused.notice?.kind).toBe('warn');
+    expect(paused.notice?.text).toContain('pause_turn');
+
     // Failed zeigt Fehlertext
     const failed = applyLiveChatEvent(snap, {
       kind: 'failed',

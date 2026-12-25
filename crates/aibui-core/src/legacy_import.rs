@@ -180,6 +180,7 @@ fn parse_entry(value: &Value, idx: usize) -> Result<JobEntry, CoreError> {
         status,
         provider_state,
         api_model: opt_string(obj, "api_model"),
+        container_id: None,
         error: obj.get("error").filter(|v| !v.is_null()).cloned(),
         rows,
     })

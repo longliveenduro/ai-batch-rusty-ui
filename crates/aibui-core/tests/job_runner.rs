@@ -599,6 +599,7 @@ async fn recovers_interrupted_submitting_and_resumes_running_after_restart() {
             status: JobStatus::Submitting,
             provider_state: None,
             api_model: None,
+            container_id: None,
             error: None,
             rows: Vec::new(),
         };
@@ -1152,6 +1153,7 @@ async fn cross_provider_naming_uses_gemini_namer_without_blocking_without_key() 
         status: JobStatus::Succeeded,
         provider_state: None,
         api_model: None,
+        container_id: None,
         error: None,
         rows: Vec::new(),
     };

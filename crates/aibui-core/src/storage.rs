@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     status TEXT NOT NULL,
     provider_state TEXT,
     api_model TEXT,
+    container_id TEXT,
     error_json TEXT
 );
 
@@ -184,7 +185,7 @@ impl JobStore {
         migrate_jobs_columns(&conn)?;
         migrate_job_rows_columns(&conn)?;
         conn.execute(
-            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '4')",
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '5')",
             [],
         )?;
         Ok(Self { conn })
@@ -220,7 +221,7 @@ impl JobStore {
             SELECT name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
                    system_prompt, think, max_out, cache_enabled, code_enabled,
                    interactions_json, description, created, status, provider_state,
-                   api_model, error_json
+                   api_model, error_json, container_id
             FROM jobs
             WHERE status = ?1
             ORDER BY created DESC, name DESC
@@ -244,7 +245,7 @@ impl JobStore {
             SELECT name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
                    system_prompt, think, max_out, cache_enabled, code_enabled,
                    interactions_json, description, created, status, provider_state,
-                   api_model, error_json
+                   api_model, error_json, container_id
             FROM jobs
             ORDER BY created DESC, name DESC
             "#,
@@ -314,7 +315,7 @@ impl JobStore {
                 SELECT name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
                        system_prompt, think, max_out, cache_enabled, code_enabled,
                        interactions_json, description, created, status, provider_state,
-                       api_model, error_json
+                       api_model, error_json, container_id
                 FROM jobs
                 WHERE name = ?1
                 "#,
@@ -551,6 +552,9 @@ fn migrate_jobs_columns(conn: &Connection) -> Result<(), CoreError> {
     if !table_has_column(conn, "jobs", "file_paths_json")? {
         conn.execute("ALTER TABLE jobs ADD COLUMN file_paths_json TEXT", [])?;
     }
+    if !table_has_column(conn, "jobs", "container_id")? {
+        conn.execute("ALTER TABLE jobs ADD COLUMN container_id TEXT", [])?;
+    }
     Ok(())
 }
 
@@ -587,12 +591,12 @@ fn write_job(tx: &rusqlite::Transaction<'_>, job: &JobEntry) -> Result<(), CoreE
             name, provider, mode, label, model, files_json, file_paths_json, prompts_json,
             system_prompt, think, max_out, cache_enabled, code_enabled,
             interactions_json, description, created, status, provider_state,
-            api_model, error_json
+            api_model, error_json, container_id
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
             ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20
+            ?19, ?20, ?21
         )
         "#,
         params![
@@ -616,6 +620,7 @@ fn write_job(tx: &rusqlite::Transaction<'_>, job: &JobEntry) -> Result<(), CoreE
             job.provider_state,
             job.api_model,
             error_json,
+            job.container_id,
         ],
     )?;
 
@@ -797,6 +802,7 @@ fn read_job_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobEntry> {
         status: JobStatus::from_db_str(&status_str),
         provider_state: row.get(17)?,
         api_model: row.get(18)?,
+        container_id: row.get(20)?,
         error,
         rows: Vec::new(),
     })
@@ -932,9 +938,10 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "4");
+        assert_eq!(version, "5");
         let legacy_job = store.get_job("batches/v1").unwrap().unwrap();
         assert!(legacy_job.file_paths.is_empty());
+        assert_eq!(legacy_job.container_id, None);
 
         let now = Timestamp::now();
         let cached = CachedFile {
@@ -1022,6 +1029,7 @@ mod tests {
             status: JobStatus::Submitting,
             provider_state: None,
             api_model: None,
+            container_id: None,
             error: None,
             rows: Vec::new(),
         };
@@ -1074,6 +1082,7 @@ mod tests {
             status: JobStatus::Succeeded,
             provider_state: None,
             api_model: None,
+            container_id: None,
             error: None,
             rows: vec![JobRow {
                 key: "prompt-1".to_string(),
@@ -1435,10 +1444,91 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "4");
+        assert_eq!(version, "5");
         let old = store.get_job("batches/old-v3").unwrap().unwrap();
         assert_eq!(old.rows[0].text, "Antwort alt");
         assert_eq!(old.rows[0].thinking, None);
+        assert_eq!(old.container_id, None);
+    }
+
+    #[test]
+    fn migrates_v4_database_without_container_id_and_roundtrips_container_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy-v4.sqlite");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4');
+                CREATE TABLE jobs (
+                    name TEXT PRIMARY KEY, provider TEXT NOT NULL, mode TEXT NOT NULL,
+                    label TEXT NOT NULL, model TEXT NOT NULL, files_json TEXT NOT NULL,
+                    file_paths_json TEXT, prompts_json TEXT NOT NULL, system_prompt TEXT NOT NULL,
+                    think TEXT NOT NULL, max_out INTEGER NOT NULL, cache_enabled INTEGER,
+                    code_enabled INTEGER, interactions_json TEXT, description TEXT,
+                    created TEXT NOT NULL, status TEXT NOT NULL, provider_state TEXT,
+                    api_model TEXT, error_json TEXT
+                );
+                CREATE TABLE job_rows (
+                    job_name TEXT NOT NULL, row_key TEXT NOT NULL, prompt TEXT NOT NULL,
+                    text TEXT NOT NULL, thinking TEXT, model TEXT NOT NULL, finish TEXT NOT NULL,
+                    in_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL,
+                    think_tokens INTEGER NOT NULL, out_tokens INTEGER NOT NULL,
+                    tool_tokens INTEGER NOT NULL, usage_json TEXT NOT NULL,
+                    error_json TEXT, secs INTEGER,
+                    PRIMARY KEY (job_name, row_key)
+                );
+                CREATE TABLE row_files (
+                    job_name TEXT NOT NULL, row_key TEXT NOT NULL, file_id TEXT NOT NULL,
+                    name TEXT, path TEXT, size INTEGER, error TEXT,
+                    PRIMARY KEY (job_name, row_key, file_id)
+                );
+                INSERT INTO jobs (
+                    name, provider, mode, label, model, files_json, prompts_json,
+                    system_prompt, think, max_out, cache_enabled, code_enabled,
+                    created, status
+                ) VALUES (
+                    'live/old-v4', 'Claude', 'live_chat', 'Alt v4', 'claude-sonnet-5-5',
+                    '[]', '{"prompt-1":"Alt"}', '', 'high', 4096, 0, 1,
+                    '2026-12-25T10:00:00', 'succeeded'
+                );
+                "#,
+            )
+            .unwrap();
+        }
+
+        let mut store = JobStore::open(&db_path).unwrap();
+        let version: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "5");
+
+        let mut migrated = store.get_job("live/old-v4").unwrap().unwrap();
+        assert_eq!(migrated.container_id, None);
+        migrated.container_id = Some("cntr_01abc".to_string());
+        store.upsert_job(&migrated).unwrap();
+        assert_eq!(
+            store
+                .get_job("live/old-v4")
+                .unwrap()
+                .unwrap()
+                .container_id
+                .as_deref(),
+            Some("cntr_01abc")
+        );
+
+        migrated.container_id = None;
+        store.upsert_job(&migrated).unwrap();
+        assert_eq!(
+            store.get_job("live/old-v4").unwrap().unwrap().container_id,
+            None
+        );
     }
 
     #[test]

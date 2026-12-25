@@ -483,6 +483,7 @@ mod tests {
             status: JobStatus::Succeeded,
             provider_state: Some("JOB_STATE_SUCCEEDED".to_string()),
             api_model: None,
+            container_id: None,
             error: None,
             rows,
         }

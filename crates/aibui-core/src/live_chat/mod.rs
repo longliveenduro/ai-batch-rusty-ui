@@ -1,6 +1,7 @@
 //! Live-/Streaming-Chat über SSE für Gemini, OpenAI und Claude (Meilenstein M4).
 
 pub mod claude;
+pub(crate) mod claude_stream;
 pub mod gemini;
 pub mod openai;
 pub mod runner;
@@ -27,8 +28,8 @@ use crate::provider::{
 use crate::secrets::SecretStore;
 
 pub use claude::{
-    ANTHROPIC_API_VERSION, CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE, ClaudeLiveChatConfig,
-    DEFAULT_CLAUDE_BASE_URL,
+    ANTHROPIC_API_VERSION, CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE,
+    CLAUDE_MAX_PAUSE_TURN_CONTINUATIONS, ClaudeLiveChatConfig, DEFAULT_CLAUDE_BASE_URL,
 };
 pub use gemini::GeminiLiveChatProvider as GeminiStreamProvider;
 pub use openai::{DEFAULT_OPENAI_BASE_URL, OpenAiLiveChatConfig};

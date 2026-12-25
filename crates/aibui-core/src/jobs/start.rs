@@ -230,6 +230,7 @@ pub fn placeholder_entry(prepared: &PreparedStart) -> JobEntry {
         status: JobStatus::Submitting,
         provider_state: None,
         api_model: None,
+        container_id: None,
         error: None,
         rows: Vec::new(),
     }

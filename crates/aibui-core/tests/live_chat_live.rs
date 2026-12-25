@@ -36,6 +36,7 @@ use aibui_core::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
+use serde_json::json;
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
@@ -370,6 +371,7 @@ struct CollectedStream {
     text_deltas: usize,
     thinking_text: String,
     text: String,
+    container_updates: Vec<Option<String>>,
     completed: Option<JobRow>,
     failed: Option<String>,
 }
@@ -390,6 +392,9 @@ async fn collect_stream_events(
                 LiveChatStreamEvent::TextDelta { text } => {
                     acc.text_deltas += 1;
                     acc.text.push_str(&text);
+                }
+                LiveChatStreamEvent::ContainerUpdated { container_id } => {
+                    acc.container_updates.push(container_id);
                 }
                 LiveChatStreamEvent::Completed { row } => {
                     acc.completed = Some(*row);
@@ -516,6 +521,7 @@ async fn run_stream_roundtrip(
         enable_code_execution: false,
         artifact_entry: None,
         artifact_row_key: None,
+        container_id: None,
     };
     run_live_request(provider, request, tag).await
 }
@@ -1080,6 +1086,7 @@ async fn live_gemini_code_execution_png_artifact_and_tool_tokens() {
         enable_code_execution: true,
         artifact_entry: Some(entry),
         artifact_row_key: Some("prompt-1".to_string()),
+        container_id: None,
     };
 
     let (collected, elapsed) = run_live_request(&provider, request, tag).await;
@@ -1131,6 +1138,7 @@ fn claude_cache_request(
         enable_code_execution: false,
         artifact_entry: None,
         artifact_row_key: None,
+        container_id: None,
     }
 }
 
@@ -1441,6 +1449,7 @@ async fn live_claude_code_execution_artifact_download_and_error_codes() {
         enable_code_execution: true,
         artifact_entry: Some(entry.clone()),
         artifact_row_key: Some("prompt-1".to_string()),
+        container_id: None,
     };
 
     let (collected, elapsed) = run_live_request(&provider, request, tag).await;
@@ -1484,4 +1493,228 @@ async fn live_claude_code_execution_artifact_download_and_error_codes() {
     assert_no_base64_and_no_secret(&row, &api_key, Provider::Claude, Some(&png_bytes));
 
     verify_claude_files_api_error_codes(&provider, &api_key, &file_id, png_bytes.len(), tag).await;
+}
+
+async fn probe_invalid_claude_container(api_key: &str, model: &str, invalid_id: &str, tag: &str) {
+    let client = build_http_client(&HttpClientConfig::quick()).expect("HTTP-Client");
+    let url = format!("{DEFAULT_CLAUDE_BASE_URL}/v1/messages");
+    let body = json!({
+        "model": model,
+        "max_tokens": 256,
+        "container": invalid_id,
+        "tools": [{ "type": CLAUDE_CODE_EXECUTION_TOOL_TYPE, "name": "code_execution" }],
+        "messages": [{
+            "role": "user",
+            "content": "Führe mit bash_code_execution genau den Befehl 'echo CONTAINER_OK' aus und antworte nur mit der Ausgabe."
+        }]
+    });
+    let resp = client
+        .post(&url)
+        .header("x-api-key", api_key)
+        .header("anthropic-version", ANTHROPIC_API_VERSION)
+        .json(&body)
+        .send()
+        .await
+        .unwrap_or_else(|err| {
+            panic!(
+                "[{tag}] Container-Probe fehlgeschlagen: {}",
+                mask_secrets(&err.to_string())
+            )
+        });
+    let status = resp.status().as_u16();
+    let resp_body = mask_secrets(&resp.text().await.unwrap_or_default());
+    assert!(
+        !resp_body.contains(api_key),
+        "[{tag}] Secret in Probe-Antwort"
+    );
+    println!("[{tag}] probe invalid_container status={status} body={resp_body}");
+}
+
+fn claude_container_req(
+    model: &str,
+    entry: &str,
+    row_key: &str,
+    text: &str,
+    container_id: Option<String>,
+) -> LiveChatRequest {
+    LiveChatRequest {
+        model: model.to_string(),
+        system: "Antworte sehr knapp auf Deutsch.".to_string(),
+        files: Vec::new(),
+        messages: vec![LiveChatMessage {
+            role: LiveChatRole::User,
+            text: text.to_string(),
+        }],
+        thinking_effort: Some("low".to_string()),
+        max_output_tokens: 1_024,
+        enable_prompt_cache: false,
+        enable_code_execution: true,
+        artifact_entry: Some(entry.to_string()),
+        artifact_row_key: Some(row_key.to_string()),
+        container_id,
+    }
+}
+
+fn assert_rescued_marker_file(data_dir: &Path, row: &JobRow, marker: &str, tag: &str) {
+    assert!(!row.files.is_empty(), "[{tag}] Gerettete Datei erwartet");
+    let rescued = row
+        .files
+        .iter()
+        .find(|f| f.error.is_none() && f.path.is_some())
+        .unwrap_or_else(|| {
+            panic!(
+                "[{tag}] Keine erfolgreich gespeicherte Datei: {:?}",
+                row.files
+            )
+        });
+    let full_path = ArtifactStore::new(data_dir)
+        .resolve_artifact_file(rescued)
+        .expect("Lokaler Artefaktpfad");
+    let content = fs::read_to_string(&full_path).expect("Gerettete Datei lesen");
+    println!(
+        "[{tag}] rescued name={:?} content={:?}",
+        rescued.name,
+        content.trim()
+    );
+    assert!(
+        content.contains(marker),
+        "[{tag}] Erwartet {marker} in geretteter Datei, erhalten: {content:?}"
+    );
+}
+
+async fn verify_invalid_container_auto_reset(
+    provider: &ClaudeLiveChatProvider,
+    api_key: &str,
+    source: KeySource,
+    model: &str,
+    entry: &str,
+    tag: &str,
+) {
+    let invalid_id = "container_011111111111111111111111";
+    probe_invalid_claude_container(api_key, model, invalid_id, tag).await;
+    let prompt_3 = "Führe mit bash_code_execution genau den Befehl 'echo CONTAINER_OK' aus und antworte nur mit der Ausgabe.";
+    let (col_3, elapsed_3) = run_live_request(
+        provider,
+        claude_container_req(
+            model,
+            entry,
+            "prompt-3",
+            prompt_3,
+            Some(invalid_id.to_string()),
+        ),
+        "live-chat-claude-cntr-reset",
+    )
+    .await;
+    let row_3 = col_3.completed.clone().expect("R3 Completed");
+    log_row_summary(
+        "live-chat-claude-cntr-reset",
+        Provider::Claude,
+        source,
+        model,
+        &col_3,
+        &row_3,
+        elapsed_3,
+    );
+    println!(
+        "[{tag}] r3 progress={:?} container_updates={:?}",
+        col_3.progress_steps, col_3.container_updates
+    );
+    assert!(
+        row_3.error.is_none(),
+        "[{tag}] R3 Fehler: {:?}",
+        row_3.error
+    );
+    assert!(
+        col_3.container_updates.contains(&None),
+        "[{tag}] Erwartet ContainerUpdated(None)"
+    );
+    assert!(
+        row_3.text.contains("CONTAINER_OK"),
+        "[{tag}] Erwartet CONTAINER_OK, text={:?}",
+        row_3.text
+    );
+    let fresh_container = col_3.container_updates.iter().rev().find_map(Clone::clone);
+    assert!(
+        fresh_container
+            .as_deref()
+            .is_some_and(|id| id != invalid_id && id.starts_with("container_")),
+        "[{tag}] Erwartet neue container_id, erhalten: {:?}",
+        col_3.container_updates
+    );
+    assert_no_secret_in_row(&row_3, api_key, Provider::Claude);
+}
+
+#[tokio::test]
+#[ignore = "Live-Verifikation gegen echte Claude-API (opt-in)"]
+async fn live_claude_container_reuse_rescue_and_invalid_container_reset() {
+    let tag = "live-chat-claude-container";
+    let (api_key, source) = load_api_key(Provider::Claude);
+    let (_store, cache, dir) = build_test_store_and_cache();
+    let provider = ClaudeLiveChatProvider::new(api_key.clone(), cache, dir.path())
+        .expect("ClaudeLiveChatProvider initialisieren");
+    let model = env_model("AIBUI_LIVE_CLAUDE_MODEL", None, DEFAULT_CLAUDE_MODEL);
+    let entry = format!("live/claude-cntr-{}", unique_nonce());
+    let marker = format!("RESCUE-{}", unique_nonce());
+
+    // Runde 1: Datei absichtlich außerhalb von $OUTPUT_DIR anlegen und mit cat prüfen
+    let prompt_1 = format!(
+        "Führe mit bash_code_execution genau diesen Befehl aus: printf '%s' '{marker}' > /tmp/rescue_probe.txt && cat /tmp/rescue_probe.txt (NICHT in $OUTPUT_DIR schreiben). Bestätige kurz auf Deutsch."
+    );
+    let (col_1, elapsed_1) = run_live_request(
+        &provider,
+        claude_container_req(&model, &entry, "prompt-1", &prompt_1, None),
+        "live-chat-claude-cntr-r1",
+    )
+    .await;
+    let row_1 = col_1.completed.clone().expect("R1 Completed");
+    log_row_summary(
+        "live-chat-claude-cntr-r1",
+        Provider::Claude,
+        source,
+        &model,
+        &col_1,
+        &row_1,
+        elapsed_1,
+    );
+    println!("[{tag}] r1 container_updates={:?}", col_1.container_updates);
+    let container_id = col_1
+        .container_updates
+        .iter()
+        .rev()
+        .find_map(Clone::clone)
+        .unwrap_or_else(|| panic!("[{tag}] Kein container.id in Runde 1 empfangen"));
+    assert!(
+        row_1.error.is_none(),
+        "[{tag}] R1 Fehler: {:?}",
+        row_1.error
+    );
+    assert_no_secret_in_row(&row_1, &api_key, Provider::Claude);
+
+    // Runde 2: OHNE den Marker im Prompt/Verlauf -> beweist echte Dateisystem-Persistenz im Container
+    let prompt_2 = "Kopiere die bereits vorhandene Datei /tmp/rescue_probe.txt mit bash_code_execution direkt nach $OUTPUT_DIR/rescue_probe.txt (erstelle keinen neuen Text, sondern kopiere die bestehende Datei) und bestätige kurz.";
+    let (col_2, elapsed_2) = run_live_request(
+        &provider,
+        claude_container_req(&model, &entry, "prompt-2", prompt_2, Some(container_id)),
+        "live-chat-claude-cntr-r2",
+    )
+    .await;
+    let row_2 = col_2.completed.clone().expect("R2 Completed");
+    log_row_summary(
+        "live-chat-claude-cntr-r2",
+        Provider::Claude,
+        source,
+        &model,
+        &col_2,
+        &row_2,
+        elapsed_2,
+    );
+    assert!(
+        row_2.error.is_none(),
+        "[{tag}] R2 Fehler: {:?}",
+        row_2.error
+    );
+    assert_rescued_marker_file(dir.path(), &row_2, &marker, tag);
+    assert_no_secret_in_row(&row_2, &api_key, Provider::Claude);
+
+    verify_invalid_container_auto_reset(&provider, &api_key, source, &model, &entry, tag).await;
 }

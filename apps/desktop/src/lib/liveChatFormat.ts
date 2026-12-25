@@ -28,8 +28,13 @@ function hasUnsavedSeedTurns(snapshot: Pick<LiveChatSnapshot, 'sessionId' | 'tur
   return !snapshot.sessionId && snapshot.turns.length > 0;
 }
 
-function cancelledMarker(finish: string): string {
-  return finish === 'CANCELLED' ? '*(Abgebrochen)*' : '';
+const TURN_FINISH_MARKERS: Readonly<Record<string, string>> = {
+  CANCELLED: '*(Abgebrochen)*',
+  PAUSE_TURN: '*(Pausiert: pause_turn)*',
+};
+
+function finishMarker(finish: string): string {
+  return TURN_FINISH_MARKERS[finish] ?? '';
 }
 
 function errorBlock(error: string): string {
@@ -50,7 +55,7 @@ function formatTurnAnswer(turn: LiveChatTurn): string {
   const parts = [
     turn.text.trimEnd(),
     formatTurnFiles(turn.files),
-    cancelledMarker(turn.finish),
+    finishMarker(turn.finish),
     errorBlock(turn.error),
   ].filter(Boolean);
   return parts.join('\n\n') || '*(Keine Antwort)*';
