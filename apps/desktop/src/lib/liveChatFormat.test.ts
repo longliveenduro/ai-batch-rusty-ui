@@ -45,6 +45,13 @@ describe('liveChatFormat', () => {
           model: 'gpt-6.3-astra',
         }),
         makeTurn({
+          key: 'prompt-6',
+          prompt: 'Pausierte Frage',
+          text: 'Halbfertig',
+          finish: 'PAUSE_TURN',
+          model: 'claude-sonnet-5-5',
+        }),
+        makeTurn({
           key: 'prompt-3',
           prompt: 'Dritte Frage',
           text: '',
@@ -69,11 +76,12 @@ describe('liveChatFormat', () => {
     expect(md.startsWith('# Architektur-Chat\n\n## Runde 1 – Du\n\nErste Frage')).toBe(true);
     expect(md).toContain('## Runde 1 – gemini-4-carbon\n\nErste Antwort');
     expect(md).toContain('## Runde 2 – gpt-6.3-astra\n\nTeiltext\n\n*(Abgebrochen)*');
-    expect(md).toContain('## Runde 3 – Assistent\n\n> **Fehler:** Timeout');
+    expect(md).toContain('## Runde 3 – claude-sonnet-5-5\n\nHalbfertig\n\n*(Pausiert: pause_turn)*');
+    expect(md).toContain('## Runde 4 – Assistent\n\n> **Fehler:** Timeout');
     expect(md).toContain('*(Keine Antwort)*');
     expect(md).toContain('Erzeugte Dateien: bericht.pdf, kaputt.xlsx (Fehler: HTTP 404)');
     expect(md).not.toContain('Interner Denkprozess');
-    expect(md.split('\n\n---\n\n')).toHaveLength(5);
+    expect(md.split('\n\n---\n\n')).toHaveLength(6);
   });
 
   it('formatiert die Options-Zusammenfassung für den Live-Chat', () => {

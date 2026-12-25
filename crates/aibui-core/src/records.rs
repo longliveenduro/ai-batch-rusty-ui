@@ -162,6 +162,8 @@ pub struct JobEntry {
     pub status: JobStatus,
     pub provider_state: Option<String>,
     pub api_model: Option<String>,
+    #[serde(default)]
+    pub container_id: Option<String>,
     pub error: Option<serde_json::Value>,
     #[serde(default)]
     pub rows: Vec<JobRow>,
@@ -253,6 +255,14 @@ pub fn finish_notice(
             warning: "Die Antwort wurde abgebrochen und enthält den Stand bis zum Abbruch."
                 .to_string(),
             hint: None,
+        }),
+        "PAUSE_TURN" => Some(FinishNotice {
+            warning: "Claude hat eine längere Werkzeug-Ausführung nach dem Fortsetzungslimit pausiert (pause_turn)."
+                .to_string(),
+            hint: Some(
+                "Der Sandbox-Container bleibt für diese Sitzung gespeichert – sende eine kurze Nachricht (z. B. „Bitte fortfahren“), um im selben Container weiterzuarbeiten."
+                    .to_string(),
+            ),
         }),
         other => Some(FinishNotice {
             warning: format!(
@@ -362,6 +372,43 @@ mod tests {
 
         assert!(finish_notice("STOP", Provider::Gemini, ExecutionMode::Batch).is_none());
         assert!(finish_notice("unbekannt", Provider::Gemini, ExecutionMode::Batch).is_none());
+
+        let paused = finish_notice("PAUSE_TURN", Provider::Claude, ExecutionMode::LiveChat)
+            .expect("PAUSE_TURN-Warnung erwartet");
+        assert!(paused.warning.contains("pause_turn"));
+        assert!(
+            paused
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("Sandbox-Container"))
+        );
+    }
+
+    #[test]
+    fn job_entry_deserializes_without_container_id_field() {
+        let json = r#"{
+            "name": "live/alt",
+            "provider": "claude",
+            "mode": "live_chat",
+            "label": "Alt",
+            "model": "claude-sonnet-5-5",
+            "files": [],
+            "prompts": {},
+            "system": "",
+            "think": "Standard",
+            "max_out": 4096,
+            "cache": false,
+            "code": true,
+            "interactions": null,
+            "description": null,
+            "created": "2026-12-25T10:00:00",
+            "status": "succeeded",
+            "provider_state": "completed",
+            "api_model": null,
+            "error": null
+        }"#;
+        let entry: JobEntry = serde_json::from_str(json).expect("JobEntry ohne container_id");
+        assert_eq!(entry.container_id, None);
     }
 
     #[test]

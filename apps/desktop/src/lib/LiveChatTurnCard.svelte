@@ -31,6 +31,7 @@
   const hasThinking = $derived(turn.thinking.trim().length > 0);
   const isOnlyThinking = $derived(turn.streaming && hasThinking && !turn.text);
   const isCancelled = $derived(turn.finish === 'CANCELLED');
+  const isPaused = $derived(turn.finish === 'PAUSE_TURN');
   const showFooter = $derived(!turn.streaming && (turn.usage !== null || turn.secs !== null));
   const canRetryArtifacts = $derived(
     provider === 'claude' && Boolean(sessionId) && !turn.streaming && !chatStreaming,
@@ -65,6 +66,8 @@
           <span class="badge accent">{isOnlyThinking ? 'Denkt …' : 'Streamt …'}</span>
         {:else if isCancelled}
           <span class="badge warn">Abgebrochen</span>
+        {:else if isPaused}
+          <span class="badge warn">Pausiert</span>
         {/if}
       </div>
       <div class="row-card-actions">
@@ -100,6 +103,12 @@
     {#if isCancelled}
       <div class="notice warn" style="margin-top: 8px;">
         Die Antwort wurde abgebrochen und enthält den Stand bis zum Abbruch.
+      </div>
+    {:else if isPaused}
+      <div class="notice warn" style="margin-top: 8px;">
+        Claude hat eine längere Werkzeug-Ausführung nach dem Fortsetzungslimit pausiert
+        (pause_turn). Der Sandbox-Container bleibt gespeichert – schreibe z. B. „Bitte fortfahren“,
+        um weiterzuarbeiten.
       </div>
     {/if}
 

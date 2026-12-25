@@ -580,6 +580,7 @@ fn sample_job(name: &str, status: JobStatus, rows: Vec<JobRow>) -> JobEntry {
         status,
         provider_state: None,
         api_model: None,
+        container_id: None,
         error: None,
         rows,
     }

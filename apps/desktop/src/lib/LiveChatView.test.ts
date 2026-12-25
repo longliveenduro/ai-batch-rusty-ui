@@ -422,4 +422,22 @@ describe('LiveChatView', () => {
     await user.click(screen.getByRole('button', { name: 'Erneut herunterladen' }));
     expect(onArtifactUpdated).toHaveBeenCalledWith('prompt-1', healed);
   });
+
+  it('zeigt Badge und Warnhinweis bei PAUSE_TURN', () => {
+    render(
+      LiveChatView,
+      makeProps({
+        providerIndex: 2,
+        snapshot: {
+          sessionId: 'live/pause-1',
+          streaming: false,
+          progress: '',
+          notice: null,
+          turns: [makeTurn({ model: 'claude-sonnet-5-5', finish: 'PAUSE_TURN', text: 'Zwischenstand' })],
+        },
+      }),
+    );
+    expect(screen.getByText('Pausiert')).toBeInTheDocument();
+    expect(screen.getByText(/nach dem Fortsetzungslimit pausiert/)).toBeInTheDocument();
+  });
 });

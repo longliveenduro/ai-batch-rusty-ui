@@ -577,6 +577,8 @@ pub struct LiveChatRequest {
     pub artifact_entry: Option<String>,
     #[serde(default)]
     pub artifact_row_key: Option<String>,
+    #[serde(default)]
+    pub container_id: Option<String>,
 }
 
 /// Stream-Ereignis während einer Live-Chat-Antwort (M4).
@@ -586,6 +588,7 @@ pub enum LiveChatStreamEvent {
     Progress { step: String },
     ThinkingDelta { text: String },
     TextDelta { text: String },
+    ContainerUpdated { container_id: Option<String> },
     Completed { row: Box<JobRow> },
     Failed { message: String },
 }

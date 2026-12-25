@@ -612,6 +612,7 @@ async fn batch_poll_parses_results_images_tool_tokens_and_cancel() {
         status: JobStatus::Succeeded,
         provider_state: Some("JOB_STATE_SUCCEEDED".to_string()),
         api_model: Some("gemini-4-carbon".to_string()),
+        container_id: None,
         error: None,
         rows: rows.clone(),
     };

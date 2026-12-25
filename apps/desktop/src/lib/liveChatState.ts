@@ -215,6 +215,15 @@ const CANCELLED_NOTICE: LiveChatSnapshot['notice'] = {
   text: 'Antwort abgebrochen – bisheriger Stand wurde gespeichert. Du kannst weiterschreiben.',
 };
 
+const PAUSE_TURN_NOTICE: LiveChatSnapshot['notice'] = {
+  kind: 'warn',
+  text: 'Claude hat nach dem Fortsetzungslimit pausiert (pause_turn) – der Sandbox-Container bleibt erhalten. Du kannst einfach weiterschreiben.',
+};
+
+function completedNotice(row: JobRow): LiveChatSnapshot['notice'] {
+  return row.finish === 'PAUSE_TURN' ? PAUSE_TURN_NOTICE : null;
+}
+
 type EventReducer<K extends LiveChatEvent['kind']> = (
   snapshot: LiveChatSnapshot,
   event: Extract<LiveChatEvent, { kind: K }>,
@@ -230,7 +239,7 @@ const EVENT_REDUCERS: { [K in LiveChatEvent['kind']]: EventReducer<K> } = {
     ...s,
     turns: updateTurn(s.turns, ev.row_key, (t) => ({ ...t, text: t.text + ev.text })),
   }),
-  completed: (s, ev) => applyTerminalEvent(s, ev.row_key, ev.row, null),
+  completed: (s, ev) => applyTerminalEvent(s, ev.row_key, ev.row, completedNotice(ev.row)),
   cancelled: (s, ev) => applyTerminalEvent(s, ev.row_key, ev.row, CANCELLED_NOTICE),
   failed: (s, ev) =>
     applyTerminalEvent(s, ev.row_key, ev.row, { kind: 'err', text: ev.message }, ev.message),

@@ -14,13 +14,14 @@ use aibui_core::live_chat::gemini::GeminiLiveChatProvider;
 use aibui_core::live_chat::openai::{OpenAiLiveChatConfig, OpenAiLiveChatProvider};
 use aibui_core::{
     ArtifactStore, BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest,
-    CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE, CLAUDE_FILE_TTL, CoreError, ExecutionMode,
-    FileCacheStore, GeminiConfig, GeminiProvider, HttpClientConfig, JobEntry, JobEvent,
-    JobEventSink, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice, LiveChatEvent,
-    LiveChatEventSink, LiveChatMessage, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest,
-    LiveChatRole, LiveChatRunner, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
-    RetryLiveChatRequest, RowFile, SendLiveChatRequest, SharedJobStoreCache, TokenUsage,
-    UploadedFile, choose_label, estimate_run_cost, live_chat_seed_from_job,
+    CLAUDE_CACHE_TTL, CLAUDE_CODE_EXECUTION_TOOL_TYPE, CLAUDE_FILE_TTL,
+    CLAUDE_MAX_PAUSE_TURN_CONTINUATIONS, CoreError, ExecutionMode, FileCacheStore, GeminiConfig,
+    GeminiProvider, HttpClientConfig, JobEntry, JobEvent, JobEventSink, JobNamer, JobRow,
+    JobRunner, JobStatus, JobStore, LabelChoice, LiveChatEvent, LiveChatEventSink, LiveChatMessage,
+    LiveChatProvider, LiveChatProviderFactory, LiveChatRequest, LiveChatRole, LiveChatRunner,
+    LiveChatStreamEvent, PriceBook, Provider, ProviderFactory, RetryLiveChatRequest, RowFile,
+    SendLiveChatRequest, SharedJobStoreCache, TokenUsage, UploadedFile, choose_label,
+    estimate_run_cost, live_chat_seed_from_job,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -685,6 +686,7 @@ async fn seed_from_batch_creates_new_live_chat_only_on_send_and_keeps_batch_unto
         status: JobStatus::Succeeded,
         provider_state: Some("JOB_STATE_SUCCEEDED".to_string()),
         api_model: None,
+        container_id: None,
         error: None,
         rows: vec![JobRow {
             key: "prompt-1".to_string(),
@@ -793,6 +795,7 @@ async fn batch_job_runner_ignores_running_live_chat_sessions() {
         status: JobStatus::Running,
         provider_state: Some("streaming".to_string()),
         api_model: None,
+        container_id: None,
         error: None,
         rows: Vec::new(),
     };
@@ -1224,6 +1227,7 @@ async fn recover_interrupted_adds_cancelled_placeholder_row_for_retry() {
         status: JobStatus::Running,
         provider_state: Some("streaming".to_string()),
         api_model: None,
+        container_id: None,
         error: None,
         rows: Vec::new(),
     };
@@ -1457,6 +1461,7 @@ async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
                 enable_code_execution: false,
                 artifact_entry: None,
                 artifact_row_key: None,
+                container_id: None,
             },
             tx,
         )
@@ -1564,6 +1569,7 @@ async fn openai_upload_cache_and_sse_streaming_work() {
                 enable_code_execution: false,
                 artifact_entry: None,
                 artifact_row_key: None,
+                container_id: None,
             },
             tx,
         )
@@ -1685,6 +1691,7 @@ async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_
                 enable_code_execution: false,
                 artifact_entry: None,
                 artifact_row_key: None,
+                container_id: None,
             },
             tx,
         )
@@ -1758,6 +1765,7 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
                 enable_code_execution: false,
                 artifact_entry: None,
                 artifact_row_key: None,
+                container_id: None,
             },
             tx,
         )
@@ -1810,6 +1818,7 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
                 enable_code_execution: false,
                 artifact_entry: None,
                 artifact_row_key: None,
+                container_id: None,
             },
             tx2,
         )
@@ -1869,6 +1878,7 @@ async fn gemini_code_execution_saves_inline_images_dedups_handles_errors_and_too
                 enable_code_execution: true,
                 artifact_entry: Some("live/gem-art".to_string()),
                 artifact_row_key: Some("prompt-2".to_string()),
+                container_id: None,
             },
             tx,
         )
@@ -1945,6 +1955,7 @@ async fn gemini_image_only_response_without_text_succeeds() {
                 enable_code_execution: true,
                 artifact_entry: Some("live/img-only".to_string()),
                 artifact_row_key: Some("prompt-1".to_string()),
+                container_id: None,
             },
             tx,
         )
@@ -2114,6 +2125,7 @@ async fn claude_prompt_cache_and_code_execution_download_artifacts_dedup_cache_a
                 enable_code_execution: true,
                 artifact_entry: Some("live/cl-art".to_string()),
                 artifact_row_key: Some("prompt-1".to_string()),
+                container_id: None,
             },
             tx,
         )
@@ -2142,6 +2154,7 @@ async fn claude_prompt_cache_and_code_execution_download_artifacts_dedup_cache_a
                 enable_code_execution: true,
                 artifact_entry: Some("live/cl-art".to_string()),
                 artifact_row_key: Some("prompt-1".to_string()),
+                container_id: None,
             },
             tx2,
         )
@@ -2253,6 +2266,7 @@ fn legacy_openai_live_entry() -> JobEntry {
         status: JobStatus::Succeeded,
         provider_state: Some("completed".to_string()),
         api_model: None,
+        container_id: None,
         error: None,
         rows: vec![JobRow {
             key: "prompt-1".to_string(),
@@ -2431,6 +2445,7 @@ fn claude_retry_entry(name: &str, provider: Provider, files: Vec<RowFile>) -> Jo
         status: JobStatus::Succeeded,
         provider_state: Some("completed".to_string()),
         api_model: None,
+        container_id: None,
         error: None,
         rows: vec![JobRow {
             key: "prompt-1".to_string(),
@@ -3009,6 +3024,7 @@ async fn claude_code_execution_20260521_handles_text_editor_encrypted_results_an
                 enable_code_execution: true,
                 artifact_entry: Some("live/cl-20260521".to_string()),
                 artifact_row_key: Some("prompt-1".to_string()),
+                container_id: None,
             },
             tx,
         )
@@ -3036,4 +3052,611 @@ async fn claude_code_execution_20260521_handles_text_editor_encrypted_results_an
     for req in reqs.iter() {
         assert!(!req.headers.contains_key("anthropic-beta"));
     }
+}
+
+struct FixedLiveChatFactory(Arc<dyn LiveChatProvider>);
+
+impl LiveChatProviderFactory for FixedLiveChatFactory {
+    fn create_live_chat(
+        &self,
+        _provider: Provider,
+    ) -> Result<Arc<dyn LiveChatProvider>, CoreError> {
+        Ok(Arc::clone(&self.0))
+    }
+}
+
+fn make_claude_mock_provider(
+    api_key: &str,
+    base_url: String,
+    data_dir: &Path,
+) -> Arc<ClaudeLiveChatProvider> {
+    Arc::new(
+        ClaudeLiveChatProvider::with_config(
+            api_key,
+            ClaudeLiveChatConfig {
+                base_url,
+                http: HttpClientConfig::quick().without_ipv4_first(),
+                streaming_http: HttpClientConfig::streaming().without_ipv4_first(),
+            },
+            make_cache(),
+            data_dir,
+        )
+        .unwrap(),
+    )
+}
+
+fn make_runner_with_provider(
+    provider: Arc<dyn LiveChatProvider>,
+    data_dir: &Path,
+) -> (Arc<LiveChatRunner>, Arc<Mutex<JobStore>>) {
+    let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
+    let runner = Arc::new(LiveChatRunner::new(
+        Arc::clone(&store),
+        Arc::new(FixedLiveChatFactory(provider)),
+        Arc::new(RecordingJobSink::default()),
+        Arc::new(RecordingChatSink::default()),
+        ArtifactStore::new(data_dir),
+    ));
+    (runner, store)
+}
+
+fn simple_claude_req(session_id: Option<String>, code: bool, prompt: &str) -> SendLiveChatRequest {
+    SendLiveChatRequest {
+        session_id,
+        provider: Provider::Claude,
+        model: "claude-haiku-5-5".to_string(),
+        label: "Container-Test".to_string(),
+        system: "Kurz antworten.".to_string(),
+        file_paths: Vec::new(),
+        think: "low".to_string(),
+        max_out: 4096,
+        cache: false,
+        code,
+        seed_turns: Vec::new(),
+        prompt: prompt.to_string(),
+        auto_name: false,
+        name_model: String::new(),
+        name_think: String::new(),
+    }
+}
+
+fn collect_all_stream_events(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<LiveChatStreamEvent>,
+) -> Vec<LiveChatStreamEvent> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        out.push(ev);
+    }
+    out
+}
+
+fn claude_container_reuse_mock_responses() -> Vec<(u16, &'static str, String)> {
+    let turn_1_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":20}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"In /tmp abgelegt.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"cntr_sess_1\",\"expires_at\":\"2026-12-25T19:00:00Z\"}},\"usage\":{\"output_tokens\":8}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+    let turn_2_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":30}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":{\"type\":\"bash_code_execution_result\",\"stdout\":\"\",\"stderr\":\"\",\"return_code\":0,\"content\":[{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_rescued_1\"}]}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Nach OUTPUT_DIR kopiert.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"cntr_sess_1\",\"expires_at\":\"2026-12-25T19:05:00Z\"}},\"usage\":{\"output_tokens\":10}}\n\n",
+    );
+    let turn_3_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":40}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Ohne Sandbox.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":6}}\n\n",
+    );
+    let retry_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"container\":{\"id\":\"cntr_from_start\",\"expires_at\":\"2026-12-25T19:10:00Z\"},\"usage\":{\"input_tokens\":42}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Retry OK.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+    );
+    vec![
+        (200, "text/event-stream", turn_1_sse.to_string()),
+        (200, "text/event-stream", turn_2_sse.to_string()),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_rescued_1", "filename": "rescued.txt" }).to_string(),
+        ),
+        (200, "text/plain", "hallo-aus-tmp".to_string()),
+        (200, "text/event-stream", turn_3_sse.to_string()),
+        (200, "text/event-stream", retry_sse.to_string()),
+    ]
+}
+
+fn load_job(store: &Mutex<JobStore>, session_id: &str) -> JobEntry {
+    store.lock().unwrap().get_job(session_id).unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn claude_runner_persists_reuses_container_id_and_omits_when_code_disabled() {
+    let (base_url, captured) = spawn_mock_server(claude_container_reuse_mock_responses()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = make_claude_mock_provider("sk-ant-secret-123456", base_url, dir.path());
+    let (runner, store) = make_runner_with_provider(provider, dir.path());
+
+    // Runde 1: noch kein container, Antwort setzt cntr_sess_1
+    let t1 = runner
+        .start_turn(simple_claude_req(None, true, "Erzeuge /tmp/rescued.txt"))
+        .await
+        .unwrap();
+    let session_id = t1.session_id.clone();
+    Arc::clone(&runner).stream_turn(t1).await;
+    assert_eq!(
+        load_job(&store, &session_id).container_id.as_deref(),
+        Some("cntr_sess_1")
+    );
+
+    // Runde 2: sendet cntr_sess_1 mit und rettet Datei aus $OUTPUT_DIR
+    let t2 = runner
+        .start_turn(simple_claude_req(
+            Some(session_id.clone()),
+            true,
+            "Kopiere nach $OUTPUT_DIR",
+        ))
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t2).await;
+    let after_t2 = load_job(&store, &session_id);
+    assert_eq!(
+        after_t2.rows[1].files[0].name.as_deref(),
+        Some("rescued.txt")
+    );
+    assert_eq!(after_t2.rows[1].files[0].error, None);
+
+    // Runde 3: code=false lässt tools & container weg, behält aber container_id in SQLite
+    let t3 = runner
+        .start_turn(simple_claude_req(
+            Some(session_id.clone()),
+            false,
+            "Nur Text",
+        ))
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t3).await;
+    assert_eq!(
+        load_job(&store, &session_id).container_id.as_deref(),
+        Some("cntr_sess_1")
+    );
+
+    // Retry mit code=true sendet erneut cntr_sess_1 und übernimmt container.id aus message_start
+    let t_retry = runner
+        .start_retry_turn(RetryLiveChatRequest {
+            session_id: session_id.clone(),
+            provider: Provider::Claude,
+            model: "claude-haiku-5-5".to_string(),
+            system: "Kurz antworten.".to_string(),
+            file_paths: Vec::new(),
+            think: "low".to_string(),
+            max_out: 4096,
+            cache: false,
+            code: true,
+        })
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t_retry).await;
+    assert_eq!(
+        load_job(&store, &session_id).container_id.as_deref(),
+        Some("cntr_from_start")
+    );
+
+    let reqs = captured.lock().unwrap();
+    let b1: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let b2: Value = serde_json::from_str(&reqs[1].body).unwrap();
+    let b3: Value = serde_json::from_str(&reqs[4].body).unwrap();
+    let b_retry: Value = serde_json::from_str(&reqs[5].body).unwrap();
+    assert!(b1.get("container").is_none());
+    assert_eq!(b2["container"], "cntr_sess_1");
+    assert!(b3.get("tools").is_none());
+    assert!(b3.get("container").is_none());
+    assert_eq!(b_retry["container"], "cntr_sess_1");
+}
+
+fn claude_expired_container_mock_responses(secret: &str) -> Vec<(u16, &'static str, String)> {
+    let fresh_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":15}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Neuer Container läuft.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"cntr_fresh_2\",\"expires_at\":\"2026-12-25T20:00:00Z\"}},\"usage\":{\"output_tokens\":7}}\n\n",
+    );
+    vec![
+        (
+            400,
+            "application/json",
+            json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": format!("Container cntr_old_1 has expired ({secret})")
+                }
+            })
+            .to_string(),
+        ),
+        (200, "text/event-stream", fresh_sse.to_string()),
+        (
+            404,
+            "application/json",
+            json!({
+                "type": "error",
+                "error": { "type": "not_found_error", "message": "Container cntr_fresh_2 not found" }
+            })
+            .to_string(),
+        ),
+        (
+            500,
+            "application/json",
+            json!({
+                "type": "error",
+                "error": { "type": "api_error", "message": format!("Serverfehler {secret}") }
+            })
+            .to_string(),
+        ),
+        (
+            404,
+            "application/json",
+            json!({
+                "type": "error",
+                "error": { "type": "not_found_error", "message": "model: unknown-model not found" }
+            })
+            .to_string(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn claude_expired_container_resets_retries_once_and_persists_reset_on_failure() {
+    let secret = "sk-ant-expired-secret-99999";
+    let (base_url, captured) =
+        spawn_mock_server(claude_expired_container_mock_responses(secret)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = make_claude_mock_provider(secret, base_url, dir.path());
+    let (runner, store) = make_runner_with_provider(Arc::clone(&provider) as _, dir.path());
+
+    let mut seed_entry = claude_retry_entry("live/expired-1", Provider::Claude, Vec::new());
+    seed_entry.container_id = Some("cntr_old_1".to_string());
+    seed_entry.code = Some(true);
+    store.lock().unwrap().upsert_job(&seed_entry).unwrap();
+
+    // Fall 1: HTTP 400 expired -> Reset, Retry ohne container, neue ID cntr_fresh_2 gespeichert
+    let t1 = runner
+        .start_turn(simple_claude_req(
+            Some("live/expired-1".to_string()),
+            true,
+            "Weiterarbeiten",
+        ))
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t1).await;
+    let after_ok = load_job(&store, "live/expired-1");
+    assert_eq!(after_ok.status, JobStatus::Succeeded);
+    assert_eq!(after_ok.container_id.as_deref(), Some("cntr_fresh_2"));
+    assert_eq!(after_ok.rows[1].text, "Neuer Container läuft.");
+    assert!(!serde_json::to_string(&after_ok).unwrap().contains(secret));
+
+    // Fall 2: HTTP 404 container not found -> Reset, Retry schlägt mit 500 fehl -> container_id bleibt None
+    let t2 = runner
+        .start_turn(simple_claude_req(
+            Some("live/expired-1".to_string()),
+            true,
+            "Noch eine Frage",
+        ))
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t2).await;
+    let after_fail = load_job(&store, "live/expired-1");
+    assert_eq!(after_fail.status, JobStatus::Failed);
+    assert_eq!(after_fail.container_id, None);
+    assert!(!serde_json::to_string(&after_fail).unwrap().contains(secret));
+
+    // Fall 3: Unverwandter 404 (kein Container erwähnt) -> kein Retry, kein ContainerUpdated(None)
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let err = provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "unknown-model".to_string(),
+                system: String::new(),
+                files: Vec::new(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Test".to_string(),
+                }],
+                thinking_effort: None,
+                max_output_tokens: 1024,
+                enable_prompt_cache: false,
+                enable_code_execution: true,
+                artifact_entry: None,
+                artifact_row_key: None,
+                container_id: Some("cntr_keep".to_string()),
+            },
+            tx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("HTTP 404") && err.contains("unknown-model"));
+    let evs = collect_all_stream_events(&mut rx);
+    assert!(!evs.iter().any(|ev| matches!(
+        ev,
+        LiveChatStreamEvent::ContainerUpdated { container_id: None }
+    )));
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 5);
+    let r1_body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let r2_body: Value = serde_json::from_str(&reqs[1].body).unwrap();
+    assert_eq!(r1_body["container"], "cntr_old_1");
+    assert!(r2_body.get("container").is_none());
+    assert_eq!(r2_body["messages"], r1_body["messages"]);
+}
+
+fn claude_pause_turn_mock_responses() -> Vec<(u16, &'static str, String)> {
+    let seg_1 = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-5-5\",\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":20,\"cache_creation_input_tokens\":10,\"cache_creation\":{\"ephemeral_5m_input_tokens\":4,\"ephemeral_1h_input_tokens\":6}}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Schritt 1.\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_part_1\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"_part_2\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Zwischenstand.\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p1\",\"name\":\"bash_code_execution\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"python step1.py\\\"}\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_p1\",\"content\":{\"type\":\"bash_code_execution_result\",\"stdout\":\"ok\",\"stderr\":\"\",\"return_code\":0,\"content\":[{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_p1\"}]}}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":3}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\",\"container\":{\"id\":\"cntr_p1\",\"expires_at\":\"2026-12-25T20:00:00Z\"}},\"usage\":{\"output_tokens\":50,\"output_tokens_details\":{\"thinking_tokens\":15},\"server_tool_use\":{\"code_execution_requests\":1}}}\n\n",
+    );
+    let seg_2 = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-5-5\",\"usage\":{\"input_tokens\":120,\"cache_read_input_tokens\":50,\"cache_creation_input_tokens\":0,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":0}}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_p2\",\"content\":{\"type\":\"bash_code_execution_result\",\"stdout\":\"done\",\"stderr\":\"\",\"return_code\":0,\"content\":[{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_p1\"},{\"type\":\"bash_code_execution_output\",\"file_id\":\"file_p2\"}]}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Endergebnis.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"cntr_p1\",\"expires_at\":\"2026-12-25T20:05:00Z\"}},\"usage\":{\"output_tokens\":30,\"output_tokens_details\":{\"thinking_tokens\":5},\"server_tool_use\":{\"code_execution_requests\":1}}}\n\n",
+    );
+    vec![
+        (200, "text/event-stream", seg_1.to_string()),
+        (200, "text/event-stream", seg_2.to_string()),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_p1", "filename": "part1.txt" }).to_string(),
+        ),
+        (200, "text/plain", "eins".to_string()),
+        (
+            200,
+            "application/json",
+            json!({ "id": "file_p2", "filename": "part2.txt" }).to_string(),
+        ),
+        (200, "text/plain", "zwei".to_string()),
+    ]
+}
+
+fn assert_pause_turn_continuation_request(req_body: &str) {
+    let cont_body: Value = serde_json::from_str(req_body).unwrap();
+    assert_eq!(cont_body["container"], "cntr_p1");
+    let msgs = cont_body["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2); // nur user + assistant, keine künstliche user-Nachricht
+    assert_eq!(msgs[1]["role"], "assistant");
+    let blocks = msgs[1]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(blocks[0]["type"], "thinking");
+    assert_eq!(blocks[0]["thinking"], "Schritt 1.");
+    assert_eq!(blocks[0]["signature"], "sig_part_1_part_2");
+    assert_eq!(blocks[1]["type"], "text");
+    assert_eq!(blocks[1]["text"], "Zwischenstand.");
+    assert_eq!(blocks[2]["type"], "server_tool_use");
+    assert_eq!(blocks[2]["input"], json!({ "command": "python step1.py" }));
+    assert_eq!(blocks[3]["type"], "bash_code_execution_tool_result");
+}
+
+#[tokio::test]
+async fn claude_pause_turn_auto_continues_replays_exact_blocks_and_sums_usage() {
+    let (base_url, captured) = spawn_mock_server(claude_pause_turn_mock_responses()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = make_claude_mock_provider("sk-ant-pause-key", base_url, dir.path());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "claude-sonnet-5-5".to_string(),
+                system: "System".to_string(),
+                files: Vec::new(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Lange Analyse".to_string(),
+                }],
+                thinking_effort: Some("low".to_string()),
+                max_output_tokens: 4096,
+                enable_prompt_cache: false,
+                enable_code_execution: true,
+                artifact_entry: Some("live/pause-1".to_string()),
+                artifact_row_key: Some("prompt-1".to_string()),
+                container_id: None,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+
+    let evs = collect_all_stream_events(&mut rx);
+    assert!(evs.iter().any(
+        |ev| matches!(ev, LiveChatStreamEvent::Progress { step } if step.contains("fort (1/4)"))
+    ));
+    let Some(LiveChatStreamEvent::Completed { row }) = evs.last() else {
+        panic!("Completed fehlt");
+    };
+    assert_eq!(row.finish, "STOP");
+    assert!(row.error.is_none());
+    assert_eq!(row.text, "Zwischenstand.\n\nEndergebnis.");
+    assert_eq!(row.thinking.as_deref(), Some("Schritt 1."));
+    assert_eq!(row.files.len(), 2);
+    assert_eq!(row.files[0].id, "file_p1");
+    assert_eq!(row.files[1].id, "file_p2");
+    assert_eq!(row.usage.input, 300); // (100+120) + (20+50) + 10
+    assert_eq!(row.usage.cached, 70);
+    assert_eq!(row.usage.thinking, 20);
+    assert_eq!(row.usage.output, 60); // (50+30) - 20
+    assert_eq!(row.usage.raw["pause_turn_continuations"], 1);
+    assert_eq!(
+        row.usage.raw["server_tool_use"]["code_execution_requests"],
+        2
+    );
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 6);
+    assert_pause_turn_continuation_request(&reqs[1].body);
+}
+
+#[tokio::test]
+async fn claude_pause_turn_cap_finishes_cleanly_and_keeps_container_id() {
+    let pause_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":10}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Teil.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\",\"container\":{\"id\":\"cntr_cap\",\"expires_at\":\"2026-12-25T21:00:00Z\"}},\"usage\":{\"output_tokens\":2}}\n\n",
+    );
+    let total_attempts = CLAUDE_MAX_PAUSE_TURN_CONTINUATIONS + 1;
+    let responses = (0..total_attempts)
+        .map(|_| (200, "text/event-stream", pause_sse.to_string()))
+        .collect();
+    let (base_url, captured) = spawn_mock_server(responses).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let provider = make_claude_mock_provider("sk-ant-cap-key", base_url, dir.path());
+    let (runner, store) = make_runner_with_provider(provider, dir.path());
+    let task = runner
+        .start_turn(simple_claude_req(None, true, "Sehr lange Schleife"))
+        .await
+        .unwrap();
+    let session_id = task.session_id.clone();
+    Arc::clone(&runner).stream_turn(task).await;
+
+    assert_eq!(captured.lock().unwrap().len(), total_attempts);
+    let entry = load_job(&store, &session_id);
+    assert_eq!(entry.status, JobStatus::Succeeded);
+    assert_eq!(entry.container_id.as_deref(), Some("cntr_cap"));
+    assert_eq!(entry.rows[0].finish, "PAUSE_TURN");
+    assert!(entry.rows[0].error.is_none());
+    assert_eq!(
+        entry.rows[0].usage.raw["pause_turn_continuations"],
+        CLAUDE_MAX_PAUSE_TURN_CONTINUATIONS
+    );
+    assert_eq!(entry.rows[0].usage.input, 10 * total_attempts as u64);
+    assert_eq!(entry.rows[0].usage.output, 2 * total_attempts as u64);
+}
+
+fn claude_unavailable_mock_responses() -> Vec<(u16, &'static str, String)> {
+    let unavailable_no_output = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":10}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"bash_code_execution\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":{\"type\":\"bash_code_execution_tool_result_error\",\"error_code\":\"unavailable\"}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Entschuldigung, Tool nicht verfügbar.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"container_01dead\",\"expires_at\":\"2026-12-25T19:00:00Z\"}},\"usage\":{\"output_tokens\":8}}\n\n",
+    );
+    let fresh_ok = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":12}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"CONTAINER_OK\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"container_01fresh\",\"expires_at\":\"2026-12-25T19:05:00Z\"}},\"usage\":{\"output_tokens\":4}}\n\n",
+    );
+    let unavailable_after_intro = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":10}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Ich prüfe das.\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"bash_code_execution_tool_result\",\"tool_use_id\":\"srvtoolu_2\",\"content\":{\"type\":\"bash_code_execution_tool_result_error\",\"error_code\":\"unavailable\"}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Tool nicht verfügbar.\"}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"container\":{\"id\":\"container_01fresh\",\"expires_at\":\"2026-12-25T19:10:00Z\"}},\"usage\":{\"output_tokens\":9}}\n\n",
+    );
+    vec![
+        (200, "text/event-stream", unavailable_no_output.to_string()),
+        (200, "text/event-stream", fresh_ok.to_string()),
+        (
+            200,
+            "text/event-stream",
+            unavailable_after_intro.to_string(),
+        ),
+        (200, "text/event-stream", unavailable_no_output.to_string()),
+    ]
+}
+
+#[tokio::test]
+async fn claude_http_200_unavailable_container_resets_retries_or_clears_echoed_dead_id() {
+    let (base_url, captured) = spawn_mock_server(claude_unavailable_mock_responses()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = make_claude_mock_provider("sk-ant-unavail-key", base_url, dir.path());
+    let (runner, store) = make_runner_with_provider(Arc::clone(&provider) as _, dir.path());
+
+    let mut seed = claude_retry_entry("live/unavail-1", Provider::Claude, Vec::new());
+    seed.container_id = Some("container_01dead".to_string());
+    seed.code = Some(true);
+    store.lock().unwrap().upsert_job(&seed).unwrap();
+
+    // Fall 1: unavailable vor Output -> Sofort-Abbruch, Retry ohne container, neue ID gespeichert
+    let t1 = runner
+        .start_turn(simple_claude_req(
+            Some("live/unavail-1".to_string()),
+            true,
+            "echo CONTAINER_OK",
+        ))
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t1).await;
+    let after_t1 = load_job(&store, "live/unavail-1");
+    assert_eq!(after_t1.rows[1].text, "CONTAINER_OK");
+    assert!(!after_t1.rows[1].text.contains("Entschuldigung"));
+    assert_eq!(after_t1.container_id.as_deref(), Some("container_01fresh"));
+
+    // Fall 2: Intro-Text vor unavailable -> kein Retry, aber container_id trotz Echo auf None
+    let t2 = runner
+        .start_turn(simple_claude_req(
+            Some("live/unavail-1".to_string()),
+            true,
+            "Noch ein Befehl",
+        ))
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t2).await;
+    let after_t2 = load_job(&store, "live/unavail-1");
+    assert!(after_t2.rows[2].text.contains("Ich prüfe das."));
+    assert!(after_t2.rows[2].text.contains("Tool nicht verfügbar."));
+    assert_eq!(after_t2.container_id, None);
+
+    // Fall 3: Frischer Container (ohne container_id) mit unavailable -> kein Retry
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    provider
+        .send_message_stream(
+            LiveChatRequest {
+                model: "claude-haiku-5-5".to_string(),
+                system: String::new(),
+                files: Vec::new(),
+                messages: vec![LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: "Test".to_string(),
+                }],
+                thinking_effort: None,
+                max_output_tokens: 1024,
+                enable_prompt_cache: false,
+                enable_code_execution: true,
+                artifact_entry: None,
+                artifact_row_key: None,
+                container_id: None,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    let evs = collect_all_stream_events(&mut rx);
+    assert!(!evs.iter().any(|ev| matches!(
+        ev,
+        LiveChatStreamEvent::ContainerUpdated { container_id: None }
+    )));
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 4);
+    let b1: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let b2: Value = serde_json::from_str(&reqs[1].body).unwrap();
+    assert_eq!(b1["container"], "container_01dead");
+    assert!(b2.get("container").is_none());
 }

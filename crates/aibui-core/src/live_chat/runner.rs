@@ -165,9 +165,17 @@ impl Drop for ActiveStreamGuard {
     }
 }
 
+struct TurnPersistMeta<'a> {
+    status: JobStatus,
+    provider_state: &'a str,
+    job_error: Option<serde_json::Value>,
+    container_update: Option<&'a Option<String>>,
+}
+
 struct StreamAccumulator {
     thinking: String,
     text: String,
+    container_update: Option<Option<String>>,
     completed_row: Option<JobRow>,
     failed_message: Option<String>,
     started: Instant,
@@ -178,6 +186,7 @@ impl StreamAccumulator {
         Self {
             thinking: String::new(),
             text: String::new(),
+            container_update: None,
             completed_row: None,
             failed_message: None,
             started: Instant::now(),
@@ -213,6 +222,9 @@ impl StreamAccumulator {
                     row_key: row_key.to_string(),
                     text,
                 });
+            }
+            LiveChatStreamEvent::ContainerUpdated { container_id } => {
+                self.container_update = Some(container_id);
             }
             LiveChatStreamEvent::Completed { row } => self.completed_row = Some(*row),
             LiveChatStreamEvent::Failed { message } => self.failed_message = Some(message),
@@ -543,6 +555,7 @@ fn build_new_session_entry(
         status: JobStatus::Running,
         provider_state: Some("streaming".to_string()),
         api_model: None,
+        container_id: None,
         error: None,
         rows,
     }
@@ -699,6 +712,9 @@ impl LiveChatRunner {
     ) -> Result<LiveChatTurnTask, CoreError> {
         let session_id = entry.name.clone();
         let cancel_rx = self.register_cancel_channel(&session_id)?;
+        let container_id = (entry.provider == Provider::Claude && entry.code.unwrap_or(false))
+            .then(|| entry.container_id.clone())
+            .flatten();
         self.job_events.emit(JobEvent::Updated {
             name: session_id.clone(),
             previous_name: None,
@@ -721,6 +737,7 @@ impl LiveChatRunner {
                 enable_code_execution: entry.code.unwrap_or(false),
                 artifact_entry: Some(session_id),
                 artifact_row_key: Some(row_key),
+                container_id,
             },
             prompt,
             cancel_rx,
@@ -1045,7 +1062,7 @@ impl LiveChatRunner {
     ) {
         match (stream_res, acc.completed_row.take()) {
             (Ok(()), Some(row)) => {
-                self.finish_completed(task, enrich_completed_row(row, task, acc))
+                self.finish_completed(task, enrich_completed_row(row, task, acc), acc)
             }
             (Ok(()), None) => {
                 let msg = acc
@@ -1064,14 +1081,7 @@ impl LiveChatRunner {
         }
     }
 
-    fn persist_turn_row(
-        &self,
-        session_id: &str,
-        row: &JobRow,
-        status: JobStatus,
-        provider_state: &str,
-        job_error: Option<serde_json::Value>,
-    ) {
+    fn persist_turn_row(&self, session_id: &str, row: &JobRow, meta: TurnPersistMeta<'_>) {
         let Ok(mut store) = self.lock_store() else {
             return;
         };
@@ -1081,19 +1091,31 @@ impl LiveChatRunner {
         entry.rows.retain(|r| r.key != row.key);
         entry.rows.push(row.clone());
         crate::records::sort_rows(&mut entry.rows);
-        entry.status = status;
-        entry.provider_state = Some(provider_state.to_string());
-        entry.error = job_error;
+        entry.status = meta.status;
+        entry.provider_state = Some(meta.provider_state.to_string());
+        entry.error = meta.job_error;
+        if let Some(next_container) = meta.container_update {
+            entry.container_id = next_container.clone();
+        }
         let _ = store.upsert_job(&entry);
     }
 
-    fn finish_completed(&self, task: &LiveChatTurnTask, row: JobRow) {
+    fn finish_completed(&self, task: &LiveChatTurnTask, row: JobRow, acc: &StreamAccumulator) {
         let status = if row.error.is_some() && row.text.trim().is_empty() && row.files.is_empty() {
             JobStatus::Failed
         } else {
             JobStatus::Succeeded
         };
-        self.persist_turn_row(&task.session_id, &row, status, "completed", None);
+        self.persist_turn_row(
+            &task.session_id,
+            &row,
+            TurnPersistMeta {
+                status,
+                provider_state: "completed",
+                job_error: None,
+                container_update: acc.container_update.as_ref(),
+            },
+        );
         self.chat_events.emit(LiveChatEvent::Completed {
             session_id: task.session_id.clone(),
             row_key: task.row_key.clone(),
@@ -1117,9 +1139,12 @@ impl LiveChatRunner {
         self.persist_turn_row(
             &task.session_id,
             &row,
-            JobStatus::Cancelled,
-            "cancelled",
-            None,
+            TurnPersistMeta {
+                status: JobStatus::Cancelled,
+                provider_state: "cancelled",
+                job_error: None,
+                container_update: acc.container_update.as_ref(),
+            },
         );
         self.chat_events.emit(LiveChatEvent::Cancelled {
             session_id: task.session_id.clone(),
@@ -1145,9 +1170,12 @@ impl LiveChatRunner {
         self.persist_turn_row(
             &task.session_id,
             &row,
-            JobStatus::Failed,
-            "failed",
-            Some(json!({ "message": message })),
+            TurnPersistMeta {
+                status: JobStatus::Failed,
+                provider_state: "failed",
+                job_error: Some(json!({ "message": message })),
+                container_update: acc.container_update.as_ref(),
+            },
         );
         self.chat_events.emit(LiveChatEvent::Failed {
             session_id: task.session_id.clone(),
