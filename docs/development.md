@@ -57,7 +57,8 @@ npm run lint           # ESLint + verbindliche Komplexitätsprüfung (--max-warn
 npm run lint:report    # Top-8-Komplexitätsbericht (Exit-Code 0; mit `-- --check` verbindlich)
 npm run check          # svelte-check + TypeScript
 npm run check:tauri-parity # Tauri-v2-Versionsparität zwischen Cargo.lock & package-lock.json
-npm run check:version    # Versionsgleichheit über alle 4 Manifeste (optional mit -- --tag vX.Y.Z)
+npm run check:version    # Versionsgleichheit über alle 4 Manifeste (optional: -- --tag vX.Y.Z [--sync-tag])
+npm run version:set -- X.Y.Z # Optional: alle 4 Manifeste (+ Lockfiles) lokal auf X.Y.Z setzen
 npm test               # Vitest + @testing-library/svelte (offline)
 npm run build          # Production-Build nach apps/desktop/dist/
 npm run dev            # Vite-Dev-Server (mit Mock-Fallback außerhalb von Tauri)
@@ -157,7 +158,7 @@ Der Workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml)
   - `pull_request` mit `paths:`-Filter auf Release-Workflow, `tauri.conf.json`, `Cargo.toml`-Manifeste, `package.json` und `check-release-version.mjs` (baut und prüft ohne Release-Veröffentlichung).
   - `workflow_dispatch` als Dry-Run mit optionalem Input `verify_install` (Standard: `true`; erzeugt Workflow-Artefakt ohne GitHub Release).
 - **Ablauf (`build-deb`):**
-  1. `npm run check:version` prüft SemVer-Gleichheit über alle vier Manifeste (`apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`, `crates/aibui-core/Cargo.toml`, `apps/desktop/package.json`) und bei Tags zusätzlich die Übereinstimmung mit dem Git-Tag `v*`.
+  1. `npm run check:version` prüft SemVer-Gleichheit über alle vier Manifeste (`apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`, `crates/aibui-core/Cargo.toml`, `apps/desktop/package.json`). Bei `v*`-Tags übernimmt `--sync-tag` die gültige SemVer-Version des Git-Tags beim Build automatisch in alle vier Manifeste sowie die zugehörigen Lockfiles (`apps/desktop/package-lock.json`, Workspace-Einträge in `Cargo.lock`) und schreibt eine übersichtliche Job-Summary.
   2. Installiert die Ubuntu-26.04-Systempakete (inkl. `desktop-file-utils`), richtet Node 24 und Rust stable ein, prüft `npm run check:tauri-parity` und baut `npm run tauri build -- --bundles deb`.
   3. Normalisiert das erzeugte `.deb` (Tauri verwendet standardmäßig `productName` mit Leerzeichen) zu `ai-batch-rusty-ui_<version>_amd64.deb`, prüft `Package`/`Version` per `dpkg-deb -f` und erstellt `SHA256SUMS.txt` inkl. `sha256sum -c`.
   4. Führt `dpkg-deb -I`/`-c`, `apt-get install`, `ldd`-Prüfung, `desktop-file-validate` und `apt-get remove` aus (bei `verify_install=false`: Entpacken per `dpkg-deb -x` + `apt-get --simulate install`).
@@ -176,14 +177,18 @@ Das ist beabsichtigt (#94). Der Job `publish-release` läuft nur, wenn das Event
 
 In den beiden letzten Fällen liegt das `.deb` nur als Workflow-Artefakt vor (14 Tage).
 
-**Release veröffentlichen:** Die Version muss in allen vier Manifesten stehen und auf `main` gemergt sein. Danach (Beispiel `0.1.0`):
+**Release veröffentlichen:** Das Tag gibt die Version vor — ein vorheriges Anpassen der vier Manifeste im Git ist nicht erforderlich:
 
-```bash
-git switch main && git pull --ff-only
-(cd apps/desktop && npm run check:version -- --tag v0.1.0)
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
-```
+1. **Empfohlen (GitHub-UI):** Auf GitHub **Releases → Draft a new release** öffnen, ein neues SemVer-Tag wie `v0.2.0` (oder `v0.2.0-rc.1` für Pre-Release) auf `main` anlegen und veröffentlichen. Die Release-Pipeline übernimmt die Tag-Version automatisch beim Build, prüft das `.deb` und hängt `.deb` sowie `SHA256SUMS.txt` direkt an das Release an.
+2. **Alternativ per CLI:**
+
+   ```bash
+   git switch main && git pull --ff-only
+   git tag -a v0.2.0 -m "Release v0.2.0"
+   git push origin v0.2.0
+   ```
+
+Falls die Manifest-Versionen im Repository bewusst lokal nachgezogen werden sollen, steht dafür `cd apps/desktop && npm run version:set -- 0.2.0` bereit.
 
 ## 7. Automatische Abhängigkeits-Updates (Dependabot)
 
