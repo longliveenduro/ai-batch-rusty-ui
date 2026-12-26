@@ -164,6 +164,27 @@ Der Workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml)
   5. Lädt `.deb` und `SHA256SUMS.txt` über `actions/upload-artifact@v7` hoch.
 - **Veröffentlichung (`publish-release`, nur bei `push` auf `refs/tags/v*`):** Lädt die Artefakte per `actions/download-artifact@v8`, verifiziert `SHA256SUMS.txt` erneut und veröffentlicht das Release mit `softprops/action-gh-release@v3` (`generate_release_notes: true`, `fail_on_unmatched_files: true`).
 
+#### Warum ist „GitHub Release veröffentlichen“ übersprungen (skipped)?
+
+Das ist beabsichtigt (#94). Der Job `publish-release` läuft nur, wenn das Event ein `push` ist **und** die Ref mit `refs/tags/v` beginnt:
+
+| Auslöser | `build-deb` | `publish-release` |
+| --- | --- | --- |
+| Push eines `v*`-Tags | läuft | läuft, Release wird veröffentlicht |
+| Pull Request (passende Pfade) | läuft | übersprungen |
+| `workflow_dispatch` (auch wenn als Ref ein Tag gewählt ist) | läuft (Dry-Run) | übersprungen |
+
+In den beiden letzten Fällen liegt das `.deb` nur als Workflow-Artefakt vor (14 Tage).
+
+**Release veröffentlichen:** Die Version muss in allen vier Manifesten stehen und auf `main` gemergt sein. Danach (Beispiel `0.1.0`):
+
+```bash
+git switch main && git pull --ff-only
+(cd apps/desktop && npm run check:version -- --tag v0.1.0)
+git tag -a v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
+```
+
 ## 7. Automatische Abhängigkeits-Updates (Dependabot)
 
 Die Konfiguration in [`.github/dependabot.yml`](../.github/dependabot.yml) deckt alle drei Ökosysteme des Repositories ab:
