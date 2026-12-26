@@ -1,6 +1,6 @@
 //! Opt-in Live-Verifikation der Live-Chat-SSE-Provider (Gemini, OpenAI, Claude)
 //! gegen die echten Provider-APIs (inkl. Code-Ausführung, Artefakt-Speicherung,
-//! Claude-1h-Prompt-Cache und Files-API-Fehlercodes).
+//! Claude-1h-Prompt-Cache, `container_upload` und Files-API-Fehlercodes).
 //!
 //! Alle Tests in dieser Datei tragen `#[ignore]`, damit die reguläre Offline-CI
 //! (`cargo test --workspace`) deterministisch und ohne Internetzugang oder API-Keys läuft.
@@ -36,6 +36,7 @@ use aibui_core::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
+use rust_decimal::Decimal;
 use serde_json::json;
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
@@ -1717,4 +1718,641 @@ async fn live_claude_container_reuse_rescue_and_invalid_container_reset() {
     assert_no_secret_in_row(&row_2, &api_key, Provider::Claude);
 
     verify_invalid_container_auto_reset(&provider, &api_key, source, &model, &entry, tag).await;
+}
+
+const MIME_XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const MIME_DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const MIME_PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn push_u16_le(buf: &mut Vec<u8>, v: u16) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_u32_le(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_zip_local_header(out: &mut Vec<u8>, name: &[u8], data: &[u8], crc: u32) {
+    let len = data.len() as u32;
+    push_u32_le(out, 0x0403_4B50);
+    push_u16_le(out, 20);
+    push_u16_le(out, 0);
+    push_u16_le(out, 0);
+    push_u16_le(out, 0);
+    push_u16_le(out, 0x0021);
+    push_u32_le(out, crc);
+    push_u32_le(out, len);
+    push_u32_le(out, len);
+    push_u16_le(out, name.len() as u16);
+    push_u16_le(out, 0);
+    out.extend_from_slice(name);
+    out.extend_from_slice(data);
+}
+
+fn push_zip_central_header(cd: &mut Vec<u8>, name: &[u8], len: u32, crc: u32, offset: u32) {
+    push_u32_le(cd, 0x0201_4B50);
+    push_u16_le(cd, 20);
+    push_u16_le(cd, 20);
+    push_u16_le(cd, 0);
+    push_u16_le(cd, 0);
+    push_u16_le(cd, 0);
+    push_u16_le(cd, 0x0021);
+    push_u32_le(cd, crc);
+    push_u32_le(cd, len);
+    push_u32_le(cd, len);
+    push_u16_le(cd, name.len() as u16);
+    push_u16_le(cd, 0);
+    push_u16_le(cd, 0);
+    push_u16_le(cd, 0);
+    push_u16_le(cd, 0);
+    push_u32_le(cd, 0);
+    push_u32_le(cd, offset);
+    cd.extend_from_slice(name);
+}
+
+/// Erzeugt ein unkomprimiertes ZIP-2.0-Archiv (STORE, Methode 0) ohne zusätzliche Crate.
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for &(name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let offset = out.len() as u32;
+        let crc = crc32_ieee(data);
+        push_zip_local_header(&mut out, name_bytes, data, crc);
+        push_zip_central_header(&mut cd, name_bytes, data.len() as u32, crc, offset);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&cd);
+    push_u32_le(&mut out, 0x0605_4B50);
+    push_u16_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    push_u16_le(&mut out, count);
+    push_u16_le(&mut out, count);
+    push_u32_le(&mut out, cd_size);
+    push_u32_le(&mut out, cd_offset);
+    push_u16_le(&mut out, 0);
+    out
+}
+
+fn build_minimal_xlsx(code: &str, value: u32, turn2_code: &str) -> Vec<u8> {
+    let content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>",
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+        "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>",
+        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>",
+        "</Types>"
+    );
+    let root_rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>",
+        "</Relationships>"
+    );
+    let workbook = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
+        "<sheets><sheet name=\"Daten\" sheetId=\"1\" r:id=\"rId1\"/></sheets>",
+        "</workbook>"
+    );
+    let wb_rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>",
+        "</Relationships>"
+    );
+    let sheet1 = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+        <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+        <sheetData>\
+        <row r=\"1\">\
+        <c r=\"A1\" t=\"inlineStr\"><is><t>code</t></is></c>\
+        <c r=\"B1\" t=\"inlineStr\"><is><t>wert</t></is></c>\
+        <c r=\"C1\" t=\"inlineStr\"><is><t>notiz</t></is></c>\
+        </row>\
+        <row r=\"2\">\
+        <c r=\"A2\" t=\"inlineStr\"><is><t>{code}</t></is></c>\
+        <c r=\"B2\"><v>{value}</v></c>\
+        <c r=\"C2\" t=\"inlineStr\"><is><t>{turn2_code}</t></is></c>\
+        </row>\
+        </sheetData>\
+        </worksheet>"
+    );
+    build_stored_zip(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet1.as_bytes()),
+    ])
+}
+
+fn build_minimal_docx(code: &str, turn2_code: &str) -> Vec<u8> {
+    let content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>",
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>",
+        "</Types>"
+    );
+    let root_rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>",
+        "</Relationships>"
+    );
+    let document = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+        <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+        <w:body>\
+        <w:p><w:r><w:t>DOCX-CODE: {code}</w:t></w:r></w:p>\
+        <w:p><w:r><w:t>DOCX-TURN2: {turn2_code}</w:t></w:r></w:p>\
+        </w:body>\
+        </w:document>"
+    );
+    build_stored_zip(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+    ])
+}
+
+fn build_minimal_pptx(code: &str, turn2_code: &str) -> Vec<u8> {
+    let content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>",
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+        "<Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/>",
+        "<Override PartName=\"/ppt/slides/slide1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>",
+        "</Types>"
+    );
+    let root_rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"/>",
+        "</Relationships>"
+    );
+    let presentation = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<p:presentation xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">",
+        "<p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/></p:sldIdLst>",
+        "<p:sldSz cx=\"9144000\" cy=\"6858000\"/>",
+        "<p:notesSz cx=\"6858000\" cy=\"9144000\"/>",
+        "</p:presentation>"
+    );
+    let pres_rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide1.xml\"/>",
+        "</Relationships>"
+    );
+    let slide1 = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+        <p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">\
+        <p:cSld><p:spTree>\
+        <p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>\
+        <p:grpSpPr/>\
+        <p:sp>\
+        <p:nvSpPr><p:cNvPr id=\"2\" name=\"TextBox 1\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>\
+        <p:spPr/>\
+        <p:txBody><a:bodyPr/><a:lstStyle/>\
+        <a:p><a:r><a:t>PPTX-CODE: {code}</a:t></a:r></a:p>\
+        <a:p><a:r><a:t>PPTX-TURN2: {turn2_code}</a:t></a:r></a:p>\
+        </p:txBody>\
+        </p:sp>\
+        </p:spTree></p:cSld>\
+        </p:sld>"
+    );
+    build_stored_zip(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", pres_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide1.as_bytes()),
+    ])
+}
+
+struct ContainerUploadProbeSpec<'a> {
+    filename: &'a str,
+    bytes: &'a [u8],
+    input_mime: &'a str,
+    expected_claude_mime: &'a str,
+}
+
+async fn upload_and_probe_container_file(
+    provider: &ClaudeLiveChatProvider,
+    client: &reqwest::Client,
+    api_key: &str,
+    spec: &ContainerUploadProbeSpec<'_>,
+    tag: &str,
+) -> UploadedFile {
+    let expected_hash = sha256_hex(spec.bytes);
+    let started = Instant::now();
+    let uploaded = provider
+        .upload_file(spec.filename, spec.bytes, spec.input_mime)
+        .await
+        .unwrap_or_else(|err| panic!("[{tag}] Upload von {} fehlgeschlagen: {err}", spec.filename));
+    let elapsed = started.elapsed();
+    assert!(
+        uploaded.id.starts_with("file_"),
+        "[{tag}] Unerwartete File-ID für {}: {}",
+        spec.filename,
+        uploaded.id
+    );
+    assert_eq!(
+        uploaded.mime_type, spec.expected_claude_mime,
+        "[{tag}] Abweichender lokaler Claude-MIME für {}",
+        spec.filename
+    );
+    assert_eq!(uploaded.sha256, expected_hash);
+
+    let (status, body) =
+        claude_files_probe_get(client, api_key, &format!("/v1/files/{}", uploaded.id)).await;
+    assert_eq!(
+        status, 200,
+        "[{tag}] GET /v1/files/{} für {} fehlgeschlagen: {body}",
+        uploaded.id, spec.filename
+    );
+    let json: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    println!(
+        "[{tag}] upload_probe file={} elapsed={elapsed:.2?} id={} sent_mime={} \
+         server_mime={:?} size={:?} expires_at={:?} downloadable={:?}",
+        spec.filename,
+        uploaded.id,
+        uploaded.mime_type,
+        json.get("mime_type").and_then(serde_json::Value::as_str),
+        json.get("size_bytes").and_then(serde_json::Value::as_u64),
+        json.get("expires_at").and_then(serde_json::Value::as_str),
+        json.get("downloadable")
+            .and_then(serde_json::Value::as_bool)
+    );
+    assert_eq!(
+        json.get("id").and_then(serde_json::Value::as_str),
+        Some(uploaded.id.as_str())
+    );
+    assert_eq!(
+        json.get("filename").and_then(serde_json::Value::as_str),
+        Some(spec.filename)
+    );
+    assert_eq!(
+        json.get("size_bytes").and_then(serde_json::Value::as_u64),
+        Some(spec.bytes.len() as u64)
+    );
+    assert_eq!(
+        json.get("downloadable")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    let expires_at = json
+        .get("expires_at")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| s.parse::<Timestamp>().ok())
+        .unwrap_or_else(|| panic!("[{tag}] RFC-3339 expires_at erwartet: {body}"));
+    assert_claude_ga_ttl_approx_72h(expires_at, tag);
+    uploaded
+}
+
+struct ContainerUploadCodes {
+    csv_r1: String,
+    csv_r2: String,
+    xlsx_r1: String,
+    xlsx_r2: String,
+    docx_r1: String,
+    docx_r2: String,
+    pptx_r1: String,
+    pptx_r2: String,
+}
+
+impl ContainerUploadCodes {
+    fn generate() -> Self {
+        Self {
+            csv_r1: short_code("CSV-R1"),
+            csv_r2: short_code("CSV-R2"),
+            xlsx_r1: short_code("XLSX-R1"),
+            xlsx_r2: short_code("XLSX-R2"),
+            docx_r1: short_code("DOCX-R1"),
+            docx_r2: short_code("DOCX-R2"),
+            pptx_r1: short_code("PPTX-R1"),
+            pptx_r2: short_code("PPTX-R2"),
+        }
+    }
+}
+
+fn claude_container_upload_req(
+    model: &str,
+    files: Vec<UploadedFile>,
+    messages: Vec<LiveChatMessage>,
+    container_id: Option<String>,
+) -> LiveChatRequest {
+    LiveChatRequest {
+        model: model.to_string(),
+        system: "Nutze die Code-Ausführung (Python) für alle Dateianalysen. Antworte knapp und präzise auf Deutsch.".to_string(),
+        files,
+        messages,
+        thinking_effort: Some("low".to_string()),
+        max_output_tokens: 2_048,
+        enable_prompt_cache: true,
+        enable_code_execution: true,
+        artifact_entry: None,
+        artifact_row_key: None,
+        container_id,
+    }
+}
+
+fn assert_text_contains_all(text: &str, expected: &[&str], tag: &str) {
+    for needle in expected {
+        assert!(
+            text.contains(needle),
+            "[{tag}] Antwort enthält {needle:?} nicht: {text:?}"
+        );
+    }
+}
+
+fn estimate_row_cost_usd(model: &str, row: &JobRow) -> Decimal {
+    let book = PriceBook::built_in();
+    let today = ZonedDateTime::now().date();
+    estimate_row_cost(
+        &book,
+        Provider::Claude,
+        model,
+        ExecutionMode::LiveChat,
+        today,
+        &row.usage,
+    )
+    .unwrap_or(Decimal::ZERO)
+}
+
+async fn upload_all_container_probe_files(
+    provider: &ClaudeLiveChatProvider,
+    api_key: &str,
+    codes: &ContainerUploadCodes,
+    tag: &str,
+) -> Vec<UploadedFile> {
+    let csv_bytes = format!(
+        "posten,betrag,code\nalpha,214,{}\nbeta,49,{}\n",
+        codes.csv_r1, codes.csv_r2
+    )
+    .into_bytes();
+    let xlsx_bytes = build_minimal_xlsx(&codes.xlsx_r1, 137, &codes.xlsx_r2);
+    let docx_bytes = build_minimal_docx(&codes.docx_r1, &codes.docx_r2);
+    let pptx_bytes = build_minimal_pptx(&codes.pptx_r1, &codes.pptx_r2);
+
+    let specs = [
+        ContainerUploadProbeSpec {
+            filename: "daten.csv",
+            bytes: &csv_bytes,
+            input_mime: "text/csv",
+            expected_claude_mime: "text/plain",
+        },
+        ContainerUploadProbeSpec {
+            filename: "umsatz.xlsx",
+            bytes: &xlsx_bytes,
+            input_mime: MIME_XLSX,
+            expected_claude_mime: MIME_XLSX,
+        },
+        ContainerUploadProbeSpec {
+            filename: "bericht.docx",
+            bytes: &docx_bytes,
+            input_mime: MIME_DOCX,
+            expected_claude_mime: MIME_DOCX,
+        },
+        ContainerUploadProbeSpec {
+            filename: "folien.pptx",
+            bytes: &pptx_bytes,
+            input_mime: MIME_PPTX,
+            expected_claude_mime: MIME_PPTX,
+        },
+    ];
+
+    let client = build_http_client(&HttpClientConfig::quick()).expect("HTTP-Client");
+    let mut uploaded = Vec::with_capacity(specs.len());
+    for spec in &specs {
+        uploaded.push(upload_and_probe_container_file(provider, &client, api_key, spec, tag).await);
+    }
+
+    let cached_csv = provider
+        .upload_file("daten-cache-check.csv", &csv_bytes, "text/csv")
+        .await
+        .unwrap_or_else(|err| panic!("[{tag}] CSV-Cache-Check fehlgeschlagen: {err}"));
+    assert_eq!(
+        cached_csv.id, uploaded[0].id,
+        "[{tag}] SHA-256-Cache-Wiederverwendung für .csv erwartet"
+    );
+    assert_eq!(cached_csv.mime_type, "text/plain");
+    println!(
+        "[{tag}] csv_cache_hit id={} original_name={}",
+        cached_csv.id, cached_csv.original_name
+    );
+    uploaded
+}
+
+struct CuTurnContext<'a> {
+    api_key: &'a str,
+    source: KeySource,
+    model: &'a str,
+    tag: &'a str,
+}
+
+fn verify_cu_turn_1(
+    col_1: &CollectedStream,
+    elapsed_1: Duration,
+    codes: &ContainerUploadCodes,
+    ctx: &CuTurnContext<'_>,
+) -> (JobRow, String) {
+    let row_1 = col_1.completed.clone().expect("R1 Completed");
+    log_row_summary(
+        "live-chat-claude-cu-r1",
+        Provider::Claude,
+        ctx.source,
+        ctx.model,
+        col_1,
+        &row_1,
+        elapsed_1,
+    );
+    println!(
+        "[{}] r1 container_updates={:?}",
+        ctx.tag, col_1.container_updates
+    );
+    assert!(
+        row_1.error.is_none(),
+        "[{}] R1 Fehler: {:?}",
+        ctx.tag,
+        row_1.error
+    );
+    assert_eq!(
+        row_1.finish, "STOP",
+        "[{}] R1 Unerwarteter finish-Grund",
+        ctx.tag
+    );
+    assert_text_contains_all(
+        &row_1.text,
+        &[
+            &codes.csv_r1,
+            &codes.xlsx_r1,
+            &codes.docx_r1,
+            &codes.pptx_r1,
+            "400",
+        ],
+        "live-chat-claude-cu-r1",
+    );
+    let container_id = col_1
+        .container_updates
+        .iter()
+        .rev()
+        .find_map(Clone::clone)
+        .filter(|id| id.starts_with("container_"))
+        .unwrap_or_else(|| {
+            panic!(
+                "[{}] Kein container.id in Runde 1 empfangen: {:?}",
+                ctx.tag, col_1.container_updates
+            )
+        });
+    assert_no_secret_in_row(&row_1, ctx.api_key, Provider::Claude);
+    (row_1, container_id)
+}
+
+fn verify_cu_turn_2(
+    col_2: &CollectedStream,
+    elapsed_2: Duration,
+    codes: &ContainerUploadCodes,
+    ctx: &CuTurnContext<'_>,
+) -> JobRow {
+    let row_2 = col_2.completed.clone().expect("R2 Completed");
+    log_row_summary(
+        "live-chat-claude-cu-r2",
+        Provider::Claude,
+        ctx.source,
+        ctx.model,
+        col_2,
+        &row_2,
+        elapsed_2,
+    );
+    println!(
+        "[{}] r2 container_updates={:?}",
+        ctx.tag, col_2.container_updates
+    );
+    assert!(
+        row_2.error.is_none(),
+        "[{}] R2 Fehler: {:?}",
+        ctx.tag,
+        row_2.error
+    );
+    assert_eq!(
+        row_2.finish, "STOP",
+        "[{}] R2 Unerwarteter finish-Grund",
+        ctx.tag
+    );
+    assert!(
+        !col_2.container_updates.contains(&None),
+        "[{}] Unerwarteter Container-Reset in Runde 2: {:?}",
+        ctx.tag,
+        col_2.container_updates
+    );
+    assert_text_contains_all(
+        &row_2.text,
+        &[
+            &codes.csv_r2,
+            &codes.xlsx_r2,
+            &codes.docx_r2,
+            &codes.pptx_r2,
+        ],
+        "live-chat-claude-cu-r2",
+    );
+    assert_no_secret_in_row(&row_2, ctx.api_key, Provider::Claude);
+    row_2
+}
+
+#[tokio::test]
+#[ignore = "Live-Verifikation gegen echte Claude-API (opt-in)"]
+async fn live_claude_container_upload_csv_xlsx_docx_cache_and_reuse() {
+    let tag = "live-chat-claude-cu";
+    let (api_key, source) = load_api_key(Provider::Claude);
+    let (_store, cache, dir) = build_test_store_and_cache();
+    let provider = ClaudeLiveChatProvider::new(api_key.clone(), cache, dir.path())
+        .expect("ClaudeLiveChatProvider initialisieren");
+    let model = env_model("AIBUI_LIVE_CLAUDE_MODEL", None, DEFAULT_CLAUDE_MODEL);
+    let ctx = CuTurnContext {
+        api_key: &api_key,
+        source,
+        model: &model,
+        tag,
+    };
+    let codes = ContainerUploadCodes::generate();
+    let files = upload_all_container_probe_files(&provider, &api_key, &codes, tag).await;
+
+    let prompt_1 = "Führe Python in der Code-Ausführung aus (gerne in einem Aufruf):\n\
+        1. Finde das Eingabeverzeichnis mit den vier Dateien daten.csv, umsatz.xlsx, bericht.docx und folien.pptx (z. B. $INPUT_DIR, /files/input oder /files) und gib den exakten Pfad aus.\n\
+        2. Lies daten.csv mit pandas, umsatz.xlsx mit openpyxl, bericht.docx mit python-docx und folien.pptx mit python-pptx (falls python-pptx fehlt, melde das explizit und lies stattdessen per zipfile+XML). Gib für jede Bibliothek kurz OK oder FEHLT an.\n\
+        3. Lies aus daten.csv den Wert der Spalte 'code' für posten == 'alpha', aus umsatz.xlsx (Zeile 2) den Wert der Spalte 'code', aus bericht.docx die Zeile mit DOCX-CODE und aus folien.pptx die Zeile mit PPTX-CODE.\n\
+        4. Berechne sum(csv['betrag']) + wert aus Zeile 2 von umsatz.xlsx.\n\
+        5. Schreibe den Wert der Spalte 'code' für posten == 'beta' aus daten.csv und den Wert der Spalte 'notiz' aus Zeile 2 von umsatz.xlsx getrennt durch Doppelpunkt nach /tmp/cu_reuse_probe.txt. Gib diese beiden Turn-2-Werte NICHT in deiner Antwort aus.\n\
+        Antworte knapp auf Deutsch mit Eingabeverzeichnis, Bibliotheksstatus, den vier Runde-1-Codes und der berechneten Gesamtsumme.";
+
+    let (col_1, elapsed_1) = run_live_request(
+        &provider,
+        claude_container_upload_req(
+            &model,
+            files.clone(),
+            vec![LiveChatMessage {
+                role: LiveChatRole::User,
+                text: prompt_1.to_string(),
+            }],
+            None,
+        ),
+        "live-chat-claude-cu-r1",
+    )
+    .await;
+    let (row_1, container_id) = verify_cu_turn_1(&col_1, elapsed_1, &codes, &ctx);
+
+    let prompt_2 = "Nutze Python im wiederverwendeten Container:\n\
+        1. Lies den Inhalt von /tmp/cu_reuse_probe.txt (nicht neu berechnen).\n\
+        2. Lies DOCX-TURN2 aus bericht.docx (python-docx) und PPTX-TURN2 aus folien.pptx (python-pptx oder zipfile+XML) erneut aus dem Eingabeverzeichnis.\n\
+        Antworte knapp auf Deutsch und nenne genau den Inhalt von /tmp/cu_reuse_probe.txt, DOCX-TURN2 und PPTX-TURN2.";
+    let (col_2, elapsed_2) = run_live_request(
+        &provider,
+        claude_container_upload_req(
+            &model,
+            files,
+            vec![
+                LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: prompt_1.to_string(),
+                },
+                LiveChatMessage {
+                    role: LiveChatRole::Assistant,
+                    text: row_1.text.clone(),
+                },
+                LiveChatMessage {
+                    role: LiveChatRole::User,
+                    text: prompt_2.to_string(),
+                },
+            ],
+            Some(container_id),
+        ),
+        "live-chat-claude-cu-r2",
+    )
+    .await;
+    let row_2 = verify_cu_turn_2(&col_2, elapsed_2, &codes, &ctx);
+
+    let total_cost =
+        estimate_row_cost_usd(&row_1.model, &row_1) + estimate_row_cost_usd(&row_2.model, &row_2);
+    println!("[{tag}] estimated_total_cost_usd={total_cost:.6}");
 }
