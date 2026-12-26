@@ -166,6 +166,25 @@ jobs:
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"
 
+      - name: Hinweis, warum kein GitHub Release veröffentlicht wird
+        if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          {
+            echo "## Kein GitHub Release in diesem Lauf"
+            echo ""
+            echo "Der Job \`publish-release\` wird absichtlich übersprungen (Event: \`${EVENT_NAME}\`, Ref: \`${REF_NAME}\`)."
+            echo "Veröffentlicht wird nur beim Push eines \`v*\`-Tags, nach dem Merge auf einem aktuellen \`main\`:"
+            echo ""
+            echo '```bash'
+            echo "git tag -a v${VERSION} -m \"Release v${VERSION}\""
+            echo "git push origin v${VERSION}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Release-Artefakte hochladen
         uses: actions/upload-artifact@v7
         with:
@@ -175,7 +194,7 @@ jobs:
           retention-days: 14
 
   publish-release:
-    name: GitHub Release veröffentlichen
+    name: GitHub Release veröffentlichen (nur bei v*-Tag-Push)
     needs: build-deb
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-26.04
