@@ -40,16 +40,16 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
-      - name: Release-Versionen & Tag prüfen
+      - name: Release-Version prüfen & aus Tag übernehmen
         id: version
         working-directory: apps/desktop
         env:
           REF_TYPE: ${{ github.ref_type }}
         run: |
           if [ "${REF_TYPE}" = "tag" ]; then
-            npm run check:version -- --tag "${GITHUB_REF_NAME}" --github-output "${GITHUB_OUTPUT}"
+            npm run check:version -- --tag "${GITHUB_REF_NAME}" --sync-tag --github-output "${GITHUB_OUTPUT}" --github-step-summary "${GITHUB_STEP_SUMMARY}"
           else
-            npm run check:version -- --github-output "${GITHUB_OUTPUT}"
+            npm run check:version -- --github-output "${GITHUB_OUTPUT}" --github-step-summary "${GITHUB_STEP_SUMMARY}"
           fi
 
       - name: Ubuntu-26.04-Systempakete installieren
@@ -171,17 +171,19 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           {
             echo "## Kein GitHub Release in diesem Lauf"
             echo ""
             echo "Der Job \`publish-release\` wird absichtlich übersprungen (Event: \`${EVENT_NAME}\`, Ref: \`${REF_NAME}\`)."
-            echo "Veröffentlicht wird nur beim Push eines \`v*\`-Tags, nach dem Merge auf einem aktuellen \`main\`:"
+            echo "Veröffentlicht wird nur beim Push eines \`v*\`-Tags auf einem aktuellen \`main\`:"
+            echo ""
+            echo "1. **Empfohlen (GitHub-UI):** **Releases → Draft a new release** → neues \`v*\`-Tag (z. B. \`v0.2.0\`) auf \`main\` wählen und veröffentlichen. Die Tag-Version wird beim Build automatisch in alle Manifeste übernommen."
+            echo "2. **Alternativ per CLI:**"
             echo ""
             echo '```bash'
-            echo "git tag -a v${VERSION} -m \"Release v${VERSION}\""
-            echo "git push origin v${VERSION}"
+            echo "git tag -a vX.Y.Z -m \"Release vX.Y.Z\""
+            echo "git push origin vX.Y.Z"
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -212,7 +214,7 @@ jobs:
           cd release-artifacts
           sha256sum -c SHA256SUMS.txt
 
-      - name: GitHub Release erstellen
+      - name: GitHub Release veröffentlichen / Artefakte anhängen
         uses: softprops/action-gh-release@v3
         with:
           files: |
