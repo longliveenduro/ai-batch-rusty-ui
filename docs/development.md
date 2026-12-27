@@ -100,6 +100,16 @@ npm run tauri build -- --bundles deb
     AIBUI_LIVE_STREAM_TIMEOUT_SECS=120 \
     cargo test -p aibui-core --test live_chat_live claude -- --ignored --nocapture --test-threads=1
   ```
+- **Opt-in Live-Smoke-Test (Google Drive):** [`crates/aibui-core/tests/drive_live.rs`](../crates/aibui-core/tests/drive_live.rs) prüft `credentials.json` (`0600`, Installation), GNOME-Keyring-Roundtrip (`status → disconnect → restore` inkl. RAII-Wiederherstellung des aktiven Tokens), automatischen Token-Refresh, echten HTTP-401-Refresh-Retry, reales `invalid_grant`, Drive-Liste/-Suche, PDF-Download, Workspace-PDF-Exporte (Docs/Slides/Sheets), Binär-Link-Import inkl. Anbieter-Endungsprüfung (Gemini/OpenAI/Claude), reales HTTP 404, Gemini-Files-API-Upload + SHA-256-Cache-Treffer (Batch → Live-Chat inkl. Remote-Cleanup) sowie Secret-Leckfreiheit (Logs & SQLite). Alle drei Tests tragen `#[ignore]` und geben ausschließlich anonymisierte Metriken aus (keine Dateinamen, Drive-IDs oder Tokens):
+  ```bash
+  # Mit eingerichtetem credentials.json (0600), aktivem Drive-Token & Gemini-Key im GNOME Keyring:
+  cargo test -p aibui-core --test drive_live -- --ignored --nocapture --test-threads=1
+  # Optionale Umgebungsvariablen:
+  # - AIBUI_DRIVE_CREDENTIALS_FILE (Standard: AppPaths::resolve().credentials_file)
+  # - AIBUI_DRIVE_LIVE_PDF_REF / _DOC_REF / _SLIDES_REF / _SHEETS_REF / _BINARY_REF
+  # - AIBUI_DRIVE_LIVE_OVERSIZED_REF (>10-MB-Exportlimit live prüfen)
+  # - AIBUI_DRIVE_LIVE_INTERACTIVE_CONNECT=1 (interaktiver Browser-OAuth2-Flow)
+  ```
 
 ## 5. Qualitäts- und Komplexitätsgrenzen
 
