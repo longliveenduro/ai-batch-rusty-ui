@@ -70,4 +70,67 @@ describe('FilePicker', () => {
     await user.click(screen.getByRole('button', { name: 'Alle entfernen' }));
     expect(onChange).toHaveBeenCalledWith([]);
   });
+
+  it('öffnet den Google-Drive-Picker und dedupliziert importierte Pfade', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'drive_status') {
+          return {
+            credentials_configured: true,
+            credentials_path: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
+            credentials_error: null,
+            connected: true,
+            token_expired: false,
+          };
+        }
+        if (cmd === 'drive_list_files') {
+          return [
+            {
+              id: '1DrivePdfId123',
+              name: 'DriveHandbuch.pdf',
+              mime_type: 'application/pdf',
+              kind: 'pdf',
+              modified_time: null,
+              size: 100,
+              will_export_as_pdf: false,
+            },
+          ];
+        }
+        if (cmd === 'drive_import_files') {
+          return {
+            imported: [
+              {
+                file_id: '1DrivePdfId123',
+                name: 'DriveHandbuch.pdf',
+                local_path: '/tmp/drive-imports/1DrivePdfId123/DriveHandbuch.pdf',
+                mime_type: 'application/pdf',
+                exported_as_pdf: false,
+                size: 100,
+              },
+            ],
+            errors: [],
+          };
+        }
+        return undefined;
+      },
+    });
+
+    render(FilePicker, {
+      files: ['/tmp/local.pdf'],
+      problems: [],
+      providerName: 'Gemini',
+      filesHint: 'PDF, Text',
+      onChange,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Aus Google Drive…' }));
+    await user.click(await screen.findByRole('checkbox', { name: /DriveHandbuch\.pdf/ }));
+    await user.click(screen.getByRole('button', { name: 'Auswahl hinzufügen (1)' }));
+    expect(onChange).toHaveBeenCalledWith([
+      '/tmp/local.pdf',
+      '/tmp/drive-imports/1DrivePdfId123/DriveHandbuch.pdf',
+    ]);
+  });
 });

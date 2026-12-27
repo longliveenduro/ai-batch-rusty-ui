@@ -1,6 +1,7 @@
 //! Tauri-v2-Host und IPC-Commands für AI Batch Rusty UI.
 
 mod artifacts;
+mod drive;
 mod jobs;
 mod live_chat;
 
@@ -10,13 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use aibui_core::{
     AppPaths, ArtifactStore, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
-    DefaultLiveChatProviderFactory, DefaultProviderFactory, EFFORTS_AS_OF, ExecutionMode,
-    FinishNotice, ImportReport, JobEntry, JobRow, JobRunner, JobStore, KeyStatus, LiveChatRunner,
-    ModelPricingOverview, NAME_SOURCE_CHARS, NAME_THINK_LEVELS, POLL_INTERVAL, PRICES_AS_OF,
-    PriceBook, Provider, ProviderSpec, RowFile, SecretStore, SharedJobStoreCache,
-    SystemSecretStore, TokenUsage, estimate_run_cost, file_stem, finish_notice,
-    model_pricing_overview, provider_specs, read_price_file,
-    validate_files_for_provider_with_options,
+    DefaultLiveChatProviderFactory, DefaultProviderFactory, DriveConfig, DriveService,
+    EFFORTS_AS_OF, ExecutionMode, FinishNotice, ImportReport, JobEntry, JobRow, JobRunner,
+    JobStore, KeyStatus, LiveChatRunner, ModelPricingOverview, NAME_SOURCE_CHARS,
+    NAME_THINK_LEVELS, POLL_INTERVAL, PRICES_AS_OF, PriceBook, Provider, ProviderSpec, RowFile,
+    SecretStore, SharedJobStoreCache, SystemSecretStore, TokenUsage, XdgBrowserOpener,
+    estimate_run_cost, file_stem, finish_notice, model_pricing_overview, provider_specs,
+    read_price_file, validate_files_for_provider_with_options,
 };
 use jiff::ZonedDateTime;
 use serde::Serialize;
@@ -26,6 +27,11 @@ pub use crate::artifacts::{ArtifactPreviewDto, SystemOpener, XdgSystemOpener};
 use crate::artifacts::{
     export_job_markdown, open_artifact, read_artifact_preview, retry_artifact_download,
     save_artifact_as,
+};
+pub use crate::drive::{DefaultDriveBackend, DriveBackend};
+use crate::drive::{
+    drive_connect, drive_disconnect, drive_import_files, drive_install_credentials,
+    drive_list_files, drive_status,
 };
 pub use crate::jobs::{JOB_EVENT_NAME, TauriEventSink};
 use crate::jobs::{
@@ -53,6 +59,7 @@ pub struct AppInfoDto {
     pub config_dir: String,
     pub data_dir: String,
     pub prices_file: String,
+    pub credentials_file: String,
     pub db_file: String,
     pub prices_as_of: String,
     pub efforts_as_of: String,
@@ -167,6 +174,7 @@ fn app_info(state: State<'_, AppState>) -> AppInfoDto {
         config_dir: state.paths.config_dir.display().to_string(),
         data_dir: state.paths.data_dir.display().to_string(),
         prices_file: state.paths.prices_file.display().to_string(),
+        credentials_file: state.paths.credentials_file.display().to_string(),
         db_file: state.paths.db_file.display().to_string(),
         prices_as_of: format_date_tuple(PRICES_AS_OF),
         efforts_as_of: format_date_tuple(EFFORTS_AS_OF),
@@ -348,6 +356,12 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         cancel_live_chat,
         prepare_live_chat_from_row,
         get_job,
+        drive_status,
+        drive_install_credentials,
+        drive_connect,
+        drive_disconnect,
+        drive_list_files,
+        drive_import_files,
     ])
 }
 
@@ -366,6 +380,7 @@ pub fn run() {
         JobStore::open(&paths.db_file).expect("SQLite-Datenbank konnte nicht geöffnet werden"),
     ));
     let data_dir = paths.data_dir.clone();
+    let drive_config = DriveConfig::from_paths(&paths);
 
     let app_state = AppState {
         paths,
@@ -407,6 +422,16 @@ pub fn run() {
                     chat_sink,
                     ArtifactStore::new(data_dir),
                 ));
+                let drive_service = Arc::new(
+                    DriveService::new(
+                        drive_config,
+                        Arc::new(SystemSecretStore),
+                        Arc::new(XdgBrowserOpener),
+                    )
+                    .expect("Google-Drive-HTTP-Client konnte nicht initialisiert werden"),
+                );
+                let drive_backend: Arc<dyn DriveBackend> =
+                    Arc::new(DefaultDriveBackend::new(drive_service));
                 if let Err(err) = runner.recover_interrupted() {
                     tracing::warn!(error = %err, "Unterbrochene Starts konnten nicht bereinigt werden");
                 }
@@ -415,6 +440,7 @@ pub fn run() {
                 }
                 app.manage(Arc::clone(&runner));
                 app.manage(live_runner);
+                app.manage(drive_backend);
                 tauri::async_runtime::spawn(runner.run_polling_loop(POLL_INTERVAL));
                 Ok(())
             }),

@@ -10,7 +10,7 @@ So werden LLM-Antworten in **AI Batch Rusty UI** dargestellt – mit GFM-Tabelle
 | OpenAI- & Claude-Provider | Geplant (#4 / #5) | Docken an \`DefaultProviderFactory\` an |
 | Mermaid, KaTeX & Office-Artefakte | **Bereit (M3)** | PDF-Schnellansicht + Öffnen per \`xdg-open\` |
 | Live-/Streaming-Chat | Verfügbar (M4) | Über \`LiveChatProvider\` mit SSE, Denkprozess & SQLite-Persistenz |
-| Google Drive | Geplant (M5) | OAuth-Picker für PDFs und Docs |
+| Google Drive | **Bereit (M5)** | OAuth-Picker für PDFs und Docs |
 
 #### Beispiel-Formel & Währungsbeträge (KaTeX)
 

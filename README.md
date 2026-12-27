@@ -8,7 +8,7 @@ Native Ubuntu-26.04-Desktop-Anwendung (Wayland) in **Rust (Tauri v2 + Svelte 5)*
 - **Online-APIs der großen Anbieter:** Google Gemini (Batch & Hintergrund / Long Decode), OpenAI (Batch) und Anthropic Claude (Message Batches). Keine lokalen Modelle.
 - **Weboberflächen-Komfort für LLM-Antworten:** GFM-Markdown, Syntax-Highlighting, Code-Boxen mit **Kopieren**-Button, **Klartext-Kopie**, **Mermaid-Diagramme** (offline, Quelltext-Fallback), **KaTeX-Formeln** (währungssicher), vollständiger **Markdown-Export** mit sicherem `file_stem`, Inline-Bildvorschau (PNG/JPG/WEBP/GIF/SVG), **PDF-Schnellansicht** (`pdfjs-dist`, lokaler Worker) und Artefakt-Karten (Office-Dokumente) zum Speichern und Öffnen per System-App (`xdg-open`).
 - **Hintergrund-Verarbeitung ohne Tab-Abbruch:** Persistentes `tokio`-Polling in der Rust-Schicht ersetzt den Streamlit-Rerun-Zyklus.
-- **Zukunftssicher für Live-Chat & Drive:** Optionaler **Live-/Streaming-Chat** (M4) ist für Gemini, OpenAI und Claude umgesetzt (`LiveChatProvider` & SSE); Google-Drive-Integration folgt separat (M5).
+- **Zukunftssicher für Live-Chat & Drive:** Optionaler **Live-/Streaming-Chat** (M4) ist für Gemini, OpenAI und Claude umgesetzt (`LiveChatProvider` & SSE); die **Google-Drive-Integration** (M5, #9) importiert PDFs und Google-Dokumente per Desktop-OAuth2 (PKCE) direkt über den gemeinsamen `FilePicker`.
 - **Nahtlose Migration aus `ai-batch-ui`:** Direkte Unterstützung von `conf/prices.toml` und Import bestehender `data/batch_jobs.json`-Verläufe in die lokale SQLite-Datenbank; API-Keys werden sicher im Ubuntu-Schlüsselbund (Secret Service / GNOME Keyring) gespeichert.
 
 ## Aktueller Stand (Meilenstein M4 – Live-/Streaming-Chat umgesetzt)
@@ -38,6 +38,7 @@ ai-batch-rusty-ui/
 │           ├── http.rs         # reqwest-Client (Timeouts, IPv4-first-DNS)
 │           ├── file_cache.rs   # SHA-256-Datei-Upload-Cache mit TTL-Prüfung
 │           ├── artifacts.rs    # Atomare Artefakt-Ablage, MIME/Typ, sicheres Lesen/Kopieren
+│           ├── drive/          # Optionale Google-Drive-Integration (OAuth2 PKCE, API v3, Keyring)
 │           ├── export.rs       # Vollständiger Markdown-Export inkl. Token- & Kostenübersicht
 │           ├── naming.rs       # Auto-Naming & Gesprächsverlauf-Erkennung
 │           ├── talk.rs         # Gesprächsverlauf-Formatierung („Gespräch fortsetzen“)
@@ -60,6 +61,7 @@ ai-batch-rusty-ui/
 │       │                       # JobCostSummary, JobRowCard, LiveChatView, LiveChatTurnCard,
 │       │                       # VerbatimTextBox, SettingsPanel, FilePicker, MarkdownView,
 │       │                       # ArtifactCard, PdfQuickView, api, artifacts, clipboard, markdown,
+│       │                       # DrivePicker, DriveSettingsCard, drive,
 │       │                       # math, mermaid, pdfPreview, plaintext, jobState, liveChatState,
 │       │                       # liveChatFormat, talk, demo, format, naming, status
 │       ├── eslint.config.js    # ESLint 9 + eslint-plugin-svelte + Komplexitätsgrenzen
@@ -198,7 +200,9 @@ Die reguläre Testsuite und die CI laufen zu 100 % offline gegen Fakes und einen
 - **CI-Actions (Node 24):** Alle Actions in `ci.yml` und `release.yml` laufen nativ auf Node 24 (`actions/checkout@v7`, `actions/setup-node@v7`, `Swatinem/rust-cache@v2`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `softprops/action-gh-release@v3`; `cargo-deny-action@v2` im Docker-Container) ohne Node-20-Deprecation-Warnungen.
 - **Offen (eigenes Abnahme-Folgeticket):** Interaktiver Ubuntu-26.04-Abnahmetest mit `sudo apt install`, GNOME/Wayland-Start inkl. NVIDIA-DMA-BUF-Prüfung, GNOME-Keyring-Test, Upgrade-/Deinstallations-Durchlauf sowie erstes GitHub-Release-Tag `v0.1.0`.
 
-**Weiterhin nur simuliert geprüft:** Long Decode über 65.536 Ausgabe-Token, OpenAI Batch (#4), Claude Batch (#5), Google Drive (#9) und die Kostenschätzung.
+**Google Drive (optional, M5, #9):** In der Google Cloud Console die Drive API aktivieren, eine Google Auth Platform anlegen (bei „External“ im Status „Testing“ dich selbst als Testnutzer eintragen), den Scope `drive.readonly` freigeben und einen OAuth-Client vom Typ **„Desktop-App“** (`"installed"`) als `credentials.json` herunterladen. Diese Datei kann über **Import & Einstellungen → Google Drive → `credentials.json` auswählen…** installiert oder direkt nach `~/.config/ai-batch-rusty-ui/credentials.json` (`chmod 600`) gelegt werden. Die Anmeldung startet ausschließlich nach explizitem Klick auf **„Mit Google Drive verbinden“** (Loopback `127.0.0.1:0` + PKCE `S256`); das OAuth-Token wird ausschließlich im Ubuntu-Schlüsselbund gespeichert (niemals in SQLite, Logs oder einer `token.json`). Im Status „Testing“ laufen Tokens nach 7 Tagen ab — bei `invalid_grant` zeigt die App eine klare deutsche Meldung samt Button **„Im Browser neu anmelden“**. Im gemeinsamen `FilePicker` („Neue Anfrage“ und „Live-Chat“) stehen aktuelle PDFs sowie Google Docs/Slides/Sheets (PDF-Export) und eingefügte Drive-Links/IDs bereit; importierte Dateien liegen unter `~/.local/share/ai-batch-rusty-ui/drive-imports/` und durchlaufen exakt dieselbe Anbieter-Endungsprüfung und SHA-256-Cache-Pipeline wie lokale Dateien. Ohne `credentials.json` bleibt die restliche App vollständig nutzbar.
+
+**Weiterhin nur simuliert geprüft:** Long Decode über 65.536 Ausgabe-Token, OpenAI Batch (#4), Claude Batch (#5), Google Drive (#9 – offline gegen lokale Mock-Server verifiziert; echte Live-/Ubuntu-Abnahme als Folgeticket) und die Kostenschätzung.
 
 Quellen: [Gemini Batch](https://ai.google.dev/gemini-api/docs/batch-api), [Gemini Long Decode](https://ai.google.dev/gemini-api/docs/long-decode), [Gemini Preise](https://aistudio.google.com/docs/pricing), [Gemini Code-Ausführung](https://ai.google.dev/gemini-api/docs/code-execution), [OpenAI Batch](https://developers.openai.com/api/docs/guides/batch), [Claude Batch](https://platform.claude.com/docs/en/build-with-claude/batch-processing), [Claude Files API](https://platform.claude.com/docs/en/build-with-claude/files), [Claude Code-Ausführung](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool).
 

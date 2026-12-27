@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DriveSettingsCard from './DriveSettingsCard.svelte';
   import type { AppInfo, KeyStatus, ProviderId, ProviderSpec } from './api';
   import type { SettingsNotice } from './jobState';
 
@@ -104,6 +105,8 @@
   </table>
 </div>
 
+<DriveSettingsCard />
+
 <div class="card">
   <h2>Migration aus <code>ai-batch-ui</code></h2>
   <p class="muted" style="margin-top: 0;">
@@ -148,6 +151,7 @@
     <p class="muted" style="margin: 0;">
       Konfiguration: <code>{appInfo.config_dir}</code><br />
       Preisdatei: <code>{appInfo.prices_file}</code><br />
+      Google Drive (optional): <code>{appInfo.credentials_file}</code><br />
       SQLite-Datenbank: <code>{appInfo.db_file}</code>
     </p>
   </div>

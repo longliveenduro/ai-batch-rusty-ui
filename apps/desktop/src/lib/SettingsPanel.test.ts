@@ -23,7 +23,7 @@ describe('SettingsPanel', () => {
       onImportLegacy: vi.fn(),
     });
 
-    const table = screen.getByRole('table');
+    const table = screen.getAllByRole('table')[0];
     expect(within(table).getAllByText('keyring')).toHaveLength(2);
     expect(within(table).getByText('fehlt')).toBeInTheDocument();
 

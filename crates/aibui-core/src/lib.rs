@@ -8,6 +8,7 @@
 //! GTK-/WebKit-Abhängigkeiten).
 
 pub mod artifacts;
+pub mod drive;
 pub mod error;
 pub mod export;
 pub mod file_cache;
@@ -30,6 +31,26 @@ pub mod talk;
 pub use artifacts::{
     ArtifactKind, ArtifactStore, MAX_ARTIFACT_PATH_PART, MAX_PREVIEW_BYTES, artifact_extension,
     artifact_kind, artifact_mime_type, safe_part, write_file_atomic,
+};
+pub use drive::api::{
+    DEFAULT_DRIVE_API_BASE_URL, DRIVE_LIST_PAGE_SIZE, DriveFileItem, DriveItemKind,
+    MAX_DRIVE_DOWNLOAD_BYTES, MIME_GOOGLE_DOC, MIME_GOOGLE_DRAWING, MIME_GOOGLE_SHEETS,
+    MIME_GOOGLE_SLIDES, MIME_PDF, build_list_query, classify_drive_mime, ensure_pdf_extension,
+    is_exportable_google_mime, parse_drive_id,
+};
+pub use drive::credentials::{
+    CREDENTIALS_SETUP_HINT, DEFAULT_GOOGLE_AUTH_URI, DEFAULT_GOOGLE_TOKEN_URI,
+    DRIVE_READONLY_SCOPE, DriveClientCredentials, StoredDriveToken, install_credentials_bytes,
+    load_credentials_file, missing_credentials_message, parse_credentials_json,
+};
+pub use drive::oauth::{
+    PkcePair, await_loopback_callback, build_authorization_url, encode_form_body,
+    exchange_authorization_code, generate_state, parse_query_params, percent_decode,
+    percent_encode, s256_challenge,
+};
+pub use drive::{
+    BrowserOpener, DEFAULT_OAUTH_TIMEOUT, DriveConfig, DriveImportBatchResult, DriveImportResult,
+    DriveService, DriveStatus, XdgBrowserOpener,
 };
 pub use error::CoreError;
 pub use export::{export_filename, job_markdown};
@@ -106,7 +127,10 @@ pub use records::{
     FinishNotice, JobEntry, JobRow, JobStatus, RowFile, TokenUsage, finish_notice, keyed_prompts,
     ordered_prompts, prompt_key, prompt_key_number, sort_rows,
 };
-pub use secrets::{InMemorySecretStore, KeySource, KeyStatus, SecretStore, SystemSecretStore};
+pub use secrets::{
+    DRIVE_OAUTH_KEYRING_ACCOUNT, InMemorySecretStore, KeySource, KeyStatus, SecretStore,
+    SystemSecretStore,
+};
 pub use storage::{AppPaths, ImportReport, JobStore, job_matches_query};
 pub use talk::{
     TALK_BEGIN, TALK_END, TALK_INTRO, TALK_NEW, conversation_text, history_turns, split_prompts,

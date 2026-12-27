@@ -1593,4 +1593,77 @@ describe('App – Live-Chat (Tab-Sync, Streaming, Abbruch & Batch-Übergabe)', (
       await screen.findByText(/umsatz\.xlsx.*ohne Code-Ausführung nicht an/),
     ).toBeInTheDocument();
   });
+
+  it('prüft per Google Drive importierte Dateien in „Neue Anfrage“ und „Live-Chat“ mit derselben Validierung', async () => {
+    const user = userEvent.setup();
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ claude: true, gemini: true }),
+      onInvoke(cmd, args) {
+        if (cmd === 'drive_status') {
+          return {
+            credentials_configured: true,
+            credentials_path: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
+            credentials_error: null,
+            connected: true,
+            token_expired: false,
+          };
+        }
+        if (cmd === 'drive_list_files') {
+          return [
+            {
+              id: '1DriveBadZip12',
+              name: 'archiv.zip',
+              mime_type: 'application/zip',
+              kind: 'other',
+              modified_time: null,
+              size: 10,
+              will_export_as_pdf: false,
+            },
+          ];
+        }
+        if (cmd === 'drive_import_files') {
+          return {
+            imported: [
+              {
+                file_id: '1DriveBadZip12',
+                name: 'archiv.zip',
+                local_path: '/tmp/drive-imports/1DriveBadZip12/archiv.zip',
+                mime_type: 'application/zip',
+                exported_as_pdf: false,
+                size: 10,
+              },
+            ],
+            errors: [],
+          };
+        }
+        if (cmd === 'validate_files') {
+          const filenames = (args?.filenames as string[]) ?? [];
+          return filenames.includes('archiv.zip')
+            ? ['„archiv.zip“: Der Dateityp .zip wird nicht unterstützt.']
+            : [];
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Aus Google Drive…' }));
+    await user.click(await screen.findByRole('checkbox', { name: /archiv\.zip/ }));
+    await user.click(screen.getByRole('button', { name: 'Auswahl hinzufügen (1)' }));
+    expect(
+      await screen.findByText('„archiv.zip“: Der Dateityp .zip wird nicht unterstützt.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Batch starten' })).toBeDisabled();
+
+    // Live-Chat nutzt denselben FilePicker und dieselbe Validierung
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
+    expect(
+      await screen.findByText('„archiv.zip“: Der Dateityp .zip wird nicht unterstützt.'),
+    ).toBeInTheDocument();
+    expect(tauri.calls).toContainEqual({
+      cmd: 'validate_files',
+      args: { provider: 'gemini', filenames: ['archiv.zip'], codeExecution: false },
+    });
+  });
 });
