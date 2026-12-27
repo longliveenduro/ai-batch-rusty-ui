@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DrivePicker from './DrivePicker.svelte';
   import { pickFiles } from './api';
   import { basenameOf } from './status';
 
@@ -17,6 +18,7 @@
   } = $props();
 
   let dialogError = $state('');
+  let driveOpen = $state(false);
 
   async function onPick() {
     dialogError = '';
@@ -29,6 +31,11 @@
     }
   }
 
+  function onDriveImported(paths: string[]) {
+    if (paths.length === 0) return;
+    onChange([...new Set([...files, ...paths])]);
+  }
+
   function onRemove(path: string) {
     onChange(files.filter((item) => item !== path));
   }
@@ -38,6 +45,9 @@
   <div class="attachment-toolbar">
     <div class="attachment-controls">
       <button type="button" class="btn btn-compact" onclick={onPick}>Dateien auswählen…</button>
+      <button type="button" class="btn btn-compact" onclick={() => (driveOpen = !driveOpen)}>
+        {driveOpen ? 'Google Drive ausblenden' : 'Aus Google Drive…'}
+      </button>
       {#if files.length > 0}
         <button type="button" class="btn btn-compact btn-ghost" onclick={() => onChange([])}>
           Alle entfernen
@@ -51,10 +61,12 @@
         <span class="muted">Keine Datei angehängt</span>
       {/if}
     </div>
-    <span class="attachment-hint muted" title="Google Drive Integration geplant für M5.">
-      {filesHint} · Drive (M5)
-    </span>
+    <span class="attachment-hint muted">{filesHint}</span>
   </div>
+
+  {#if driveOpen}
+    <DrivePicker onImported={onDriveImported} onClose={() => (driveOpen = false)} />
+  {/if}
 
   {#if files.length > 0}
     <ul class="file-chips">

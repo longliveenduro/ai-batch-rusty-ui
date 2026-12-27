@@ -1522,3 +1522,93 @@ details[open] > summary .details-title::before {
 .chat-composer-actions {
   flex-shrink: 0;
 }
+
+.drive-panel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drive-panel-header,
+.drive-panel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.drive-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.drive-search-row input[type='text'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 13px;
+  outline: none;
+}
+
+.drive-search-row input[type='text']:focus {
+  border-color: var(--accent);
+}
+
+.drive-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+
+.drive-file-row + .drive-file-row {
+  border-top: 1px solid rgba(44, 50, 68, 0.7);
+}
+
+.drive-file-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.drive-file-label:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.drive-file-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.drive-file-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drive-file-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

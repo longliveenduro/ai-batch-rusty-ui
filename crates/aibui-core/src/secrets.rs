@@ -15,6 +15,9 @@ use crate::provider::Provider;
 
 const KEYRING_SERVICE: &str = "ai-batch-rusty-ui";
 
+/// Schlüsselname im Ubuntu-Schlüsselbund für das Google-Drive-OAuth-Token (JSON).
+pub const DRIVE_OAUTH_KEYRING_ACCOUNT: &str = "google-drive-oauth-token";
+
 /// Lazily initialisierte Secret-Service-Verbindung (ohne Lock während D-Bus-I/O
 /// und ohne dauerhaftes Cachen von Verbindungsfehlern, z. B. in Headless-CI).
 static SECRET_SERVICE_STORE: Mutex<Option<Arc<SecretServiceStore>>> = Mutex::new(None);
@@ -44,6 +47,23 @@ pub trait SecretStore: Send + Sync {
     fn set_api_key(&self, provider: Provider, value: &str) -> Result<(), CoreError>;
     fn delete_api_key(&self, provider: Provider) -> Result<(), CoreError>;
 
+    /// Liest ein benanntes Geheimnis (z. B. OAuth-Token für Google Drive) aus dem Speicher.
+    fn get_named_secret(&self, _account: &str) -> Result<Option<String>, CoreError> {
+        Ok(None)
+    }
+
+    /// Speichert ein benanntes Geheimnis sicher im Speicher.
+    fn set_named_secret(&self, _account: &str, _value: &str) -> Result<(), CoreError> {
+        Err(CoreError::Secret(
+            "Benannte Geheimnisse werden von diesem Speicher nicht unterstützt.".to_string(),
+        ))
+    }
+
+    /// Entfernt ein benanntes Geheimnis idempotent aus dem Speicher.
+    fn delete_named_secret(&self, _account: &str) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     fn key_status(&self, provider: Provider) -> KeyStatus {
         let found = self.get_api_key(provider).ok().flatten();
         KeyStatus {
@@ -60,12 +80,12 @@ fn non_empty_secret(value: String) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
-fn validate_api_key(value: &str) -> Result<&str, CoreError> {
+fn validate_secret_value<'a>(value: &'a str, label: &str) -> Result<&'a str, CoreError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(CoreError::Validation(
-            "API-Key darf nicht leer sein.".to_string(),
-        ));
+        return Err(CoreError::Validation(format!(
+            "{label} darf nicht leer sein."
+        )));
     }
     Ok(trimmed)
 }
@@ -116,20 +136,45 @@ fn read_env_api_key(provider: Provider) -> Option<String> {
         .and_then(non_empty_secret)
 }
 
+fn write_named_keyring_password(
+    store: &dyn CredentialStoreApi,
+    service: &str,
+    account: &str,
+    label: &str,
+    value: &str,
+) -> Result<(), CoreError> {
+    let trimmed = validate_secret_value(value, label)?;
+    let entry = entry_in_store(store, service, account)?;
+    entry.set_password(trimmed).map_err(|err| {
+        CoreError::Secret(format!(
+            "{label} konnte nicht im Schlüsselbund gespeichert werden: {err}"
+        ))
+    })
+}
+
+fn delete_named_keyring_password(
+    store: &dyn CredentialStoreApi,
+    service: &str,
+    account: &str,
+    label: &str,
+) -> Result<(), CoreError> {
+    let entry = entry_in_store(store, service, account)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        Err(err) => Err(CoreError::Secret(format!(
+            "{label} konnte nicht entfernt werden: {err}"
+        ))),
+    }
+}
+
 fn write_keyring_password(
     store: &dyn CredentialStoreApi,
     service: &str,
     provider: Provider,
     value: &str,
 ) -> Result<(), CoreError> {
-    let trimmed = validate_api_key(value)?;
-    let entry = entry_in_store(store, service, provider.keyring_account())?;
-    entry.set_password(trimmed).map_err(|err| {
-        CoreError::Secret(format!(
-            "API-Key für {} konnte nicht im Schlüsselbund gespeichert werden: {err}",
-            provider.display_name()
-        ))
-    })
+    let label = format!("API-Key für {}", provider.display_name());
+    write_named_keyring_password(store, service, provider.keyring_account(), &label, value)
 }
 
 fn delete_keyring_password(
@@ -137,14 +182,8 @@ fn delete_keyring_password(
     service: &str,
     provider: Provider,
 ) -> Result<(), CoreError> {
-    let entry = entry_in_store(store, service, provider.keyring_account())?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-        Err(err) => Err(CoreError::Secret(format!(
-            "API-Key für {} konnte nicht entfernt werden: {err}",
-            provider.display_name()
-        ))),
-    }
+    let label = format!("API-Key für {}", provider.display_name());
+    delete_named_keyring_password(store, service, provider.keyring_account(), &label)
 }
 
 /// Produktiver Speicher: Ubuntu Secret Service (`keyring-core` + `zbus-secret-service-keyring-store`)
@@ -165,7 +204,7 @@ impl SecretStore for SystemSecretStore {
     }
 
     fn set_api_key(&self, provider: Provider, value: &str) -> Result<(), CoreError> {
-        let trimmed = validate_api_key(value)?;
+        let trimmed = validate_secret_value(value, "API-Key")?;
         let store = shared_secret_service_store()?;
         write_keyring_password(store.as_ref(), KEYRING_SERVICE, provider, trimmed)
     }
@@ -174,12 +213,36 @@ impl SecretStore for SystemSecretStore {
         let store = shared_secret_service_store()?;
         delete_keyring_password(store.as_ref(), KEYRING_SERVICE, provider)
     }
+
+    fn get_named_secret(&self, account: &str) -> Result<Option<String>, CoreError> {
+        Ok(shared_secret_service_store()
+            .ok()
+            .and_then(|store| read_keyring_password(store.as_ref(), KEYRING_SERVICE, account)))
+    }
+
+    fn set_named_secret(&self, account: &str, value: &str) -> Result<(), CoreError> {
+        let trimmed = validate_secret_value(value, "Geheimnis")?;
+        let store = shared_secret_service_store()?;
+        write_named_keyring_password(
+            store.as_ref(),
+            KEYRING_SERVICE,
+            account,
+            "Geheimnis",
+            trimmed,
+        )
+    }
+
+    fn delete_named_secret(&self, account: &str) -> Result<(), CoreError> {
+        let store = shared_secret_service_store()?;
+        delete_named_keyring_password(store.as_ref(), KEYRING_SERVICE, account, "Geheimnis")
+    }
 }
 
 /// Flüchtiger In-Memory-Speicher für Offline-Unit-Tests.
 #[derive(Debug, Default)]
 pub struct InMemorySecretStore {
     keys: Mutex<BTreeMap<Provider, String>>,
+    named: Mutex<BTreeMap<String, String>>,
     env_fallback: BTreeMap<Provider, String>,
 }
 
@@ -187,6 +250,7 @@ impl InMemorySecretStore {
     pub fn with_env_fallback(env_fallback: BTreeMap<Provider, String>) -> Self {
         Self {
             keys: Mutex::new(BTreeMap::new()),
+            named: Mutex::new(BTreeMap::new()),
             env_fallback,
         }
     }
@@ -210,7 +274,7 @@ impl SecretStore for InMemorySecretStore {
     }
 
     fn set_api_key(&self, provider: Provider, value: &str) -> Result<(), CoreError> {
-        let trimmed = validate_api_key(value)?;
+        let trimmed = validate_secret_value(value, "API-Key")?;
         let mut guard = self
             .keys
             .lock()
@@ -225,6 +289,33 @@ impl SecretStore for InMemorySecretStore {
             .lock()
             .map_err(|_| CoreError::Secret("Interner Sperrfehler.".to_string()))?;
         guard.remove(&provider);
+        Ok(())
+    }
+
+    fn get_named_secret(&self, account: &str) -> Result<Option<String>, CoreError> {
+        let guard = self
+            .named
+            .lock()
+            .map_err(|_| CoreError::Secret("Interner Sperrfehler.".to_string()))?;
+        Ok(guard.get(account).cloned())
+    }
+
+    fn set_named_secret(&self, account: &str, value: &str) -> Result<(), CoreError> {
+        let trimmed = validate_secret_value(value, "Geheimnis")?;
+        let mut guard = self
+            .named
+            .lock()
+            .map_err(|_| CoreError::Secret("Interner Sperrfehler.".to_string()))?;
+        guard.insert(account.to_string(), trimmed.to_string());
+        Ok(())
+    }
+
+    fn delete_named_secret(&self, account: &str) -> Result<(), CoreError> {
+        let mut guard = self
+            .named
+            .lock()
+            .map_err(|_| CoreError::Secret("Interner Sperrfehler.".to_string()))?;
+        guard.remove(account);
         Ok(())
     }
 }
@@ -359,10 +450,71 @@ mod tests {
     }
 
     #[test]
+    fn named_secret_roundtrip_in_memory_and_mock_keyring() {
+        let mem = InMemorySecretStore::default();
+        assert_eq!(
+            mem.get_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT).unwrap(),
+            None
+        );
+        assert!(
+            mem.set_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT, "   ")
+                .is_err()
+        );
+        mem.set_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT, "  {\"ok\":true}  ")
+            .unwrap();
+        assert_eq!(
+            mem.get_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT).unwrap(),
+            Some("{\"ok\":true}".to_string())
+        );
+        mem.delete_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT)
+            .unwrap();
+        assert_eq!(
+            mem.get_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT).unwrap(),
+            None
+        );
+
+        let store = keyring_core::mock::Store::new().unwrap();
+        write_named_keyring_password(
+            store.as_ref(),
+            KEYRING_SERVICE,
+            DRIVE_OAUTH_KEYRING_ACCOUNT,
+            "Google-Drive-Token",
+            "  tok-123  ",
+        )
+        .unwrap();
+        assert_eq!(
+            read_keyring_password(store.as_ref(), KEYRING_SERVICE, DRIVE_OAUTH_KEYRING_ACCOUNT),
+            Some("tok-123".to_string())
+        );
+        delete_named_keyring_password(
+            store.as_ref(),
+            KEYRING_SERVICE,
+            DRIVE_OAUTH_KEYRING_ACCOUNT,
+            "Google-Drive-Token",
+        )
+        .unwrap();
+        assert_eq!(
+            read_keyring_password(store.as_ref(), KEYRING_SERVICE, DRIVE_OAUTH_KEYRING_ACCOUNT),
+            None
+        );
+        delete_named_keyring_password(
+            store.as_ref(),
+            KEYRING_SERVICE,
+            DRIVE_OAUTH_KEYRING_ACCOUNT,
+            "Google-Drive-Token",
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn system_secret_store_rejects_empty_key_without_accessing_keyring() {
         let store = SystemSecretStore;
         let err = store.set_api_key(Provider::OpenAi, "   ").unwrap_err();
         assert!(matches!(err, CoreError::Validation(_)));
+        let named_err = store
+            .set_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT, "   ")
+            .unwrap_err();
+        assert!(matches!(named_err, CoreError::Validation(_)));
     }
 
     #[test]

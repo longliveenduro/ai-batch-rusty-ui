@@ -12,15 +12,16 @@ use std::time::{Duration, Instant};
 use aibui_core::{
     AppPaths, ArtifactKind, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult,
     BatchProvider, BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
+    DriveFileItem, DriveImportBatchResult, DriveImportResult, DriveItemKind, DriveStatus,
     ExecutionMode, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
     LabelChoice, LiveChatEvent, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest,
-    LiveChatRunner, LiveChatSeed, LiveChatStreamEvent, PriceBook, Provider, ProviderFactory,
-    RetryLiveChatRequest, ReusedInputs, RowFile, SendLiveChatRequest, StartJobRequest,
-    StartedLiveChatTurn, SystemSecretStore, TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile,
-    choose_label,
+    LiveChatRunner, LiveChatSeed, LiveChatStreamEvent, MIME_PDF, PriceBook, Provider,
+    ProviderFactory, RetryLiveChatRequest, ReusedInputs, RowFile, SendLiveChatRequest,
+    StartJobRequest, StartedLiveChatTurn, SystemSecretStore, TALK_BEGIN, TALK_NEW, TokenUsage,
+    UploadedFile, choose_label,
 };
 use aibui_desktop_lib::{
-    AppState, ArtifactPreviewDto, JOB_EVENT_NAME, LIVE_CHAT_EVENT_NAME, SystemOpener,
+    AppState, ArtifactPreviewDto, DriveBackend, JOB_EVENT_NAME, LIVE_CHAT_EVENT_NAME, SystemOpener,
     TauriEventSink, TauriLiveChatEventSink, register_commands,
 };
 use async_trait::async_trait;
@@ -339,6 +340,60 @@ impl LiveChatProviderFactory for FakeLiveFactory {
     }
 }
 
+struct FakeDriveState {
+    status: DriveStatus,
+    files: Vec<DriveFileItem>,
+    import_result: DriveImportBatchResult,
+    fail_list: Option<String>,
+}
+
+struct FakeDriveBackend {
+    state: Arc<Mutex<FakeDriveState>>,
+}
+
+#[async_trait]
+impl DriveBackend for FakeDriveBackend {
+    async fn status(&self) -> DriveStatus {
+        self.state.lock().unwrap().status.clone()
+    }
+
+    async fn install_credentials(&self, _source_path: PathBuf) -> Result<DriveStatus, String> {
+        let mut guard = self.state.lock().unwrap();
+        guard.status.credentials_configured = true;
+        guard.status.credentials_error = None;
+        Ok(guard.status.clone())
+    }
+
+    async fn connect(&self) -> Result<DriveStatus, String> {
+        let mut guard = self.state.lock().unwrap();
+        if !guard.status.credentials_configured {
+            return Err("credentials.json fehlt.".to_string());
+        }
+        guard.status.connected = true;
+        guard.status.token_expired = false;
+        Ok(guard.status.clone())
+    }
+
+    async fn disconnect(&self) -> Result<DriveStatus, String> {
+        let mut guard = self.state.lock().unwrap();
+        guard.status.connected = false;
+        guard.status.token_expired = false;
+        Ok(guard.status.clone())
+    }
+
+    async fn list_files(&self, _search: Option<String>) -> Result<Vec<DriveFileItem>, String> {
+        let guard = self.state.lock().unwrap();
+        if let Some(ref msg) = guard.fail_list {
+            return Err(msg.clone());
+        }
+        Ok(guard.files.clone())
+    }
+
+    async fn import_files(&self, _refs: Vec<String>) -> Result<DriveImportBatchResult, String> {
+        Ok(self.state.lock().unwrap().import_result.clone())
+    }
+}
+
 struct Harness {
     _tmp: TempDir,
     _app: App<MockRuntime>,
@@ -352,19 +407,11 @@ struct Harness {
     live_state: Arc<Mutex<FakeLiveState>>,
     live_factory: Arc<FakeLiveFactory>,
     live_events: Arc<Mutex<Vec<LiveChatEvent>>>,
+    drive_state: Arc<Mutex<FakeDriveState>>,
 }
 
 fn make_test_paths(root: &Path) -> AppPaths {
-    let config_dir = root.join("conf");
-    let data_dir = root.join("data");
-    AppPaths {
-        prices_file: config_dir.join("prices.toml"),
-        db_file: data_dir.join("ai-batch-rusty-ui.sqlite"),
-        artifacts_dir: data_dir.join("artifacts"),
-        logs_dir: data_dir.join("logs"),
-        config_dir,
-        data_dir,
-    }
+    AppPaths::from_dirs(root.join("conf"), root.join("data"))
 }
 
 impl FakeLiveState {
@@ -380,6 +427,40 @@ impl FakeLiveState {
             download_calls: 0,
         }
     }
+}
+
+impl FakeDriveState {
+    fn new(paths: &AppPaths) -> Self {
+        Self {
+            status: DriveStatus {
+                credentials_configured: false,
+                credentials_path: paths.credentials_file.display().to_string(),
+                credentials_error: None,
+                connected: false,
+                token_expired: false,
+            },
+            files: Vec::new(),
+            import_result: DriveImportBatchResult::default(),
+            fail_list: None,
+        }
+    }
+}
+
+fn attach_event_listeners(
+    app: &App<MockRuntime>,
+    events: Arc<Mutex<Vec<JobEvent>>>,
+    live_events: Arc<Mutex<Vec<LiveChatEvent>>>,
+) {
+    app.listen(JOB_EVENT_NAME, move |event| {
+        if let Ok(parsed) = serde_json::from_str::<JobEvent>(event.payload()) {
+            events.lock().unwrap().push(parsed);
+        }
+    });
+    app.listen(LIVE_CHAT_EVENT_NAME, move |event| {
+        if let Ok(parsed) = serde_json::from_str::<LiveChatEvent>(event.payload()) {
+            live_events.lock().unwrap().push(parsed);
+        }
+    });
 }
 
 impl Harness {
@@ -416,6 +497,10 @@ impl Harness {
             fail_with: Mutex::new(None),
         });
         let live_events = Arc::new(Mutex::new(Vec::new()));
+        let drive_state = Arc::new(Mutex::new(FakeDriveState::new(&paths)));
+        let drive_backend: Arc<dyn DriveBackend> = Arc::new(FakeDriveBackend {
+            state: Arc::clone(&drive_state),
+        });
 
         let app_state = AppState {
             paths,
@@ -424,13 +509,6 @@ impl Harness {
             prices: PriceBook::built_in(),
             opener,
         };
-
-        let store_for_setup = Arc::clone(&store);
-        let factory_for_setup = Arc::clone(&factory);
-        let artifacts_for_setup = artifacts.clone();
-        let events_for_listener = Arc::clone(&events);
-        let live_events_for_listener = Arc::clone(&live_events);
-
         let app = register_commands(mock_builder().manage(app_state))
             .build(mock_context(noop_assets()))
             .expect("Mock-Tauri-App erstellen");
@@ -438,33 +516,28 @@ impl Harness {
         let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
         let live_sink = Arc::new(TauriLiveChatEventSink::new(app.handle().clone()));
         let runner = Arc::new(JobRunner::new(
-            Arc::clone(&store_for_setup),
-            factory_for_setup,
+            Arc::clone(&store),
+            Arc::clone(&factory) as Arc<dyn ProviderFactory>,
             Arc::clone(&sink) as Arc<dyn aibui_core::JobEventSink>,
-            artifacts_for_setup.clone(),
+            artifacts.clone(),
         ));
         let live_runner = Arc::new(LiveChatRunner::new(
-            store_for_setup,
+            Arc::clone(&store),
             Arc::clone(&live_factory) as Arc<dyn LiveChatProviderFactory>,
             sink,
             live_sink,
-            artifacts_for_setup,
+            artifacts.clone(),
         ));
         assert!(app.manage(runner), "JobRunner sollte verwaltet werden");
         assert!(
             app.manage(live_runner),
             "LiveChatRunner sollte verwaltet werden"
         );
-        app.listen(JOB_EVENT_NAME, move |event| {
-            if let Ok(parsed) = serde_json::from_str::<JobEvent>(event.payload()) {
-                events_for_listener.lock().unwrap().push(parsed);
-            }
-        });
-        app.listen(LIVE_CHAT_EVENT_NAME, move |event| {
-            if let Ok(parsed) = serde_json::from_str::<LiveChatEvent>(event.payload()) {
-                live_events_for_listener.lock().unwrap().push(parsed);
-            }
-        });
+        assert!(
+            app.manage(drive_backend),
+            "DriveBackend sollte verwaltet werden"
+        );
+        attach_event_listeners(&app, Arc::clone(&events), Arc::clone(&live_events));
 
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
@@ -483,6 +556,7 @@ impl Harness {
             live_state,
             live_factory,
             live_events,
+            drive_state,
         }
     }
 
@@ -2447,4 +2521,76 @@ fn validate_files_ipc_respects_claude_code_execution_flag() {
     assert_eq!(enabled.len(), 2);
     assert!(enabled[0].contains("alt.doc"));
     assert!(enabled[1].contains("alt.odt"));
+}
+
+#[test]
+fn drive_ipc_commands_lifecycle_and_import_into_start_pipeline() {
+    let h = Harness::new();
+
+    // Ohne credentials.json bleibt drive_connect gesperrt, Rest der App nutzbar
+    let initial: DriveStatus = h.invoke("drive_status", json!({})).unwrap();
+    assert!(!initial.credentials_configured);
+    assert!(h.invoke::<DriveStatus>("drive_connect", json!({})).is_err());
+
+    // credentials.json installieren -> verbinden -> Liste -> Import -> Disconnect
+    let installed: DriveStatus = h
+        .invoke(
+            "drive_install_credentials",
+            json!({ "sourcePath": "/tmp/credentials.json" }),
+        )
+        .unwrap();
+    assert!(installed.credentials_configured);
+    assert!(
+        h.invoke::<DriveStatus>("drive_install_credentials", json!({ "sourcePath": "   " }))
+            .is_err()
+    );
+
+    let connected: DriveStatus = h.invoke("drive_connect", json!({})).unwrap();
+    assert!(connected.connected);
+
+    let imported_pdf = h._tmp.path().join("drive-report.pdf");
+    fs::write(&imported_pdf, b"%PDF-1.7").unwrap();
+    {
+        let mut guard = h.drive_state.lock().unwrap();
+        guard.files.push(DriveFileItem {
+            id: "1DriveTestId1234".to_string(),
+            name: "Drive-Bericht.pdf".to_string(),
+            mime_type: MIME_PDF.to_string(),
+            kind: DriveItemKind::Pdf,
+            modified_time: Some("2026-12-27T10:00:00Z".to_string()),
+            size: Some(8),
+            will_export_as_pdf: false,
+        });
+        guard.import_result = DriveImportBatchResult {
+            imported: vec![DriveImportResult {
+                file_id: "1DriveTestId1234".to_string(),
+                name: "drive-report.pdf".to_string(),
+                local_path: imported_pdf.display().to_string(),
+                mime_type: MIME_PDF.to_string(),
+                exported_as_pdf: false,
+                size: 8,
+            }],
+            errors: Vec::new(),
+        };
+    }
+
+    let list: Vec<DriveFileItem> = h
+        .invoke("drive_list_files", json!({ "search": null }))
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    let batch: DriveImportBatchResult = h
+        .invoke(
+            "drive_import_files",
+            json!({ "refs": ["1DriveTestId1234"] }),
+        )
+        .unwrap();
+    assert_eq!(batch.imported.len(), 1);
+
+    let mut req = base_start_request();
+    req.file_paths = vec![batch.imported[0].local_path.clone()];
+    let placeholder: String = h.invoke("start_job", json!({ "request": req })).unwrap();
+    assert!(placeholder.starts_with("lokal/"));
+
+    let disconnected: DriveStatus = h.invoke("drive_disconnect", json!({})).unwrap();
+    assert!(!disconnected.connected);
 }

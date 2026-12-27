@@ -12,6 +12,7 @@ export interface AppInfo {
   config_dir: string;
   data_dir: string;
   prices_file: string;
+  credentials_file: string;
   db_file: string;
   prices_as_of: string;
   efforts_as_of: string;
@@ -268,7 +269,7 @@ export interface ImportReport {
   total: number;
 }
 
-function isTauriRuntime(): boolean {
+export function isTauriRuntime(): boolean {
   return (
     typeof window !== 'undefined' &&
     '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>)
@@ -449,6 +450,7 @@ export async function getAppInfo(): Promise<AppInfo> {
     config_dir: '~/.config/ai-batch-rusty-ui',
     data_dir: '~/.local/share/ai-batch-rusty-ui',
     prices_file: '~/.config/ai-batch-rusty-ui/prices.toml',
+    credentials_file: '~/.config/ai-batch-rusty-ui/credentials.json',
     db_file: '~/.local/share/ai-batch-rusty-ui/ai-batch-rusty-ui.sqlite',
     prices_as_of: '18.12.2026',
     efforts_as_of: '18.12.2026',

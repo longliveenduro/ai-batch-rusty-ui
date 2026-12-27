@@ -50,6 +50,7 @@ export function defaultAppInfo(): AppInfo {
     config_dir: '/home/test/.config/ai-batch-rusty-ui',
     data_dir: '/home/test/.local/share/ai-batch-rusty-ui',
     prices_file: '/home/test/.config/ai-batch-rusty-ui/prices.toml',
+    credentials_file: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
     db_file: '/home/test/.local/share/ai-batch-rusty-ui/ai-batch-rusty-ui.sqlite',
     prices_as_of: '18.12.2026',
     efforts_as_of: '18.12.2026',
@@ -250,6 +251,16 @@ export function makeReusedInputs(overrides: Partial<ReusedInputs> = {}): ReusedI
   };
 }
 
+export function defaultDriveStatus() {
+  return {
+    credentials_configured: false,
+    credentials_path: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
+    credentials_error: null,
+    connected: false,
+    token_expired: false,
+  };
+}
+
 export interface SetupTauriOptions {
   tauriRuntime?: boolean;
   appInfo?: AppInfo;
@@ -322,6 +333,8 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
         return [];
       case 'list_jobs':
         return [...jobs];
+      case 'drive_status':
+        return defaultDriveStatus();
       default:
         throw new Error(`Unerwarteter Tauri-Command im Test: ${cmd}`);
     }

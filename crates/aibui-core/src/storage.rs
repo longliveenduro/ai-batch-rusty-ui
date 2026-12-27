@@ -97,8 +97,10 @@ pub struct AppPaths {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
     pub prices_file: PathBuf,
+    pub credentials_file: PathBuf,
     pub db_file: PathBuf,
     pub artifacts_dir: PathBuf,
+    pub drive_imports_dir: PathBuf,
     pub logs_dir: PathBuf,
 }
 
@@ -130,15 +132,19 @@ impl AppPaths {
 
     pub fn from_dirs(config_dir: PathBuf, data_dir: PathBuf) -> Self {
         let prices_file = config_dir.join("prices.toml");
+        let credentials_file = config_dir.join("credentials.json");
         let db_file = data_dir.join("ai-batch-rusty-ui.sqlite");
         let artifacts_dir = data_dir.join("artifacts");
+        let drive_imports_dir = data_dir.join("drive-imports");
         let logs_dir = data_dir.join("logs");
         Self {
             config_dir,
             data_dir,
             prices_file,
+            credentials_file,
             db_file,
             artifacts_dir,
+            drive_imports_dir,
             logs_dir,
         }
     }
@@ -147,6 +153,7 @@ impl AppPaths {
         std::fs::create_dir_all(&self.config_dir)?;
         std::fs::create_dir_all(&self.data_dir)?;
         std::fs::create_dir_all(&self.artifacts_dir)?;
+        std::fs::create_dir_all(&self.drive_imports_dir)?;
         std::fs::create_dir_all(&self.logs_dir)?;
         Ok(())
     }

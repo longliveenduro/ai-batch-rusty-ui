@@ -72,6 +72,30 @@ fn secret_patterns() -> &'static [(Regex, &'static str)] {
                     .expect("gültiges OAuth-Token-Regex"),
                 "${1}***",
             ),
+            (
+                Regex::new(r"(^|[^A-Za-z0-9_])1//[0-9A-Za-z_\-]{20,}")
+                    .expect("gültiges Refresh-Token-Regex"),
+                "${1}***",
+            ),
+            (
+                Regex::new(r"(^|[^A-Za-z0-9_])GOCSPX-[0-9A-Za-z_\-]{12,}")
+                    .expect("gültiges OAuth-Client-Secret-Regex"),
+                "${1}***",
+            ),
+            (
+                Regex::new(
+                    r#"([?&](?:code|code_verifier|refresh_token|access_token|client_secret)=)([^&\s'"\r\n]+)"#,
+                )
+                .expect("gültiges OAuth-Query-Regex"),
+                "${1}***",
+            ),
+            (
+                Regex::new(
+                    r#"(?i)([\x22']?(?:access_token|refresh_token|client_secret|code_verifier|id_token)[\x22']?\s*[:=]\s*[\x22']?)([^\s,;'\x22&}]+)"#,
+                )
+                .expect("gültiges OAuth-Field-Regex"),
+                "${1}***",
+            ),
         ]
     })
 }
@@ -460,6 +484,53 @@ mod tests {
         assert!(masked.contains("?key=***&alt=json"));
         assert!(masked.contains("x-api-key: ***"));
         assert!(masked.contains("x-goog-api-key=***"));
+    }
+
+    #[test]
+    fn masks_oauth_secrets_and_preserves_harmless_oauth_parameters() {
+        let refresh = "1//0gABCDEF1234567890abcdefghijk";
+        let client_secret = "GOCSPX-TestSecretValue987654";
+        let code = "4/0AY0e-g7DummyAuthCode";
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let access = "ya29.a0ARrdaM_dummy_token_1234567890";
+        let id_tok = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig";
+        let input = format!(
+            "refresh={refresh} secret={client_secret} \
+             https://localhost:1234/?code={code}&state=xyz&access_type=offline&code_challenge_method=S256&response_type=code&error=access_denied&grant_type=authorization_code \
+             &code_verifier={verifier}&refresh_token=raw-ref&access_token=raw-acc&client_secret=raw-sec \
+             {{\"access_token\":\"{access}\",\"refresh_token\":\"alt-ref\",\"client_secret\":\"alt-sec\",\"code_verifier\":\"alt-ver\",\"id_token\":\"{id_tok}\"}}"
+        );
+
+        let masked = mask_secrets(&input);
+        for secret in [
+            refresh,
+            client_secret,
+            code,
+            verifier,
+            access,
+            id_tok,
+            "raw-ref",
+            "raw-acc",
+            "raw-sec",
+            "alt-ref",
+            "alt-sec",
+            "alt-ver",
+        ] {
+            assert!(!masked.contains(secret), "Secret nicht maskiert: {secret}");
+        }
+        for safe in [
+            "access_type=offline",
+            "code_challenge_method=S256",
+            "response_type=code",
+            "error=access_denied",
+            "grant_type=authorization_code",
+            "state=xyz",
+        ] {
+            assert!(
+                masked.contains(safe),
+                "Harmloser Parameter wurde verfälscht: {safe}"
+            );
+        }
     }
 
     #[test]
