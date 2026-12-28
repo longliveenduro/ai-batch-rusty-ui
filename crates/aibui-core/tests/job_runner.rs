@@ -1,14 +1,15 @@
 //! Offline-Integrationstests für `JobRunner`, `ProviderFactory`, Events und Übernahme.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use aibui_core::{
     ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult, BatchProvider,
-    BatchStartRequest, CoreError, ExecutionMode, JobEntry, JobEvent, JobEventSink, JobNamer,
-    JobRow, JobRunner, JobStatus, JobStore, LabelChoice, Provider, ProviderFactory,
-    StartJobRequest, TokenUsage, UploadedFile, choose_label, continue_conversation, reuse_inputs,
+    BatchStartRequest, CoreError, ExecutionMode, InMemorySecretStore, JobEntry, JobEvent,
+    JobEventSink, JobNamer, JobRow, JobRunner, JobStatus, JobStore, LabelChoice, Provider,
+    ProviderFactory, SecretStore, StartJobRequest, TokenUsage, UploadedFile, choose_label,
+    continue_conversation, reuse_inputs,
 };
 use async_trait::async_trait;
 use jiff::ZonedDateTime;
@@ -1445,4 +1446,353 @@ async fn cancel_job_transition_emits_single_cancelled_finished_event() {
             status: JobStatus::Cancelled,
         }]
     );
+}
+
+#[derive(Default)]
+struct SecretAwareLog {
+    create_calls: HashMap<Provider, usize>,
+    polled_keys: Vec<(Provider, String, String)>,
+}
+
+struct KeySnapshotProvider {
+    provider: Provider,
+    api_key: String,
+    log: Arc<Mutex<SecretAwareLog>>,
+}
+
+#[async_trait]
+impl BatchProvider for KeySnapshotProvider {
+    fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    async fn upload_file(
+        &self,
+        filename: &str,
+        _bytes: &[u8],
+        mime_type: &str,
+    ) -> Result<UploadedFile, CoreError> {
+        Ok(UploadedFile {
+            id: format!("files/{filename}"),
+            original_name: filename.to_string(),
+            mime_type: mime_type.to_string(),
+            sha256: "abc".to_string(),
+        })
+    }
+
+    async fn start_batch(&self, request: BatchStartRequest) -> Result<BatchJobHandle, CoreError> {
+        let prompts = request
+            .prompts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("prompt-{}", i + 1), p.clone()))
+            .collect();
+        Ok(BatchJobHandle::batch("batches/cache-start", prompts))
+    }
+
+    async fn poll_batch(&self, handle: &BatchJobHandle) -> Result<BatchPollResult, CoreError> {
+        self.log.lock().unwrap().polled_keys.push((
+            self.provider,
+            handle.job_name.clone(),
+            self.api_key.clone(),
+        ));
+        Ok(BatchPollResult {
+            status: JobStatus::Running,
+            provider_state: "JOB_STATE_RUNNING".to_string(),
+            rows: None,
+            error: None,
+            api_model: None,
+        })
+    }
+
+    async fn cancel_batch(&self, _handle: &BatchJobHandle) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+struct SecretAwareFactory {
+    secrets: Arc<InMemorySecretStore>,
+    log: Arc<Mutex<SecretAwareLog>>,
+    block_once: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl SecretAwareFactory {
+    fn new(secrets: Arc<InMemorySecretStore>, log: Arc<Mutex<SecretAwareLog>>) -> Self {
+        Self {
+            secrets,
+            log,
+            block_once: Mutex::new(None),
+        }
+    }
+
+    fn create_calls(&self, provider: Provider) -> usize {
+        self.log
+            .lock()
+            .unwrap()
+            .create_calls
+            .get(&provider)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+impl ProviderFactory for SecretAwareFactory {
+    fn create(&self, provider: Provider) -> Result<Arc<dyn BatchProvider>, CoreError> {
+        *self
+            .log
+            .lock()
+            .unwrap()
+            .create_calls
+            .entry(provider)
+            .or_insert(0) += 1;
+        let Some((key, _)) = self.secrets.get_api_key(provider)? else {
+            return Err(CoreError::Validation(format!(
+                "Kein API-Key für {} vorhanden.",
+                provider.display_name()
+            )));
+        };
+        if let Some((entered, release)) = self.block_once.lock().unwrap().take() {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+        Ok(Arc::new(KeySnapshotProvider {
+            provider,
+            api_key: key,
+            log: Arc::clone(&self.log),
+        }))
+    }
+}
+
+fn running_job(name: &str, provider: Provider) -> JobEntry {
+    JobEntry {
+        name: name.to_string(),
+        provider,
+        mode: ExecutionMode::Batch,
+        label: format!("Job {name}"),
+        model: "gemini-4-carbon".to_string(),
+        files: Vec::new(),
+        file_paths: Vec::new(),
+        prompts: BTreeMap::from([("prompt-1".to_string(), "Hi".to_string())]),
+        system: String::new(),
+        think: "Standard".to_string(),
+        max_out: 32_768,
+        cache: None,
+        code: Some(false),
+        interactions: None,
+        description: None,
+        created: "2026-12-28T23:00:00".to_string(),
+        status: JobStatus::Running,
+        provider_state: None,
+        api_model: None,
+        container_id: None,
+        error: None,
+        rows: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn reuses_cached_provider_clients_across_poll_cycles_and_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
+    let secrets = Arc::new(InMemorySecretStore::default());
+    secrets.set_api_key(Provider::Gemini, "gem-key").unwrap();
+    secrets.set_api_key(Provider::OpenAi, "oai-key").unwrap();
+    let log = Arc::new(Mutex::new(SecretAwareLog::default()));
+    let factory = Arc::new(SecretAwareFactory::new(
+        Arc::clone(&secrets),
+        Arc::clone(&log),
+    ));
+    let runner = Arc::new(JobRunner::new(
+        Arc::clone(&store),
+        Arc::clone(&factory) as Arc<dyn ProviderFactory>,
+        Arc::new(CollectingSink::default()),
+        ArtifactStore::new(dir.path()),
+    ));
+
+    {
+        let mut guard = store.lock().unwrap();
+        guard
+            .upsert_job(&running_job("batches/gem-1", Provider::Gemini))
+            .unwrap();
+        guard
+            .upsert_job(&running_job("batches/gem-2", Provider::Gemini))
+            .unwrap();
+        guard
+            .upsert_job(&running_job("batch_oai-1", Provider::OpenAi))
+            .unwrap();
+    }
+
+    runner.poll_running_jobs().await;
+    runner.poll_running_jobs().await;
+    runner.poll_job("batches/gem-1", false).await.unwrap();
+    runner.poll_job("batch_oai-1", true).await.unwrap();
+    assert_eq!(factory.create_calls(Provider::Gemini), 1);
+    assert_eq!(factory.create_calls(Provider::OpenAi), 1);
+
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+    runner.poll_running_jobs().await;
+    runner.cancel_job("batches/cache-start").await.unwrap();
+    assert_eq!(factory.create_calls(Provider::Gemini), 1);
+}
+
+#[tokio::test]
+async fn rebuilds_cached_provider_after_key_change_and_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
+    let secrets = Arc::new(InMemorySecretStore::default());
+    secrets.set_api_key(Provider::Gemini, "key-v1").unwrap();
+    let log = Arc::new(Mutex::new(SecretAwareLog::default()));
+    let factory = Arc::new(SecretAwareFactory::new(
+        Arc::clone(&secrets),
+        Arc::clone(&log),
+    ));
+    let sink = Arc::new(CollectingSink::default());
+    let runner = Arc::new(JobRunner::new(
+        Arc::clone(&store),
+        Arc::clone(&factory) as Arc<dyn ProviderFactory>,
+        Arc::clone(&sink) as Arc<dyn JobEventSink>,
+        ArtifactStore::new(dir.path()),
+    ));
+    store
+        .lock()
+        .unwrap()
+        .upsert_job(&running_job("batches/gem-1", Provider::Gemini))
+        .unwrap();
+
+    runner.poll_running_jobs().await;
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 1);
+
+    // Invalidierung eines anderen Anbieters lässt den Gemini-Cache unangetastet.
+    runner.invalidate_provider(Provider::OpenAi);
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 1);
+
+    // Key-Wechsel + Invalidierung baut genau einmal mit dem neuen Schlüssel neu.
+    secrets.set_api_key(Provider::Gemini, "key-v2").unwrap();
+    runner.invalidate_provider(Provider::Gemini);
+    runner.poll_running_jobs().await;
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 2);
+
+    let polled_keys: Vec<String> = log
+        .lock()
+        .unwrap()
+        .polled_keys
+        .iter()
+        .map(|(_, _, key)| key.clone())
+        .collect();
+    assert_eq!(
+        polled_keys,
+        vec!["key-v1", "key-v1", "key-v1", "key-v2", "key-v2"]
+    );
+
+    // Key-Löschung + Invalidierung verwirft den Client und pollt nicht mehr mit key-v2.
+    secrets.delete_api_key(Provider::Gemini).unwrap();
+    runner.invalidate_provider(Provider::Gemini);
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 3);
+    assert_eq!(log.lock().unwrap().polled_keys.len(), 5);
+    assert!(sink.events.lock().unwrap().iter().any(|e| matches!(
+        e,
+        JobEvent::PollError { name, message, .. }
+            if name == "batches/gem-1" && message.contains("Kein API-Key")
+    )));
+}
+
+#[tokio::test]
+async fn deduplicates_factory_errors_per_cycle_without_caching_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
+    let secrets = Arc::new(InMemorySecretStore::default());
+    let log = Arc::new(Mutex::new(SecretAwareLog::default()));
+    let factory = Arc::new(SecretAwareFactory::new(
+        Arc::clone(&secrets),
+        Arc::clone(&log),
+    ));
+    let sink = Arc::new(CollectingSink::default());
+    let runner = Arc::new(JobRunner::new(
+        Arc::clone(&store),
+        Arc::clone(&factory) as Arc<dyn ProviderFactory>,
+        Arc::clone(&sink) as Arc<dyn JobEventSink>,
+        ArtifactStore::new(dir.path()),
+    ));
+    {
+        let mut guard = store.lock().unwrap();
+        guard
+            .upsert_job(&running_job("batches/gem-1", Provider::Gemini))
+            .unwrap();
+        guard
+            .upsert_job(&running_job("batches/gem-2", Provider::Gemini))
+            .unwrap();
+    }
+
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 1);
+    assert_eq!(
+        count_events(&sink, |e| matches!(e, JobEvent::PollError { .. })),
+        2
+    );
+
+    // Ohne explizite Invalidierung wird nach einem Fehler im nächsten Zyklus neu versucht.
+    secrets.set_api_key(Provider::Gemini, "key-late").unwrap();
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 2);
+    assert_eq!(log.lock().unwrap().polled_keys.len(), 2);
+
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 2);
+    assert_eq!(log.lock().unwrap().polled_keys.len(), 4);
+}
+
+#[tokio::test]
+async fn does_not_cache_stale_client_when_invalidated_during_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(JobStore::open_in_memory().unwrap()));
+    let secrets = Arc::new(InMemorySecretStore::default());
+    secrets.set_api_key(Provider::Gemini, "key-v1").unwrap();
+    let log = Arc::new(Mutex::new(SecretAwareLog::default()));
+    let factory = Arc::new(SecretAwareFactory::new(
+        Arc::clone(&secrets),
+        Arc::clone(&log),
+    ));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *factory.block_once.lock().unwrap() = Some((entered_tx, release_rx));
+
+    let runner = Arc::new(JobRunner::new(
+        Arc::clone(&store),
+        Arc::clone(&factory) as Arc<dyn ProviderFactory>,
+        Arc::new(CollectingSink::default()),
+        ArtifactStore::new(dir.path()),
+    ));
+    store
+        .lock()
+        .unwrap()
+        .upsert_job(&running_job("batches/gem-1", Provider::Gemini))
+        .unwrap();
+
+    let runner_clone = Arc::clone(&runner);
+    let first_poll = tokio::spawn(async move { runner_clone.poll_running_jobs().await });
+
+    // Auf dem separaten OS-Thread-Channel warten, bis factory.create("key-v1") läuft.
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+        .await
+        .unwrap();
+    secrets.set_api_key(Provider::Gemini, "key-v2").unwrap();
+    runner.invalidate_provider(Provider::Gemini);
+    release_tx.send(()).unwrap();
+    first_poll.await.unwrap();
+
+    runner.poll_running_jobs().await;
+    assert_eq!(factory.create_calls(Provider::Gemini), 2);
+    let polled_keys: Vec<String> = log
+        .lock()
+        .unwrap()
+        .polled_keys
+        .iter()
+        .map(|(_, _, key)| key.clone())
+        .collect();
+    assert_eq!(polled_keys, vec!["key-v1", "key-v2"]);
 }
