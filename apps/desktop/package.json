@@ -23,7 +23,7 @@
     "dompurify": "^3.2.4",
     "highlight.js": "^11.11.1",
     "katex": "^0.19.1",
-    "marked": "^15.0.0",
+    "marked": "^18.4.2",
     "mermaid": "^12.4.1",
     "pdfjs-dist": "^6.5.438"
   },
