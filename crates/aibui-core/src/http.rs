@@ -225,7 +225,7 @@ pub fn build_http_client(config: &HttpClientConfig) -> Result<reqwest::Client, C
     if !config.ipv4_first_hosts.is_empty() {
         let resolver = Ipv4FirstResolver::new(config.ipv4_first_hosts.clone());
         builder = builder.dns_resolver(Arc::new(resolver));
-        tracing::info!(
+        tracing::debug!(
             hosts = %config.ipv4_first_hosts.join(", "),
             "HTTP-Client nutzt IPv4-first für Anbieter-Domains"
         );

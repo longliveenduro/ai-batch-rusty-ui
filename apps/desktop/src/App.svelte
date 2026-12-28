@@ -129,6 +129,7 @@
   // Live-Zustände aus Tauri-Events
   let jobProgress = $state<Record<string, string>>({});
   let pollErrors = $state<Record<string, PollErrorInfo>>({});
+  let lastPolledAt = $state<Record<string, number>>({});
 
   // Tab „Jobs & Ergebnisse“
   let searchQuery = $state('');
@@ -367,35 +368,40 @@
   async function handleRemovedEvent(name: string) {
     jobProgress = omitKeys(jobProgress, name);
     pollErrors = omitKeys(pollErrors, name);
+    lastPolledAt = omitKeys(lastPolledAt, name);
     if (lastSubmittedName === name) {
       clearSubmitNotice();
     }
     await refreshJobs();
   }
 
-  async function handleJobEvent(event: JobEvent) {
-    if (event.kind === 'progress') {
-      jobProgress = { ...jobProgress, [event.name]: event.step };
-      return;
-    }
-    if (event.kind === 'poll_error') {
+  type JobEventOf<K extends JobEvent['kind']> = Extract<JobEvent, { kind: K }>;
+  type JobEventHandlers = {
+    [K in JobEvent['kind']]: (event: JobEventOf<K>) => void | Promise<void>;
+  };
+
+  const jobEventHandlers: JobEventHandlers = {
+    progress: (e) => {
+      jobProgress = { ...jobProgress, [e.name]: e.step };
+    },
+    poll_error: (e) => {
       pollErrors = {
         ...pollErrors,
-        [event.name]: { errors: event.errors, gave_up: event.gave_up, message: event.message },
+        [e.name]: { errors: e.errors, gave_up: e.gave_up, message: e.message },
       };
-      return;
-    }
-    if (event.kind === 'label_chosen') {
-      handleLabelChosenEvent(event);
-      return;
-    }
-    if (event.kind === 'updated') {
-      await handleUpdatedEvent(event);
-      return;
-    }
-    if (event.kind === 'removed') {
-      await handleRemovedEvent(event.name);
-    }
+    },
+    polled: (e) => {
+      lastPolledAt = { ...lastPolledAt, [e.name]: Date.now() };
+      pollErrors = omitKeys(pollErrors, e.name);
+    },
+    label_chosen: handleLabelChosenEvent,
+    updated: handleUpdatedEvent,
+    removed: (e) => handleRemovedEvent(e.name),
+  };
+
+  async function handleJobEvent(event: JobEvent) {
+    const handler = jobEventHandlers[event.kind] as (event: JobEvent) => void | Promise<void>;
+    await handler(event);
   }
 
   function handleLiveChatEvent(event: LiveChatEvent) {
@@ -1056,6 +1062,7 @@
                 isDemo={isShowingDemo}
                 progressStep={jobProgress[selectedJob.name]}
                 pollError={pollErrors[selectedJob.name]}
+                lastCheckedAt={lastPolledAt[selectedJob.name]}
                 actionBusy={jobActionBusy}
                 actionMessage={jobActionMessage}
                 {geminiKeyConfigured}

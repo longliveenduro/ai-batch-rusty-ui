@@ -33,6 +33,12 @@ pub enum JobEvent {
     },
     /// Job wurde aus dem lokalen Verlauf entfernt.
     Removed { name: String },
+    /// Erfolgreiche Statusabfrage (auch ohne Änderung) – Grundlage für „zuletzt geprüft“.
+    Polled {
+        name: String,
+        status: JobStatus,
+        provider_state: String,
+    },
 }
 
 /// Senke für [`JobEvent`]-Meldungen (in Tauri: `AppHandle::emit`, in Tests: Sammler).
@@ -46,4 +52,22 @@ pub struct NoopEventSink;
 
 impl JobEventSink for NoopEventSink {
     fn emit(&self, _event: JobEvent) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polled_event_serializes_with_snake_case_kind_and_status() {
+        let event = JobEvent::Polled {
+            name: "batches/x".to_string(),
+            status: JobStatus::Running,
+            provider_state: "JOB_STATE_RUNNING".to_string(),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["kind"], "polled");
+        assert_eq!(json["status"], "running");
+        assert_eq!(json["provider_state"], "JOB_STATE_RUNNING");
+    }
 }

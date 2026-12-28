@@ -4,6 +4,7 @@
   import JobMetaBar from './JobMetaBar.svelte';
   import JobRequestDetails from './JobRequestDetails.svelte';
   import JobRowCard from './JobRowCard.svelte';
+  import JobRunningStatus from './JobRunningStatus.svelte';
   import type { JobEntry, RowFile } from './api';
   import { formatJobError } from './status';
 
@@ -18,6 +19,7 @@
     isDemo,
     progressStep,
     pollError,
+    lastCheckedAt = undefined,
     actionBusy,
     actionMessage,
     geminiKeyConfigured,
@@ -37,6 +39,7 @@
     isDemo: boolean;
     progressStep: string | undefined;
     pollError: PollErrorInfo | undefined;
+    lastCheckedAt?: number;
     actionBusy: boolean;
     actionMessage: { kind: 'ok' | 'err' | 'warn'; text: string } | null;
     geminiKeyConfigured: boolean;
@@ -186,10 +189,8 @@
 
 <JobRequestDetails {job} />
 
-{#if job.rows.length === 0 && job.status === 'running'}
-  <p class="muted" style="margin-top: 14px;">
-    Job läuft beim Anbieter – Status wird alle 10 Sekunden im Hintergrund geprüft.
-  </p>
+{#if job.status === 'running' && job.mode !== 'live_chat'}
+  <JobRunningStatus {job} {lastCheckedAt} {isDemo} {actionBusy} {onPollNow} />
 {/if}
 
 <JobCostSummary {job} />
