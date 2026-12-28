@@ -51,14 +51,20 @@
   import {
     STANDARD_EFFORT,
     buildLabelChosenNotice,
+    createSubmitNoticeGuard,
     defaultEffortForModel,
     defaultMaxOutputTokens,
     matchesSubmittedJob,
     omitKeys,
     replaceJobRowFile,
     resolveSelectedJobName,
+    resolveSubmittedJobUpdate,
+    shouldDismissSubmitNotice,
+    type ComposerDraft,
     type SettingsNotice,
     type StatusMessage,
+    type SubmitNoticeDismissMode,
+    type SubmitNoticeGuard,
   } from './lib/jobState';
   import { buildLiveChatLabelNotice } from './lib/liveChatFormat';
   import {
@@ -112,6 +118,7 @@
   let starting = $state(false);
   let lastSubmittedName = $state<string | null>(null);
   let submitStatus = $state<StatusMessage | null>(null);
+  let submitNoticeGuard: SubmitNoticeGuard | null = null;
 
   // Seitenleiste: Auto-Naming-Einstellungen (im WebView-localStorage gespeichert)
   const initialNaming = loadNamingSettings();
@@ -178,6 +185,44 @@
     prevCodeExecution = codeFlag;
     if (selectedFiles.length > 0) {
       void revalidateSelectedFiles(selectedProvider, selectedFiles, codeFlag);
+    }
+  });
+
+  function currentComposerDraft(): ComposerDraft {
+    return {
+      provider: selectedProvider,
+      mode: selectedMode,
+      model: selectedModel,
+      files: selectedFiles,
+      system: systemPrompt,
+      promptsText,
+      effort: selectedEffort,
+      maxOutputTokens,
+      jobLabel,
+      enablePromptCache,
+      enableCodeExecution,
+      autoName,
+      nameModel,
+      nameThink,
+    };
+  }
+
+  function clearSubmitNotice() {
+    submitStatus = null;
+    submitNoticeGuard = null;
+    lastSubmittedName = null;
+  }
+
+  function setSubmitNotice(notice: StatusMessage, mode: SubmitNoticeDismissMode) {
+    submitStatus = notice;
+    submitNoticeGuard = createSubmitNoticeGuard(currentComposerDraft(), mode);
+  }
+
+  $effect(() => {
+    if (activeTab !== 'new' || !submitStatus) return;
+    const draft = currentComposerDraft();
+    if (shouldDismissSubmitNotice(submitNoticeGuard, draft)) {
+      clearSubmitNotice();
     }
   });
 
@@ -296,6 +341,15 @@
     handleLiveChatLabelChosen(event);
   }
 
+  function syncSubmittedJobOnUpdate(event: Extract<JobEvent, { kind: 'updated' }>) {
+    const update = resolveSubmittedJobUpdate(event, lastSubmittedName);
+    if (update.shouldClearNotice) {
+      clearSubmitNotice();
+      return;
+    }
+    lastSubmittedName = update.nextSubmittedName;
+  }
+
   async function handleUpdatedEvent(event: Extract<JobEvent, { kind: 'updated' }>) {
     if (event.status !== 'submitting') {
       jobProgress = omitKeys(jobProgress, event.name, event.previous_name);
@@ -306,10 +360,17 @@
     if (renamedSelection) {
       selectedJobName = event.name;
     }
-    if (event.previous_name && lastSubmittedName === event.previous_name) {
-      lastSubmittedName = event.name;
-    }
+    syncSubmittedJobOnUpdate(event);
     await (renamedSelection ? refreshJobsKeeping(event.name) : refreshJobs());
+  }
+
+  async function handleRemovedEvent(name: string) {
+    jobProgress = omitKeys(jobProgress, name);
+    pollErrors = omitKeys(pollErrors, name);
+    if (lastSubmittedName === name) {
+      clearSubmitNotice();
+    }
+    await refreshJobs();
   }
 
   async function handleJobEvent(event: JobEvent) {
@@ -333,9 +394,7 @@
       return;
     }
     if (event.kind === 'removed') {
-      jobProgress = omitKeys(jobProgress, event.name);
-      pollErrors = omitKeys(pollErrors, event.name);
-      await refreshJobs();
+      await handleRemovedEvent(event.name);
     }
   }
 
@@ -394,7 +453,7 @@
 
   async function onProviderChange(provider: ProviderId) {
     selectedProvider = provider;
-    submitStatus = null;
+    clearSubmitNotice();
     if (liveChat.sessionId && !liveChat.streaming) {
       liveChat = emptyLiveChatSnapshot();
       liveChatLabelNotice = null;
@@ -446,7 +505,7 @@
   }
 
   async function onStartJob() {
-    submitStatus = null;
+    clearSubmitNotice();
     starting = true;
     try {
       const placeholder = await startJob({
@@ -469,13 +528,16 @@
       selectedJobName = placeholder;
       jobLabel = '';
       searchQuery = '';
-      submitStatus = {
-        kind: 'ok',
-        text: 'Job gestartet. Der Status wird alle 10 Sekunden im Hintergrund geprüft – Tabwechsel unterbrechen nichts.',
-      };
+      setSubmitNotice(
+        {
+          kind: 'ok',
+          text: 'Job gestartet. Der Status wird alle 10 Sekunden im Hintergrund geprüft – Tabwechsel unterbrechen nichts.',
+        },
+        'any_change',
+      );
       await refreshJobs();
     } catch (err) {
-      submitStatus = { kind: 'err', text: String(err) };
+      setSubmitNotice({ kind: 'err', text: String(err) }, 'any_change');
     } finally {
       starting = false;
     }
@@ -507,7 +569,11 @@
     selectedFiles = reused.file_paths;
     await revalidateSelectedFiles(reused.provider, reused.file_paths, reused.code);
     jobLabel = '';
-    submitStatus = { kind: 'ok', text: reused.note };
+    lastSubmittedName = null;
+    setSubmitNotice(
+      { kind: 'ok', text: reused.note },
+      reused.missing_files.length > 0 ? 'files_only' : 'any_change',
+    );
     activeTab = 'new';
   }
 
