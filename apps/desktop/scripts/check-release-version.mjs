@@ -190,7 +190,7 @@ function parseJsonObject(content, label) {
     data = JSON.parse(content);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`${label} konnte nicht als JSON geparst werden: ${message}`);
+    throw new Error(`${label} konnte nicht als JSON geparst werden: ${message}`, { cause: err });
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error(`${label} muss ein JSON-Objekt enthalten.`);
@@ -549,7 +549,7 @@ function readManifestFile(filePath, relPath) {
     return fs.readFileSync(filePath, 'utf8');
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`Manifest konnte nicht gelesen werden (${relPath}): ${message}`);
+    throw new Error(`Manifest konnte nicht gelesen werden (${relPath}): ${message}`, { cause: err });
   }
 }
 
