@@ -38,7 +38,12 @@ In der Wurzel-`Cargo.toml` ist `default-members = ["crates/aibui-core"]` gesetzt
 - `cargo test` und `cargo clippy` arbeiten standardmäßig nur auf `aibui-core` – so lassen sich Domänenlogik, Preisregeln, Parser und SQLite-Tests auf jedem Rechner ohne GUI-Abhängigkeiten ausführen.
 - `cargo test --workspace` und `cargo clippy --workspace --all-targets -- -D warnings` bauen zusätzlich `apps/desktop/src-tauri` (benötigt `apps/desktop/dist/` und die oben genannten `apt`-Pakete).
 - Gemeinsame Rust-Crates (genutzt von `aibui-core` und `aibui-desktop`: `async-trait`, `base64`, `jiff`, `serde`, `serde_json`, `tempfile`, `tokio`, `tracing`) werden zentral in `[workspace.dependencies]` der Wurzel-`Cargo.toml` gepflegt und in den Member-Manifesten per `{ workspace = true }` (ggf. mit kratespezifischen `features`, z. B. bei `tokio`) eingebunden.
-- Gemeinsame Paket-Metadaten (`edition`, `rust-version`, `license`, `publish`) liegen zentral in `[workspace.package]` (`publish = false`, da private Desktop-App); `version` bleibt wegen `apps/desktop/src-tauri/tauri.conf.json` explizit in den Member-Manifesten.
+- Gemeinsame Paket-Metadaten (`version`, `edition`, `rust-version`, `license`, `publish`) liegen zentral in `[workspace.package]` (`publish = false`, da private Desktop-App). Beide Rust-Crates nutzen `version.workspace = true`, und `apps/desktop/src-tauri/tauri.conf.json` lässt `"version"` bewusst weg, damit Tauri v2 automatisch die Workspace-Version erbt.
+- **Laufzeitversion (Single Source of Truth aus Git-Tag):** `crates/aibui-core/build.rs` und `apps/desktop/vite.config.ts` leiten die Anwendungsversion nach derselben deterministischen Vorrangregel aus `AIBUI_VERSION` (optionales Override), dem erreichbaren `v*`-Git-Tag (`git describe --tags --match "v[0-9]*" --long`) oder dem jeweiligen Manifest ab:
+  - Exakter Release-Tag (`distance == 0`) → Tag-Version (z. B. `0.3.0`, `0.4.0-rc.1`).
+  - Commits nach einem Tag (`distance > 0`) → ein per `npm run version:set` höher gesetztes Manifest gewinnt, sonst abgeleitete Dev-Version (z. B. `0.3.0-dev` bzw. `0.4.0-rc.1.dev`).
+  - Ohne Git/Tag (Shallow-Clone/Tarball) → Manifest-Version (`[workspace.package].version` bzw. `apps/desktop/package.json`).
+  - Rust nutzt zentral `aibui_core::APP_VERSION` (`app_info`, HTTP-`User-Agent`, Logging), das Frontend `__APP_VERSION__` / `APP_VERSION` (Initial-Render vor `app_info` und Browser-Vorschau). Die Seitenleiste zeigt links oben `Ubuntu 26.04 · Wayland · v<Version>`.
 
 ## 3. Häufige Befehle
 
@@ -57,8 +62,8 @@ npm run lint           # ESLint + verbindliche Komplexitätsprüfung (--max-warn
 npm run lint:report    # Top-8-Komplexitätsbericht (Exit-Code 0; mit `-- --check` verbindlich)
 npm run check          # svelte-check + TypeScript
 npm run check:tauri-parity # Tauri-v2-Versionsparität zwischen Cargo.lock & package-lock.json
-npm run check:version    # Versionsgleichheit über alle 4 Manifeste (optional: -- --tag vX.Y.Z [--sync-tag])
-npm run version:set -- X.Y.Z # Optional: alle 4 Manifeste (+ Lockfiles) lokal auf X.Y.Z setzen
+npm run check:version    # Versionsgleichheit & Vererbung prüfen (optional: -- --tag vX.Y.Z [--sync-tag])
+npm run version:set -- X.Y.Z # Optional: Cargo.toml ([workspace.package]), package.json & Lockfiles lokal setzen
 npm test               # Vitest + @testing-library/svelte (offline)
 npm run build          # Production-Build nach apps/desktop/dist/
 npm run dev            # Vite-Dev-Server (mit Mock-Fallback außerhalb von Tauri)
@@ -153,7 +158,7 @@ Die Grenzwerte werden in `FRONTEND_COMPLEXITY_LIMITS` (`apps/desktop/eslint.conf
 Der Workflow [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) prüft bei jedem Push auf `main`, jedem Pull Request und auf manuellen Start vier Jobs:
 
 1. **`core`:** `cargo fmt --check`, `cargo clippy -p aibui-core --lib -- -D warnings` (Produktiv-Features ohne `[dev-dependencies]`), `cargo clippy -p aibui-core --all-targets -- -D warnings`, `cargo test -p aibui-core` sowie einen Komplexitätsbericht in der Job-Summary.
-2. **`frontend`:** `npm ci`, `npm run check:tauri-parity` (Tauri-v2-Versionsparität zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `npm run check:version` (SemVer-Gleichheit über `tauri.conf.json`, beide `Cargo.toml` und `package.json`), `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
+2. **`frontend`:** `npm ci`, `npm run check:tauri-parity` (Tauri-v2-Versionsparität zwischen `Cargo.lock` und `apps/desktop/package-lock.json`), `npm run check:version` (SemVer-Gleichheit zwischen Root-`Cargo.toml` `[workspace.package]` und `apps/desktop/package.json` sowie Vererbungsinvarianten für Member-Crates und `tauri.conf.json`), `npm run lint` (ESLint + `complexity-report.mjs --check`), `npm run check`, `npm test`, `npm run build` in `apps/desktop/` sowie einen Frontend-Komplexitätsbericht (`npm run lint:report`) in der Job-Summary.
 3. **`desktop-tauri`:** Installiert die Ubuntu-GTK-/WebKit-Entwicklungspakete, baut das Frontend (`apps/desktop/dist/`) und führt `cargo clippy --workspace --lib --bins -- -D warnings` (ohne `[dev-dependencies]`), `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --no-default-features` (analog `tauri dev`), `cargo clippy --workspace --all-targets -- -D warnings` sowie `cargo test --workspace` aus.
 4. **`cargo-deny`:** Prüft die Rust-Abhängigkeiten über `EmbarkStudios/cargo-deny-action@v2` gegen [`deny.toml`](../deny.toml) (RustSec-Advisories inkl. `yanked`/`unmaintained`/`unsound`, Lizenzen, Bans/Wildcards/Doppelungen und erlaubte Quellen).
 
@@ -165,10 +170,10 @@ Der Workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml)
 
 - **Auslöser:**
   - `push` auf Versions-Tags `v*` (baut, prüft und veröffentlicht das GitHub Release direkt; Tags mit `-`, z. B. `v0.1.0-rc.1`, werden automatisch als Pre-Release markiert).
-  - `pull_request` mit `paths:`-Filter auf Release-Workflow, `tauri.conf.json`, `Cargo.toml`-Manifeste, `package.json` und `check-release-version.mjs` (baut und prüft ohne Release-Veröffentlichung).
+  - `pull_request` mit `paths:`-Filter auf Release-Workflow, Root-`Cargo.toml`, `tauri.conf.json`, Member-`Cargo.toml`-Manifeste, `package.json` und `check-release-version.mjs` (baut und prüft ohne Release-Veröffentlichung).
   - `workflow_dispatch` als Dry-Run mit optionalem Input `verify_install` (Standard: `true`; erzeugt Workflow-Artefakt ohne GitHub Release).
 - **Ablauf (`build-deb`):**
-  1. `npm run check:version` prüft SemVer-Gleichheit über alle vier Manifeste (`apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`, `crates/aibui-core/Cargo.toml`, `apps/desktop/package.json`). Bei `v*`-Tags übernimmt `--sync-tag` die gültige SemVer-Version des Git-Tags beim Build automatisch in alle vier Manifeste sowie die zugehörigen Lockfiles (`apps/desktop/package-lock.json`, Workspace-Einträge in `Cargo.lock`) und schreibt eine übersichtliche Job-Summary.
+  1. `npm run check:version` prüft SemVer-Gleichheit zwischen Root-`Cargo.toml` (`[workspace.package]`) und `apps/desktop/package.json` sowie die Vererbung (`version.workspace = true` in beiden Member-Crates, kein `"version"`-Feld in `tauri.conf.json`). Bei `v*`-Tags übernimmt `--sync-tag` die gültige SemVer-Version des Git-Tags beim Build automatisch in beide Manifeste sowie die zugehörigen Lockfiles (`apps/desktop/package-lock.json`, Workspace-Einträge in `Cargo.lock`) und schreibt eine übersichtliche Job-Summary.
   2. Installiert die Ubuntu-26.04-Systempakete (inkl. `desktop-file-utils`), richtet Node 24 und Rust stable ein, prüft `npm run check:tauri-parity` und baut `npm run tauri build -- --bundles deb`.
   3. Normalisiert das erzeugte `.deb` (Tauri verwendet standardmäßig `productName` mit Leerzeichen) zu `ai-batch-rusty-ui_<version>_amd64.deb`, prüft `Package`/`Version` per `dpkg-deb -f` und erstellt `SHA256SUMS.txt` inkl. `sha256sum -c`.
   4. Führt `dpkg-deb -I`/`-c`, `apt-get install`, `ldd`-Prüfung, `desktop-file-validate` und `apt-get remove` aus (bei `verify_install=false`: Entpacken per `dpkg-deb -x` + `apt-get --simulate install`).
@@ -187,7 +192,7 @@ Das ist beabsichtigt (#94). Der Job `publish-release` läuft nur, wenn das Event
 
 In den beiden letzten Fällen liegt das `.deb` nur als Workflow-Artefakt vor (14 Tage).
 
-**Release veröffentlichen:** Das Tag gibt die Version vor — ein vorheriges Anpassen der vier Manifeste im Git ist nicht erforderlich:
+**Release veröffentlichen:** Das Tag gibt die Version vor — ein vorheriges Anpassen der Manifeste im Git ist nicht erforderlich:
 
 1. **Empfohlen (GitHub-UI):** Auf GitHub **Releases → Draft a new release** öffnen, ein neues SemVer-Tag wie `v0.2.0` (oder `v0.2.0-rc.1` für Pre-Release) auf `main` anlegen und veröffentlichen. Die Release-Pipeline übernimmt die Tag-Version automatisch beim Build, prüft das `.deb` und hängt `.deb` sowie `SHA256SUMS.txt` direkt an das Release an.
 2. **Alternativ per CLI:**

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,8 @@ const ALLOWED_OPTIONS =
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const TOML_VERSION_PATTERN = /^\s*version\s*=\s*"([^"]+)"\s*(?:#.*)?$/;
+const TOML_WORKSPACE_VERSION_PATTERN = /^\s*version\s*\.\s*workspace\s*=\s*true\s*(?:#.*)?$/;
+const TOML_WORKSPACE_TABLE_VERSION_PATTERN = /^\s*version\s*=\s*\{\s*workspace\s*=\s*true\s*\}\s*(?:#.*)?$/;
 const TOML_NAME_PATTERN = /^\s*name\s*=\s*"([^"]+)"\s*(?:#.*)?$/;
 const TOML_SOURCE_PATTERN = /^\s*source\s*=/;
 const TOML_VERSION_REPLACE_PATTERN = /^(\s*version\s*=\s*)"([^"]+)"(\s*(?:#.*)?)$/;
@@ -18,13 +21,20 @@ const JSON_VERSION_LINE_PATTERN = /^(\s*"version"\s*:\s*)"(?:\\.|[^"\\])*"(\s*,?
 const JSON_PACKAGES_KEY_PATTERN = /^\s*"packages"\s*:\s*\{/;
 const JSON_ROOT_PKG_KEY_PATTERN = /^\s*""\s*:\s*\{/;
 const LINE_SPLIT_PATTERN = /(\r?\n)/;
+const GIT_COMMIT_HASH_PATTERN = /^g[0-9a-fA-F]+$/;
+const NUMERIC_SEGMENT_PATTERN = /^\d+$/;
 
 export const MANIFEST_DEFS = [
-  { key: 'tauri.conf.json', relPath: 'apps/desktop/src-tauri/tauri.conf.json', kind: 'json' },
-  { key: 'apps/desktop/src-tauri/Cargo.toml', relPath: 'apps/desktop/src-tauri/Cargo.toml', kind: 'cargo' },
-  { key: 'crates/aibui-core/Cargo.toml', relPath: 'crates/aibui-core/Cargo.toml', kind: 'cargo' },
+  { key: 'Cargo.toml', relPath: 'Cargo.toml', kind: 'cargo-workspace' },
   { key: 'apps/desktop/package.json', relPath: 'apps/desktop/package.json', kind: 'json' },
 ];
+
+export const WORKSPACE_MEMBER_CARGO_MANIFESTS = [
+  'crates/aibui-core/Cargo.toml',
+  'apps/desktop/src-tauri/Cargo.toml',
+];
+
+export const TAURI_CONF_REL_PATH = 'apps/desktop/src-tauri/tauri.conf.json';
 
 function readOptionValue(argv, index, optionName) {
   const value = argv[index + 1];
@@ -147,24 +157,24 @@ function joinLinesWithEol(lines) {
   return lines.map((line) => `${line.text}${line.eol}`).join('');
 }
 
-function parseCargoPackageField(content, pattern, fieldName, label = 'Cargo.toml') {
+function parseCargoSectionField(content, sectionHeader, pattern, fieldName, label = 'Cargo.toml') {
   const lines = content.split(/\r?\n/);
-  let inPackage = false;
+  let inSection = false;
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (trimmed.length === 0 || trimmed.startsWith('#')) {
       continue;
     }
-    if (trimmed === '[package]') {
-      inPackage = true;
+    if (trimmed === sectionHeader) {
+      inSection = true;
       continue;
     }
     if (trimmed.startsWith('[')) {
-      inPackage = false;
+      inSection = false;
       continue;
     }
-    if (!inPackage) {
+    if (!inSection) {
       continue;
     }
     const match = pattern.exec(rawLine);
@@ -173,15 +183,25 @@ function parseCargoPackageField(content, pattern, fieldName, label = 'Cargo.toml
     }
   }
 
-  throw new Error(`${label} enthält kein Feld "${fieldName}" im Abschnitt [package].`);
+  throw new Error(`${label} enthält kein Feld "${fieldName}" im Abschnitt ${sectionHeader}.`);
 }
 
 export function parseCargoPackageVersion(content, label = 'Cargo.toml') {
-  return parseCargoPackageField(content, TOML_VERSION_PATTERN, 'version', label);
+  return parseCargoSectionField(content, '[package]', TOML_VERSION_PATTERN, 'version', label);
+}
+
+export function parseCargoWorkspacePackageVersion(content, label = 'Cargo.toml') {
+  return parseCargoSectionField(
+    content,
+    '[workspace.package]',
+    TOML_VERSION_PATTERN,
+    'version',
+    label,
+  );
 }
 
 export function parseCargoPackageName(content, label = 'Cargo.toml') {
-  return parseCargoPackageField(content, TOML_NAME_PATTERN, 'name', label);
+  return parseCargoSectionField(content, '[package]', TOML_NAME_PATTERN, 'name', label);
 }
 
 function parseJsonObject(content, label) {
@@ -263,10 +283,10 @@ export function replaceJsonTopLevelVersion(content, newVersion, label = 'JSON') 
   return updated;
 }
 
-export function replaceCargoPackageVersion(content, newVersion, label = 'Cargo.toml') {
-  parseCargoPackageVersion(content, label);
+function replaceCargoSectionVersion(content, sectionHeader, newVersion, label = 'Cargo.toml') {
+  parseCargoSectionField(content, sectionHeader, TOML_VERSION_PATTERN, 'version', label);
   const lines = splitLinesWithEol(content);
-  let inPackage = false;
+  let inSection = false;
   let replaced = false;
 
   for (const line of lines) {
@@ -274,28 +294,36 @@ export function replaceCargoPackageVersion(content, newVersion, label = 'Cargo.t
     if (trimmed.length === 0 || trimmed.startsWith('#')) {
       continue;
     }
-    if (trimmed === '[package]') {
-      inPackage = true;
+    if (trimmed === sectionHeader) {
+      inSection = true;
       continue;
     }
     if (trimmed.startsWith('[')) {
-      inPackage = false;
+      inSection = false;
       continue;
     }
-    if (inPackage && !replaced && TOML_VERSION_REPLACE_PATTERN.test(line.text)) {
+    if (inSection && !replaced && TOML_VERSION_REPLACE_PATTERN.test(line.text)) {
       line.text = line.text.replace(TOML_VERSION_REPLACE_PATTERN, `$1"${newVersion}"$3`);
       replaced = true;
     }
   }
 
   const updated = joinLinesWithEol(lines);
-  const verified = parseCargoPackageVersion(updated, label);
+  const verified = parseCargoSectionField(updated, sectionHeader, TOML_VERSION_PATTERN, 'version', label);
   if (!replaced || verified !== newVersion) {
     throw new Error(
-      `Version in ${label} ([package]) konnte nicht auf "${newVersion}" aktualisiert werden.`,
+      `Version in ${label} (${sectionHeader}) konnte nicht auf "${newVersion}" aktualisiert werden.`,
     );
   }
   return updated;
+}
+
+export function replaceCargoPackageVersion(content, newVersion, label = 'Cargo.toml') {
+  return replaceCargoSectionVersion(content, '[package]', newVersion, label);
+}
+
+export function replaceCargoWorkspacePackageVersion(content, newVersion, label = 'Cargo.toml') {
+  return replaceCargoSectionVersion(content, '[workspace.package]', newVersion, label);
 }
 
 function verifyPackageLockVersion(content, newVersion, expectRootPackageVersion, label) {
@@ -494,8 +522,121 @@ export function parseTagVersion(tag) {
   return { ok: true, tag: normalized, semver: parsed };
 }
 
-export function evaluateReleaseVersions(entries, tag = null) {
-  const violations = [];
+function comparePrereleaseSegment(a, b) {
+  const aNum = NUMERIC_SEGMENT_PATTERN.test(a);
+  const bNum = NUMERIC_SEGMENT_PATTERN.test(b);
+  if (aNum && bNum) {
+    const na = BigInt(a);
+    const nb = BigInt(b);
+    if (na < nb) return -1;
+    if (na > nb) return 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  if (aNum) return -1;
+  if (bNum) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function comparePrerelease(a, b) {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  const partsA = a.split('.');
+  const partsB = b.split('.');
+  const len = Math.min(partsA.length, partsB.length);
+  for (let i = 0; i < len; i += 1) {
+    const cmp = comparePrereleaseSegment(partsA[i], partsB[i]);
+    if (cmp !== 0) return cmp;
+  }
+  return Math.sign(partsA.length - partsB.length);
+}
+
+export function compareSemver(a, b) {
+  if (a.major !== b.major) return Math.sign(a.major - b.major);
+  if (a.minor !== b.minor) return Math.sign(a.minor - b.minor);
+  if (a.patch !== b.patch) return Math.sign(a.patch - b.patch);
+  return comparePrerelease(a.prerelease, b.prerelease);
+}
+
+export function parseGitDescribeOutput(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const hashSep = trimmed.lastIndexOf('-');
+  if (hashSep <= 0) return null;
+  const hashToken = trimmed.slice(hashSep + 1);
+  if (!GIT_COMMIT_HASH_PATTERN.test(hashToken)) return null;
+
+  const prefix = trimmed.slice(0, hashSep);
+  const distSep = prefix.lastIndexOf('-');
+  if (distSep <= 0) return null;
+  const distToken = prefix.slice(distSep + 1);
+  if (!NUMERIC_SEGMENT_PATTERN.test(distToken)) return null;
+
+  const tagToken = prefix.slice(0, distSep);
+  if (!tagToken.startsWith('v')) return null;
+  const semver = parseSemver(tagToken.slice(1));
+  if (!semver) return null;
+  return { semver, distance: Number(distToken) };
+}
+
+export function formatDevVersion(semver) {
+  if (semver.prerelease === null) {
+    return `${semver.major}.${semver.minor}.${semver.patch}-dev`;
+  }
+  const pre = semver.prerelease;
+  if (pre === 'dev' || pre.endsWith('.dev') || pre.endsWith('-dev')) {
+    return `${semver.major}.${semver.minor}.${semver.patch}-${pre}`;
+  }
+  return `${semver.major}.${semver.minor}.${semver.patch}-${pre}.dev`;
+}
+
+export function resolveAppVersion({ envVersion = null, manifestVersion, gitDescribe = null }) {
+  if (typeof envVersion === 'string') {
+    const trimmed = envVersion.trim();
+    const candidate = trimmed.startsWith('v') ? trimmed.slice(1) : trimmed;
+    const parsedEnv = parseSemver(candidate);
+    if (parsedEnv) return parsedEnv.raw;
+  }
+
+  const described = parseGitDescribeOutput(gitDescribe);
+  if (described) {
+    if (described.distance === 0) {
+      return described.semver.raw;
+    }
+    const parsedManifest = parseSemver(manifestVersion);
+    if (parsedManifest && compareSemver(parsedManifest, described.semver) > 0) {
+      return parsedManifest.raw;
+    }
+    return formatDevVersion(described.semver);
+  }
+
+  return String(manifestVersion ?? '').trim();
+}
+
+export function resolveDesktopAppVersion({
+  repoRoot = DEFAULT_REPO_ROOT,
+  envVersion = process.env.AIBUI_VERSION ?? null,
+} = {}) {
+  const pkgPath = path.join(repoRoot, 'apps/desktop/package.json');
+  const pkgContent = readManifestFile(pkgPath, 'apps/desktop/package.json');
+  const manifestVersion = parseJsonVersion(pkgContent, 'apps/desktop/package.json').trim();
+
+  let gitDescribe = null;
+  try {
+    gitDescribe = execFileSync(
+      'git',
+      ['describe', '--tags', '--match', 'v[0-9]*', '--long'],
+      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+  } catch {
+    // Kein Git-Repository oder kein erreichbares v*-Tag → Manifest-Fallback.
+  }
+
+  return resolveAppVersion({ envVersion, manifestVersion, gitDescribe });
+}
+
+export function evaluateReleaseVersions(entries, tag = null, extraViolations = []) {
+  const violations = [...extraViolations];
   const validVersions = new Map();
 
   for (const entry of entries) {
@@ -512,7 +653,7 @@ export function evaluateReleaseVersions(entries, tag = null) {
   if (validVersions.size > 1) {
     const details = entries.map((e) => `${e.relPath}=${e.version}`).join(', ');
     violations.push(
-      `Versionsabweichung zwischen Manifesten (${details}) – alle vier Dateien müssen exakt dieselbe Version tragen.`,
+      `Versionsabweichung zwischen Manifesten (${details}) – Cargo.toml ([workspace.package]) und apps/desktop/package.json müssen exakt dieselbe Version tragen.`,
     );
   }
 
@@ -553,14 +694,99 @@ function readManifestFile(filePath, relPath) {
   }
 }
 
+function readManifestVersionByKind(def, content) {
+  if (def.kind === 'cargo-workspace') {
+    return parseCargoWorkspacePackageVersion(content, def.relPath);
+  }
+  if (def.kind === 'cargo') {
+    return parseCargoPackageVersion(content, def.relPath);
+  }
+  return parseJsonVersion(content, def.relPath);
+}
+
+function replaceManifestVersionByKind(def, content, newVersion) {
+  if (def.kind === 'cargo-workspace') {
+    return replaceCargoWorkspacePackageVersion(content, newVersion, def.relPath);
+  }
+  if (def.kind === 'cargo') {
+    return replaceCargoPackageVersion(content, newVersion, def.relPath);
+  }
+  return replaceJsonTopLevelVersion(content, newVersion, def.relPath);
+}
+
+function checkCargoMemberInheritance(content, relPath) {
+  const lines = content.split(/\r?\n/);
+  let inPackage = false;
+  let inheritsWorkspace = false;
+  let hardcodedVersion = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#')) {
+      continue;
+    }
+    if (trimmed === '[package]') {
+      inPackage = true;
+      continue;
+    }
+    if (trimmed.startsWith('[')) {
+      inPackage = false;
+      continue;
+    }
+    if (!inPackage) {
+      continue;
+    }
+    if (
+      TOML_WORKSPACE_VERSION_PATTERN.test(rawLine) ||
+      TOML_WORKSPACE_TABLE_VERSION_PATTERN.test(rawLine)
+    ) {
+      inheritsWorkspace = true;
+      continue;
+    }
+    const verMatch = TOML_VERSION_PATTERN.exec(rawLine);
+    if (verMatch && hardcodedVersion === null) {
+      hardcodedVersion = verMatch[1];
+    }
+  }
+
+  if (hardcodedVersion !== null) {
+    return `${relPath} darf keine eigene Version "${hardcodedVersion}" im Abschnitt [package] setzen – stattdessen "version.workspace = true" nutzen.`;
+  }
+  if (!inheritsWorkspace) {
+    return `${relPath} muss im Abschnitt [package] "version.workspace = true" setzen.`;
+  }
+  return null;
+}
+
+function checkWorkspaceInheritance(repoRoot) {
+  const violations = [];
+
+  for (const relPath of WORKSPACE_MEMBER_CARGO_MANIFESTS) {
+    const fullPath = path.join(repoRoot, relPath);
+    const content = readManifestFile(fullPath, relPath);
+    const violation = checkCargoMemberInheritance(content, relPath);
+    if (violation) {
+      violations.push(violation);
+    }
+  }
+
+  const tauriConfPath = path.join(repoRoot, TAURI_CONF_REL_PATH);
+  const tauriConfContent = readManifestFile(tauriConfPath, TAURI_CONF_REL_PATH);
+  const tauriConf = parseJsonObject(tauriConfContent, TAURI_CONF_REL_PATH);
+  if (Object.prototype.hasOwnProperty.call(tauriConf, 'version')) {
+    violations.push(
+      `${TAURI_CONF_REL_PATH} darf kein eigenes Feld "version" setzen – Tauri erbt die Version automatisch aus Cargo.toml ([workspace.package]).`,
+    );
+  }
+
+  return violations;
+}
+
 function readManifestEntries(repoRoot) {
   return MANIFEST_DEFS.map((def) => {
     const fullPath = path.join(repoRoot, def.relPath);
     const content = readManifestFile(fullPath, def.relPath);
-    const version =
-      def.kind === 'cargo'
-        ? parseCargoPackageVersion(content, def.relPath)
-        : parseJsonVersion(content, def.relPath);
+    const version = readManifestVersionByKind(def, content);
     return { key: def.key, relPath: def.relPath, version: version.trim() };
   });
 }
@@ -571,10 +797,7 @@ function readManifestEntriesSafe(repoRoot) {
     try {
       const fullPath = path.join(repoRoot, def.relPath);
       const content = fs.readFileSync(fullPath, 'utf8');
-      const version =
-        def.kind === 'cargo'
-          ? parseCargoPackageVersion(content, def.relPath)
-          : parseJsonVersion(content, def.relPath);
+      const version = readManifestVersionByKind(def, content);
       entries.push({ key: def.key, relPath: def.relPath, version: version.trim() });
     } catch {
       // Best-effort für Fehlerberichte; fehlende/defekte Dateien werden nicht verändert.
@@ -585,7 +808,8 @@ function readManifestEntriesSafe(repoRoot) {
 
 export function checkReleaseVersionFiles({ repoRoot = DEFAULT_REPO_ROOT, tag = null } = {}) {
   const entries = readManifestEntries(repoRoot);
-  return evaluateReleaseVersions(entries, tag);
+  const inheritanceViolations = checkWorkspaceInheritance(repoRoot);
+  return evaluateReleaseVersions(entries, tag, inheritanceViolations);
 }
 
 export function syncReleaseVersionFiles({ repoRoot = DEFAULT_REPO_ROOT, targetVersion } = {}) {
@@ -603,25 +827,24 @@ export function syncReleaseVersionFiles({ repoRoot = DEFAULT_REPO_ROOT, targetVe
   for (const def of MANIFEST_DEFS) {
     const fullPath = path.join(repoRoot, def.relPath);
     const content = readManifestFile(fullPath, def.relPath);
-    const prevVersion =
-      def.kind === 'cargo'
-        ? parseCargoPackageVersion(content, def.relPath).trim()
-        : parseJsonVersion(content, def.relPath).trim();
+    const prevVersion = readManifestVersionByKind(def, content).trim();
     previousVersions.push({ key: def.key, relPath: def.relPath, version: prevVersion });
 
-    if (def.kind === 'cargo') {
-      cargoPackageNames.add(parseCargoPackageName(content, def.relPath));
-    }
-
-    const updated =
-      def.kind === 'cargo'
-        ? replaceCargoPackageVersion(content, normalizedVersion, def.relPath)
-        : replaceJsonTopLevelVersion(content, normalizedVersion, def.relPath);
+    const updated = replaceManifestVersionByKind(def, content, normalizedVersion);
 
     if (updated !== content) {
       fs.writeFileSync(fullPath, updated, 'utf8');
       changes.push({ relPath: def.relPath, from: prevVersion, to: normalizedVersion });
     }
+  }
+
+  for (const memberRelPath of WORKSPACE_MEMBER_CARGO_MANIFESTS) {
+    const memberPath = path.join(repoRoot, memberRelPath);
+    if (!fs.existsSync(memberPath)) {
+      continue;
+    }
+    const content = readManifestFile(memberPath, memberRelPath);
+    cargoPackageNames.add(parseCargoPackageName(content, memberRelPath));
   }
 
   const packageLockRelPath = 'apps/desktop/package-lock.json';
@@ -866,7 +1089,7 @@ export function formatGithubStepSummary(result) {
   } else {
     const suggested = resolveSuggestedVersion(result);
     lines.push(
-      'Synchronisiere alle vier Manifeste (+ Lockfiles) lokal mit:',
+      'Synchronisiere Cargo.toml ([workspace.package]) und apps/desktop/package.json (+ Lockfiles) lokal mit:',
       '',
       '```bash',
       'cd apps/desktop',

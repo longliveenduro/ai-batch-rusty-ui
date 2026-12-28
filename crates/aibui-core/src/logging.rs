@@ -414,7 +414,7 @@ pub fn init_logging(logs_dir: &Path) -> LoggingInitReport {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "stderr".to_string());
         tracing::info!(
-            version = env!("CARGO_PKG_VERSION"),
+            version = crate::APP_VERSION,
             target = %dest,
             "Logging initialisiert"
         );

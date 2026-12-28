@@ -27,6 +27,7 @@ pub mod records;
 pub mod secrets;
 pub mod storage;
 pub mod talk;
+pub mod version;
 
 pub use artifacts::{
     ArtifactKind, ArtifactStore, MAX_ARTIFACT_PATH_PART, MAX_PREVIEW_BYTES, artifact_extension,
@@ -136,3 +137,4 @@ pub use talk::{
     TALK_BEGIN, TALK_END, TALK_INTRO, TALK_NEW, conversation_text, history_turns, split_prompts,
     talk_mine, talk_safe, talk_yours, unfinished_conversations,
 };
+pub use version::APP_VERSION;

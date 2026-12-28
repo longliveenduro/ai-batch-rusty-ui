@@ -59,7 +59,7 @@ impl Default for HttpClientConfig {
                 .iter()
                 .map(|host| (*host).to_string())
                 .collect(),
-            user_agent: format!("ai-batch-rusty-ui/{}", env!("CARGO_PKG_VERSION")),
+            user_agent: format!("ai-batch-rusty-ui/{}", crate::APP_VERSION),
         }
     }
 }
@@ -491,6 +491,14 @@ mod tests {
         assert!(
             !formatted.contains(fake_key),
             "Key darf nicht im Fehler stehen: {formatted}"
+        );
+    }
+
+    #[test]
+    fn default_config_uses_unified_app_version_in_user_agent() {
+        assert_eq!(
+            HttpClientConfig::default().user_agent,
+            format!("ai-batch-rusty-ui/{}", crate::APP_VERSION)
         );
     }
 }

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ExecutionMode, JobRow, ProviderId } from './api';
 import {
   costModePhrase,
+  formatAppVersion,
+  formatBrandSubtitle,
   formatCreated,
   formatDuration,
   formatInteger,
@@ -28,6 +30,23 @@ function makeRow(input: number, cached: number, tool = 0): JobRow {
     files: [],
   };
 }
+
+describe('format – Version & Marken-Unterzeile', () => {
+  it('normalisiert Versionsstrings und erzeugt die Seitenleisten-Unterzeile', () => {
+    expect(formatAppVersion('0.3.0')).toBe('v0.3.0');
+    expect(formatAppVersion('v0.4.0-rc.1')).toBe('v0.4.0-rc.1');
+    expect(formatAppVersion('0.3.0-dev')).toBe('v0.3.0-dev');
+    expect(formatAppVersion('V1.2.3')).toBe('v1.2.3');
+    expect(formatAppVersion('')).toBe('');
+    expect(formatAppVersion('   ')).toBe('');
+
+    expect(formatBrandSubtitle('0.3.0')).toBe('Ubuntu 26.04 · Wayland · v0.3.0');
+    expect(formatBrandSubtitle('v0.4.0-rc.1')).toBe('Ubuntu 26.04 · Wayland · v0.4.0-rc.1');
+    expect(formatBrandSubtitle('0.3.0-dev')).toBe('Ubuntu 26.04 · Wayland · v0.3.0-dev');
+    expect(formatBrandSubtitle('')).toBe('Ubuntu 26.04 · Wayland');
+    expect(formatBrandSubtitle('   ')).toBe('Ubuntu 26.04 · Wayland');
+  });
+});
 
 describe('format – Labels & Phrasen', () => {
   it('formatiert Anbieter-Labels inkl. Fallback', () => {

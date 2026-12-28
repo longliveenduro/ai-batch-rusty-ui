@@ -8,12 +8,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_REPO_ROOT,
   checkReleaseVersionFiles,
+  compareSemver,
   evaluateReleaseVersions,
+  formatDevVersion,
   formatVersionReport,
   parseCargoPackageVersion,
+  parseCargoWorkspacePackageVersion,
   parseCliOptions,
+  parseGitDescribeOutput,
   parseSemver,
   parseTagVersion,
+  resolveAppVersion,
+  resolveDesktopAppVersion,
 } from './check-release-version.mjs';
 import { checkTauriParityFiles } from './check-tauri-parity.mjs';
 
@@ -27,10 +33,22 @@ function createTempRepo(versions = {}, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-version-test-'));
   tempDirs.push(root);
 
-  const tauriConf = versions.tauriConf ?? '0.1.0';
-  const tauriCargo = versions.tauriCargo ?? '0.1.0';
-  const coreCargo = versions.coreCargo ?? '0.1.0';
+  const workspaceCargo = versions.workspaceCargo ?? '0.1.0';
   const desktopPkg = versions.desktopPkg ?? '0.1.0';
+  const coreVersionLine = versions.coreVersionLine ?? 'version.workspace = true';
+  const tauriCargoVersionLine = versions.tauriCargoVersionLine ?? 'version.workspace = true';
+  const tauriConfLines = [
+    '{',
+    '  "productName": "AI Batch Rusty UI",',
+    ...(versions.tauriConfVersion !== undefined
+      ? [`  "version": "${versions.tauriConfVersion}",`]
+      : []),
+    '  "bundle": {',
+    '    "targets": ["deb"]',
+    '  }',
+    '}',
+    '',
+  ];
 
   const write = (relPath, content) => {
     const target = path.join(root, relPath);
@@ -39,25 +57,25 @@ function createTempRepo(versions = {}, options = {}) {
   };
 
   write(
-    'apps/desktop/src-tauri/tauri.conf.json',
+    'Cargo.toml',
     [
-      '{',
-      '  "productName": "AI Batch Rusty UI",',
-      `  "version": "${tauriConf}",`,
-      '  "bundle": {',
-      '    "targets": ["deb"]',
-      '  }',
-      '}',
+      '[workspace]',
+      'members = ["crates/aibui-core", "apps/desktop/src-tauri"]',
+      '',
+      '[workspace.package]',
+      `version = "${workspaceCargo}" # app-version`,
+      'edition = "2024"',
       '',
     ].join('\n'),
   );
+  write('apps/desktop/src-tauri/tauri.conf.json', tauriConfLines.join('\n'));
   write(
     'apps/desktop/src-tauri/Cargo.toml',
-    `[package]\nname = "aibui-desktop"\nversion = "${tauriCargo}" # app-version\n`,
+    `[package]\nname = "aibui-desktop"\n${tauriCargoVersionLine}\n`,
   );
   write(
     'crates/aibui-core/Cargo.toml',
-    `[package]\nname = "aibui-core"\nversion = "${coreCargo}"\n`,
+    `[package]\nname = "aibui-core"\n${coreVersionLine}\n`,
   );
   write(
     'apps/desktop/package.json',
@@ -101,14 +119,14 @@ function createTempRepo(versions = {}, options = {}) {
         '',
         '[[package]]',
         'name = "aibui-core"',
-        `version = "${coreCargo}"`,
+        `version = "${workspaceCargo}"`,
         'dependencies = [',
         ' "serde",',
         ']',
         '',
         '[[package]]',
         'name = "aibui-desktop"',
-        `version = "${tauriCargo}"`,
+        `version = "${workspaceCargo}"`,
         'dependencies = [',
         ' "aibui-core",',
         ' "tauri",',
@@ -227,7 +245,7 @@ describe('check-release-version', () => {
     expect(parseSemver('v1.2.3')).toBeNull();
   });
 
-  it('liest [package].version in Cargo.toml und ignoriert andere Sektionen', () => {
+  it('liest [package].version und [workspace.package].version und ignoriert andere Sektionen', () => {
     const content = [
       '# Kommentar',
       '[dependencies]',
@@ -237,14 +255,21 @@ describe('check-release-version', () => {
       'name = "demo"',
       'version = "0.2.0" # inline',
       '',
+      '[workspace.package]',
+      'version = "0.3.0" # workspace',
+      '',
       '[dev-dependencies]',
       'version = "8.8.8"',
     ].join('\n');
 
     expect(parseCargoPackageVersion(content, 'Cargo.toml')).toBe('0.2.0');
+    expect(parseCargoWorkspacePackageVersion(content, 'Cargo.toml')).toBe('0.3.0');
     expect(() => parseCargoPackageVersion('[workspace]\nversion = "1.0.0"\n', 'Cargo.toml')).toThrow(
       'enthält kein Feld "version" im Abschnitt [package]',
     );
+    expect(() =>
+      parseCargoWorkspacePackageVersion('[package]\nversion = "1.0.0"\n', 'Cargo.toml'),
+    ).toThrow('enthält kein Feld "version" im Abschnitt [workspace.package]');
   });
 
   it('parst Git-Tags mit und ohne refs/tags/-Präfix und weist ungültige Tags zurück', () => {
@@ -258,7 +283,7 @@ describe('check-release-version', () => {
     expect(parseTagVersion('v0.1')).toMatchObject({ ok: false });
   });
 
-  it('akzeptiert synchrone Manifeste und erkennt Manifest- sowie Tag-Abweichungen', () => {
+  it('akzeptiert synchrone Manifeste und erkennt Manifest-, Vererbungs- sowie Tag-Abweichungen', () => {
     const repo = createTempRepo();
     const ok = checkReleaseVersionFiles({ repoRoot: repo, tag: 'v0.1.0' });
     expect(ok.ok).toBe(true);
@@ -266,7 +291,27 @@ describe('check-release-version', () => {
     expect(ok.isPrerelease).toBe(false);
     expect(formatVersionReport(ok)).toContain('Release-Versionen OK: 0.1.0 (Stable)');
 
-    const mismatchRepo = createTempRepo({ coreCargo: '0.2.0' });
+    const tableInheritRepo = createTempRepo({
+      coreVersionLine: 'version = { workspace = true }',
+    });
+    expect(checkReleaseVersionFiles({ repoRoot: tableInheritRepo }).ok).toBe(true);
+
+    const hardcodedMemberRepo = createTempRepo({ coreVersionLine: 'version = "0.1.0"' });
+    const hardcodedMember = checkReleaseVersionFiles({ repoRoot: hardcodedMemberRepo });
+    expect(hardcodedMember.ok).toBe(false);
+    expect(hardcodedMember.violations[0]).toContain('version.workspace = true');
+
+    const missingInheritRepo = createTempRepo({ tauriCargoVersionLine: 'edition = "2024"' });
+    const missingInherit = checkReleaseVersionFiles({ repoRoot: missingInheritRepo });
+    expect(missingInherit.ok).toBe(false);
+    expect(missingInherit.violations[0]).toContain('version.workspace = true');
+
+    const tauriConfVersionRepo = createTempRepo({ tauriConfVersion: '0.1.0' });
+    const tauriConfVersion = checkReleaseVersionFiles({ repoRoot: tauriConfVersionRepo });
+    expect(tauriConfVersion.ok).toBe(false);
+    expect(tauriConfVersion.violations[0]).toContain('darf kein eigenes Feld "version" setzen');
+
+    const mismatchRepo = createTempRepo({ workspaceCargo: '0.2.0' });
     const mismatch = checkReleaseVersionFiles({ repoRoot: mismatchRepo });
     expect(mismatch.ok).toBe(false);
     expect(mismatch.violations[0]).toContain('Versionsabweichung zwischen Manifesten');
@@ -307,7 +352,8 @@ describe('check-release-version', () => {
 
     expect(run.status).toBe(0);
     expect(run.stdout).toContain('Release-Versionen aus Git-Tag v0.2.0 übernommen: 0.2.0 (Stable');
-    expect(run.stdout).toContain('apps/desktop/src-tauri/tauri.conf.json: 0.1.0 → 0.2.0');
+    expect(run.stdout).toContain('Cargo.toml: 0.1.0 → 0.2.0');
+    expect(run.stdout).toContain('apps/desktop/package.json: 0.1.0 → 0.2.0');
     expect(fs.readFileSync(outFile, 'utf8')).toBe('version=0.2.0\nis_prerelease=false\n');
 
     const summary = fs.readFileSync(summaryFile, 'utf8');
@@ -315,18 +361,21 @@ describe('check-release-version', () => {
     expect(summary).toContain('Aus Git-Tag `v0.2.0` übernommen');
     expect(summary).toContain('vorher in Manifesten: `0.1.0`');
 
+    const rootCargoText = fs.readFileSync(path.join(repo, 'Cargo.toml'), 'utf8');
+    expect(rootCargoText).toContain('version = "0.2.0" # app-version');
+
     const tauriConfText = fs.readFileSync(
       path.join(repo, 'apps/desktop/src-tauri/tauri.conf.json'),
       'utf8',
     );
-    expect(tauriConfText).toContain('"version": "0.2.0"');
+    expect(tauriConfText).not.toContain('"version"');
     expect(tauriConfText).toContain('"targets": ["deb"]');
 
     const tauriCargoText = fs.readFileSync(
       path.join(repo, 'apps/desktop/src-tauri/Cargo.toml'),
       'utf8',
     );
-    expect(tauriCargoText).toContain('version = "0.2.0" # app-version');
+    expect(tauriCargoText).toContain('version.workspace = true');
 
     const pkgLock = JSON.parse(
       fs.readFileSync(path.join(repo, 'apps/desktop/package-lock.json'), 'utf8'),
@@ -353,7 +402,7 @@ describe('check-release-version', () => {
 
   it('ist bei --sync-tag idempotent, wenn Manifeste und Lockfiles bereits synchron sind', () => {
     const repo = createTempRepo(
-      { tauriConf: '0.2.0', tauriCargo: '0.2.0', coreCargo: '0.2.0', desktopPkg: '0.2.0' },
+      { workspaceCargo: '0.2.0', desktopPkg: '0.2.0' },
       { includeLockfiles: true },
     );
     const summaryFile = path.join(repo, 'step-summary.md');
@@ -399,7 +448,7 @@ describe('check-release-version', () => {
     const repo = createTempRepo({}, { includeLockfiles: true });
     const summaryFile = path.join(repo, 'step-summary.md');
     const beforePkg = fs.readFileSync(path.join(repo, 'apps/desktop/package.json'), 'utf8');
-    const beforeCargo = fs.readFileSync(path.join(repo, 'crates/aibui-core/Cargo.toml'), 'utf8');
+    const beforeCargo = fs.readFileSync(path.join(repo, 'Cargo.toml'), 'utf8');
 
     const run = spawnSync(
       process.execPath,
@@ -421,9 +470,7 @@ describe('check-release-version', () => {
     expect(run.stderr).toContain('Ungültiges Release-Tag "v0.2.o"');
     expect(run.stderr).toContain('Es wurden keine Manifest-Dateien verändert.');
     expect(fs.readFileSync(path.join(repo, 'apps/desktop/package.json'), 'utf8')).toBe(beforePkg);
-    expect(fs.readFileSync(path.join(repo, 'crates/aibui-core/Cargo.toml'), 'utf8')).toBe(
-      beforeCargo,
-    );
+    expect(fs.readFileSync(path.join(repo, 'Cargo.toml'), 'utf8')).toBe(beforeCargo);
 
     const summary = fs.readFileSync(summaryFile, 'utf8');
     expect(summary).toContain('## Release-Versionsprüfung fehlgeschlagen');
@@ -454,7 +501,7 @@ describe('check-release-version', () => {
   });
 
   it('gibt bei strikter Abweichung den version:set-Hinweis und eine Markdown-Tabelle aus', () => {
-    const repo = createTempRepo({ coreCargo: '0.2.0' });
+    const repo = createTempRepo({ workspaceCargo: '0.2.0' });
     const summaryFile = path.join(repo, 'step-summary.md');
 
     const run = spawnSync(
@@ -468,15 +515,13 @@ describe('check-release-version', () => {
 
     const summary = fs.readFileSync(summaryFile, 'utf8');
     expect(summary).toContain('## Release-Versionsprüfung fehlgeschlagen');
-    expect(summary).toContain('| `crates/aibui-core/Cargo.toml` | `0.2.0` |');
+    expect(summary).toContain('| `Cargo.toml` | `0.2.0` |');
     expect(summary).toContain('npm run version:set --');
   });
 
   it('schreibt version und is_prerelease korrekt in --github-output', () => {
     const repo = createTempRepo({
-      tauriConf: '0.1.0-rc.1',
-      tauriCargo: '0.1.0-rc.1',
-      coreCargo: '0.1.0-rc.1',
+      workspaceCargo: '0.1.0-rc.1',
       desktopPkg: '0.1.0-rc.1',
     });
     const outFile = path.join(repo, 'github-output.txt');
@@ -498,6 +543,118 @@ describe('check-release-version', () => {
     expect(run.status).toBe(0);
     expect(run.stdout).toContain('0.1.0-rc.1 (Pre-Release)');
     expect(fs.readFileSync(outFile, 'utf8')).toBe('version=0.1.0-rc.1\nis_prerelease=true\n');
+  });
+
+  it('vergleicht SemVer, parst git describe und leitet Dev-Versionen identisch zu Rust ab', () => {
+    const cmp = (a, b) => compareSemver(parseSemver(a), parseSemver(b));
+    expect(cmp('0.3.0', '0.3.0-rc.1')).toBeGreaterThan(0);
+    expect(cmp('0.3.0-rc.2', '0.3.0-rc.10')).toBeLessThan(0);
+    expect(cmp('0.3.0-1', '0.3.0-alpha')).toBeLessThan(0);
+    expect(cmp('0.3.0-alpha', '0.3.0-alpha.1')).toBeLessThan(0);
+    expect(cmp('0.3.0+build.1', '0.3.0+build.2')).toBe(0);
+
+    expect(parseGitDescribeOutput('v0.3.0-0-g13dc2f5\n')).toEqual({
+      semver: parseSemver('0.3.0'),
+      distance: 0,
+    });
+    expect(parseGitDescribeOutput('v0.4.0-rc.1-11-gabcdef0')).toEqual({
+      semver: parseSemver('0.4.0-rc.1'),
+      distance: 11,
+    });
+    expect(parseGitDescribeOutput('0.3.0-0-g13dc2f5')).toBeNull();
+    expect(parseGitDescribeOutput('v0.3.0-0-x13dc2f5')).toBeNull();
+    expect(parseGitDescribeOutput('v0.3.0')).toBeNull();
+
+    expect(formatDevVersion(parseSemver('0.3.0'))).toBe('0.3.0-dev');
+    expect(formatDevVersion(parseSemver('0.4.0-rc.1'))).toBe('0.4.0-rc.1.dev');
+    expect(formatDevVersion(parseSemver('0.4.0-dev'))).toBe('0.4.0-dev');
+    expect(formatDevVersion(parseSemver('0.4.0-rc.1.dev'))).toBe('0.4.0-rc.1.dev');
+    expect(formatDevVersion(parseSemver('0.4.0-rc.1-dev'))).toBe('0.4.0-rc.1-dev');
+
+    expect(
+      resolveAppVersion({
+        envVersion: 'v1.2.3-rc.1',
+        manifestVersion: '0.1.0',
+        gitDescribe: 'v0.3.0-0-gabcdef0',
+      }),
+    ).toBe('1.2.3-rc.1');
+    expect(
+      resolveAppVersion({
+        envVersion: 'ungueltig',
+        manifestVersion: '0.1.0',
+        gitDescribe: 'v0.3.0-0-gabcdef0',
+      }),
+    ).toBe('0.3.0');
+    expect(
+      resolveAppVersion({
+        manifestVersion: '0.5.0',
+        gitDescribe: 'v0.3.0-0-gabcdef0',
+      }),
+    ).toBe('0.3.0');
+    expect(
+      resolveAppVersion({
+        manifestVersion: '0.1.0',
+        gitDescribe: 'v0.3.0-11-g13dc2f5',
+      }),
+    ).toBe('0.3.0-dev');
+    expect(
+      resolveAppVersion({
+        manifestVersion: '0.3.0',
+        gitDescribe: 'v0.3.0-11-g13dc2f5',
+      }),
+    ).toBe('0.3.0-dev');
+    expect(
+      resolveAppVersion({
+        manifestVersion: '0.5.0',
+        gitDescribe: 'v0.3.0-11-g13dc2f5',
+      }),
+    ).toBe('0.5.0');
+    expect(
+      resolveAppVersion({
+        manifestVersion: '0.1.0',
+        gitDescribe: 'v0.4.0-rc.1-3-g13dc2f5',
+      }),
+    ).toBe('0.4.0-rc.1.dev');
+    expect(resolveAppVersion({ manifestVersion: '0.1.0', gitDescribe: null })).toBe('0.1.0');
+  });
+
+  it('ermittelt resolveDesktopAppVersion aus Git-Tag, nachlaufendem Commit, höherem Manifest und Fallback', () => {
+    const nonGitRepo = createTempRepo({ workspaceCargo: '0.2.0', desktopPkg: '0.2.0' });
+    expect(resolveDesktopAppVersion({ repoRoot: nonGitRepo, envVersion: null })).toBe('0.2.0');
+
+    const repo = createTempRepo({ workspaceCargo: '0.1.0', desktopPkg: '0.1.0' });
+    const git = (...args) =>
+      spawnSync('git', args, {
+        cwd: repo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        },
+      });
+    expect(git('init', '-b', 'main').status).toBe(0);
+    expect(git('add', '.').status).toBe(0);
+    expect(git('commit', '-m', 'init').status).toBe(0);
+    expect(git('tag', 'v0.3.0').status).toBe(0);
+
+    expect(resolveDesktopAppVersion({ repoRoot: repo, envVersion: null })).toBe('0.3.0');
+
+    fs.writeFileSync(path.join(repo, 'README.md'), 'change\n', 'utf8');
+    expect(git('add', 'README.md').status).toBe(0);
+    expect(git('commit', '-m', 'next').status).toBe(0);
+    expect(resolveDesktopAppVersion({ repoRoot: repo, envVersion: null })).toBe('0.3.0-dev');
+
+    const bumped = spawnSync(
+      process.execPath,
+      [scriptPath, '--repo-root', repo, '--set-version', '0.4.0'],
+      { cwd: desktopRoot, encoding: 'utf8' },
+    );
+    expect(bumped.status).toBe(0);
+    expect(resolveDesktopAppVersion({ repoRoot: repo, envVersion: null })).toBe('0.4.0');
+    expect(resolveDesktopAppVersion({ repoRoot: repo, envVersion: 'v9.9.9' })).toBe('9.9.9');
   });
 
   it('läuft erfolgreich auf den echten Workspace-Manifesten', () => {

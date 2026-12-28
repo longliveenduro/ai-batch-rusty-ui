@@ -8,9 +8,11 @@
     ProviderSpec,
   } from './api';
 
+  import { formatBrandSubtitle } from './format';
   import { describeAutoNamingBadge } from './naming';
 
   let {
+    appVersion,
     providers,
     selectedProvider,
     currentProvider,
@@ -30,6 +32,7 @@
     onModeChange,
     onModelChange,
   }: {
+    appVersion: string;
     providers: ProviderSpec[];
     selectedProvider: ProviderId;
     currentProvider: ProviderSpec | null;
@@ -54,6 +57,7 @@
     currentKeyStatus?.source === 'keyring' ? 'Schlüsselbund' : currentKeyStatus?.source,
   );
   const namingBadge = $derived(describeAutoNamingBadge(autoName, geminiKeyConfigured));
+  const brandSubtitle = $derived(formatBrandSubtitle(appVersion));
 </script>
 
 <aside class="sidebar">
@@ -61,7 +65,7 @@
     <div class="brand-badge">AB</div>
     <div>
       <h1>AI Batch Rusty UI</h1>
-      <span>Ubuntu 26.04 · Wayland · M4</span>
+      <span data-testid="app-brand-subtitle">{brandSubtitle}</span>
     </div>
   </div>
 

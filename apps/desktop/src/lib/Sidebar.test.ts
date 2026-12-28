@@ -6,6 +6,7 @@ import { defaultModels, defaultPricing, defaultProviders } from '../test/tauriMo
 import type { KeyStatus, ModelItem, ModelPricingOverview, ProviderSpec } from './api';
 
 type SidebarProps = {
+  appVersion?: string;
   providers?: ProviderSpec[];
   selectedProvider?: 'gemini' | 'openai' | 'claude';
   currentProvider?: ProviderSpec | null;
@@ -30,6 +31,7 @@ function makeProps(overrides: SidebarProps = {}) {
   const providers = overrides.providers ?? defaultProviders();
   const selectedProvider = overrides.selectedProvider ?? 'gemini';
   return {
+    appVersion: overrides.appVersion ?? '0.3.0',
     providers,
     selectedProvider,
     currentProvider:
@@ -138,11 +140,14 @@ describe('Sidebar', () => {
     expect(screen.getByText('Nicht gesetzt (OPENAI_API_KEY)')).toBeInTheDocument();
   });
 
-  it('zeigt M4-Label, Preistabelle, Key-Quellen, Status-Badge und Auto-Naming-Hinweis', async () => {
+  it('zeigt aktuelle Versionsnummer in der Unterzeile, Preistabelle, Key-Quellen, Status-Badge und Auto-Naming-Hinweis', async () => {
     const user = userEvent.setup();
     const { rerender } = render(Sidebar, makeProps());
 
-    expect(screen.getByText('Ubuntu 26.04 · Wayland · M4')).toBeInTheDocument();
+    expect(screen.getByTestId('app-brand-subtitle')).toHaveTextContent(
+      'Ubuntu 26.04 · Wayland · v0.3.0',
+    );
+    expect(screen.queryByText(/M4/)).not.toBeInTheDocument();
     expect(screen.getByText('Stand: 18.12.2026 · inkl. Denk-Token')).toBeInTheDocument();
     expect(screen.getByText('Konfiguriert (Schlüsselbund)')).toBeInTheDocument();
     expect(
@@ -156,6 +161,7 @@ describe('Sidebar', () => {
 
     await rerender(
       makeProps({
+        appVersion: 'v0.4.0-rc.1',
         currentKeyStatus: {
           provider: 'gemini',
           display_name: 'Gemini',
@@ -167,6 +173,9 @@ describe('Sidebar', () => {
       }),
     );
 
+    expect(screen.getByTestId('app-brand-subtitle')).toHaveTextContent(
+      'Ubuntu 26.04 · Wayland · v0.4.0-rc.1',
+    );
     expect(screen.getByText('Konfiguriert (environment)')).toBeInTheDocument();
     expect(within(namingSummary).getByText('Key fehlt')).toHaveClass('badge', 'warn');
 
@@ -180,8 +189,15 @@ describe('Sidebar', () => {
     await user.click(checkbox);
     expect(checkbox).not.toBeChecked();
 
-    await rerender(makeProps({ autoName: false, geminiKeyConfigured: true }));
+    await rerender(makeProps({ appVersion: '0.3.0-dev', autoName: false, geminiKeyConfigured: true }));
+    expect(screen.getByTestId('app-brand-subtitle')).toHaveTextContent(
+      'Ubuntu 26.04 · Wayland · v0.3.0-dev',
+    );
     expect(within(namingSummary).getByText('Aus')).toHaveClass('badge');
     expect(within(namingSummary).getByText('Aus')).not.toHaveClass('ok', 'warn');
+
+    await rerender(makeProps({ appVersion: '' }));
+    expect(screen.getByTestId('app-brand-subtitle')).toHaveTextContent('Ubuntu 26.04 · Wayland');
+    expect(screen.getByTestId('app-brand-subtitle')).not.toHaveTextContent('· v');
   });
 });

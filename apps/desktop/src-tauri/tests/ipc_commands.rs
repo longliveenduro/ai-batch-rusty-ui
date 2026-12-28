@@ -2728,3 +2728,29 @@ fn set_and_delete_api_key_invalidate_cached_job_runner_provider() {
         .expect("Poll nach delete_api_key sollte neu bauen");
     assert_eq!(h.factory.create_calls(Provider::Gemini), 3);
 }
+
+#[test]
+fn app_info_returns_unified_app_version_and_runtime_mode() {
+    let h = Harness::new();
+    let info: Value = h
+        .invoke("app_info", json!({}))
+        .expect("app_info sollte gelingen");
+    assert_eq!(
+        info.get("version").and_then(Value::as_str),
+        Some(aibui_core::APP_VERSION)
+    );
+    assert_eq!(
+        info.get("runtime_mode").and_then(Value::as_str),
+        Some("tauri")
+    );
+    assert!(
+        info.get("config_dir")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        info.get("db_file")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.ends_with(".sqlite"))
+    );
+}
