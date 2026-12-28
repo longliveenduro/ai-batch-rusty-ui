@@ -92,12 +92,48 @@ fn log_provider_state_change(before: &JobEntry, after: &JobEntry) {
     );
 }
 
+/// Thread-sicherer Cache für erzeugte Anbieter-Clients mit Generationszähler gegen
+/// Race-Conditions bei gleichzeitiger Invalidierung während `spawn_blocking`.
+#[derive(Default)]
+struct ProviderCache {
+    clients: HashMap<Provider, Arc<dyn BatchProvider>>,
+    generations: HashMap<Provider, u64>,
+}
+
+impl ProviderCache {
+    fn lookup(&self, provider: Provider) -> (Option<Arc<dyn BatchProvider>>, u64) {
+        let client = self.clients.get(&provider).map(Arc::clone);
+        let generation = self.generations.get(&provider).copied().unwrap_or(0);
+        (client, generation)
+    }
+
+    fn store_if_current(
+        &mut self,
+        provider: Provider,
+        generation: u64,
+        client: Arc<dyn BatchProvider>,
+    ) -> Arc<dyn BatchProvider> {
+        let current = self.generations.get(&provider).copied().unwrap_or(0);
+        if current != generation {
+            return client;
+        }
+        Arc::clone(self.clients.entry(provider).or_insert(client))
+    }
+
+    fn invalidate(&mut self, provider: Provider) {
+        self.clients.remove(&provider);
+        let generation = self.generations.entry(provider).or_insert(0);
+        *generation = generation.wrapping_add(1);
+    }
+}
+
 /// Zentraler Koordinator für Job-Start, Polling-Schleife und Verlaufsaktionen.
 pub struct JobRunner {
     store: Arc<Mutex<JobStore>>,
     factory: Arc<dyn ProviderFactory>,
     events: Arc<dyn JobEventSink>,
     artifacts: ArtifactStore,
+    provider_cache: Mutex<ProviderCache>,
     poll_errors: Mutex<HashMap<String, u32>>,
     in_flight: Arc<Mutex<HashSet<String>>>,
 }
@@ -114,9 +150,49 @@ impl JobRunner {
             factory,
             events,
             artifacts,
+            provider_cache: Mutex::new(ProviderCache::default()),
             poll_errors: Mutex::new(HashMap::new()),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// Verwirft den gecachten Anbieter-Client für `provider` (z. B. nach dem Speichern,
+    /// Ändern oder Löschen eines API-Keys), sodass der nächste Aufruf einen neuen Client baut.
+    pub fn invalidate_provider(&self, provider: Provider) {
+        if let Ok(mut cache) = self.provider_cache.lock() {
+            cache.invalidate(provider);
+        }
+    }
+
+    fn lookup_cached_provider(&self, provider: Provider) -> (Option<Arc<dyn BatchProvider>>, u64) {
+        self.provider_cache
+            .lock()
+            .map(|cache| cache.lookup(provider))
+            .unwrap_or((None, 0))
+    }
+
+    fn store_cached_provider(
+        &self,
+        provider: Provider,
+        generation: u64,
+        client: Arc<dyn BatchProvider>,
+    ) -> Arc<dyn BatchProvider> {
+        match self.provider_cache.lock() {
+            Ok(mut cache) => cache.store_if_current(provider, generation, client),
+            Err(_) => client,
+        }
+    }
+
+    async fn get_or_create_provider(
+        &self,
+        provider: Provider,
+    ) -> Result<Arc<dyn BatchProvider>, CoreError> {
+        let (cached, generation) = self.lookup_cached_provider(provider);
+        if let Some(client) = cached {
+            return Ok(client);
+        }
+        let client = self.create_provider(provider).await?;
+        Ok(self.store_cached_provider(provider, generation, client))
     }
 
     fn lock_store(&self) -> Result<std::sync::MutexGuard<'_, JobStore>, CoreError> {
@@ -245,7 +321,7 @@ impl JobRunner {
     /// Validiert eine Startanfrage, prüft den API-Key und legt den lokalen Platzhalter an.
     pub async fn start(&self, req: StartJobRequest) -> Result<StartedJob, CoreError> {
         let prepared = prepare_start(req)?;
-        let provider = self.create_provider(prepared.provider).await?;
+        let provider = self.get_or_create_provider(prepared.provider).await?;
         let entry = placeholder_entry(&prepared);
         let placeholder = entry.name.clone();
         self.lock_store()?.upsert_job(&entry)?;
@@ -423,7 +499,7 @@ impl JobRunner {
         if entry.status != JobStatus::Running || entry.mode == ExecutionMode::LiveChat {
             return Ok(());
         }
-        let provider = match self.create_provider(entry.provider).await {
+        let provider = match self.get_or_create_provider(entry.provider).await {
             Ok(p) => p,
             Err(err) => {
                 self.record_poll_error(name, &err);
@@ -504,7 +580,7 @@ impl JobRunner {
         });
     }
 
-    /// Fragt alle laufenden Jobs einmal ab (Provider wird je Anbieter nur einmal erzeugt).
+    /// Fragt alle laufenden Jobs einmal ab (Anbieter-Clients werden über Abfragezyklen wiederverwendet).
     pub async fn poll_running_jobs(&self) {
         let running = match self
             .lock_store()
@@ -516,34 +592,35 @@ impl JobRunner {
                 return;
             }
         };
-        let mut cached: HashMap<Provider, Result<Arc<dyn BatchProvider>, CoreError>> =
-            HashMap::new();
+        let mut failed_providers: HashMap<Provider, CoreError> = HashMap::new();
         for entry in running {
-            self.poll_one_cached(&entry, &mut cached).await;
+            self.poll_one_cached(&entry, &mut failed_providers).await;
         }
     }
 
     async fn poll_one_cached(
         &self,
         entry: &JobEntry,
-        cached: &mut HashMap<Provider, Result<Arc<dyn BatchProvider>, CoreError>>,
+        failed_providers: &mut HashMap<Provider, CoreError>,
     ) {
         if self.error_count(&entry.name) >= MAX_POLL_ERRORS || entry.mode == ExecutionMode::LiveChat
         {
             return;
         }
-        if let std::collections::hash_map::Entry::Vacant(slot) = cached.entry(entry.provider) {
-            let res = self.create_provider(entry.provider).await;
-            slot.insert(res);
+        if let Some(err) = failed_providers.get(&entry.provider) {
+            self.record_poll_error(&entry.name, err);
+            return;
         }
-        match cached.get(&entry.provider) {
-            Some(Ok(provider)) => {
+        match self.get_or_create_provider(entry.provider).await {
+            Ok(provider) => {
                 let _ = self
                     .poll_entry_with_provider(entry.clone(), provider.as_ref(), false)
                     .await;
             }
-            Some(Err(err)) => self.record_poll_error(&entry.name, err),
-            None => {}
+            Err(err) => {
+                self.record_poll_error(&entry.name, &err);
+                failed_providers.insert(entry.provider, err);
+            }
         }
     }
 
@@ -577,7 +654,7 @@ impl JobRunner {
                 "Nur laufende Jobs können abgebrochen werden.".to_string(),
             ));
         }
-        let provider = self.create_provider(entry.provider).await?;
+        let provider = self.get_or_create_provider(entry.provider).await?;
         let handle = BatchJobHandle::from_job_entry(&entry);
         provider.cancel_batch(&handle).await?;
         let _ = self.poll_job(name, true).await;

@@ -48,7 +48,7 @@ use crate::live_chat::{
 pub struct AppState {
     pub paths: AppPaths,
     pub store: Arc<Mutex<JobStore>>,
-    pub secrets: SystemSecretStore,
+    pub secrets: Arc<dyn SecretStore>,
     pub prices: PriceBook,
     pub opener: Arc<dyn SystemOpener>,
 }
@@ -298,19 +298,28 @@ fn set_api_key(
     provider: Provider,
     value: String,
     state: State<'_, AppState>,
+    runner: State<'_, Arc<JobRunner>>,
 ) -> Result<(), String> {
     state
         .secrets
         .set_api_key(provider, &value)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    runner.invalidate_provider(provider);
+    Ok(())
 }
 
 #[tauri::command]
-fn delete_api_key(provider: Provider, state: State<'_, AppState>) -> Result<(), String> {
+fn delete_api_key(
+    provider: Provider,
+    state: State<'_, AppState>,
+    runner: State<'_, Arc<JobRunner>>,
+) -> Result<(), String> {
     state
         .secrets
         .delete_api_key(provider)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    runner.invalidate_provider(provider);
+    Ok(())
 }
 
 #[tauri::command]
@@ -395,7 +404,7 @@ pub fn run() {
     let app_state = AppState {
         paths,
         store: Arc::clone(&store),
-        secrets: SystemSecretStore,
+        secrets: Arc::new(SystemSecretStore),
         prices,
         opener: Arc::new(XdgSystemOpener),
     };

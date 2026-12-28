@@ -3,7 +3,7 @@
 //! Alle Tests laufen vollständig offline mit `JobStore::open_in_memory()`,
 //! `ArtifactStore` in einem temporären Verzeichnis und Fake-Provider-Implementierungen.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,11 +13,11 @@ use aibui_core::{
     AppPaths, ArtifactKind, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult,
     BatchProvider, BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
     DriveFileItem, DriveImportBatchResult, DriveImportResult, DriveItemKind, DriveStatus,
-    ExecutionMode, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
-    LabelChoice, LiveChatEvent, LiveChatProvider, LiveChatProviderFactory, LiveChatRequest,
-    LiveChatRunner, LiveChatSeed, LiveChatStreamEvent, MIME_PDF, PriceBook, Provider,
-    ProviderFactory, RetryLiveChatRequest, ReusedInputs, RowFile, SendLiveChatRequest,
-    StartJobRequest, StartedLiveChatTurn, SystemSecretStore, TALK_BEGIN, TALK_NEW, TokenUsage,
+    ExecutionMode, InMemorySecretStore, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus,
+    JobStore, KeySource, KeyStatus, LabelChoice, LiveChatEvent, LiveChatProvider,
+    LiveChatProviderFactory, LiveChatRequest, LiveChatRunner, LiveChatSeed, LiveChatStreamEvent,
+    MIME_PDF, PriceBook, Provider, ProviderFactory, RetryLiveChatRequest, ReusedInputs, RowFile,
+    SendLiveChatRequest, StartJobRequest, StartedLiveChatTurn, TALK_BEGIN, TALK_NEW, TokenUsage,
     UploadedFile, choose_label,
 };
 use aibui_desktop_lib::{
@@ -151,10 +151,28 @@ struct FakeFactory {
     fail_with: Mutex<Option<String>>,
     namer: Mutex<Option<Arc<dyn JobNamer>>>,
     namer_error: Mutex<Option<String>>,
+    create_calls: Mutex<HashMap<Provider, usize>>,
+}
+
+impl FakeFactory {
+    fn create_calls(&self, provider: Provider) -> usize {
+        self.create_calls
+            .lock()
+            .unwrap()
+            .get(&provider)
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 impl ProviderFactory for FakeFactory {
     fn create(&self, provider: Provider) -> Result<Arc<dyn BatchProvider>, CoreError> {
+        *self
+            .create_calls
+            .lock()
+            .unwrap()
+            .entry(provider)
+            .or_insert(0) += 1;
         if provider == Provider::OpenAi {
             return Err(CoreError::Validation(
                 "Der OpenAI-Provider ist noch nicht angebunden (folgt mit Issue #4).".to_string(),
@@ -480,6 +498,7 @@ impl Harness {
             fail_with: Mutex::new(None),
             namer: Mutex::new(None),
             namer_error: Mutex::new(None),
+            create_calls: Mutex::new(HashMap::new()),
         });
         let artifacts = ArtifactStore::new(data_dir);
         let opener_state = Arc::new(Mutex::new(RecordingOpenerState::default()));
@@ -505,7 +524,7 @@ impl Harness {
         let app_state = AppState {
             paths,
             store: Arc::clone(&store),
-            secrets: SystemSecretStore,
+            secrets: Arc::new(InMemorySecretStore::default()),
             prices: PriceBook::built_in(),
             opener,
         };
@@ -976,10 +995,12 @@ fn cancel_job_and_poll_job_now_cover_success_and_error_paths() {
     );
     assert_eq!(h.provider_state.lock().unwrap().poll_calls, 2);
 
-    // Fehlerpfad beim manuellen Nachpollen eines laufenden Jobs (z. B. fehlender Key).
+    // Fehlerpfad beim manuellen Nachpollen eines laufenden Jobs (z. B. gelöschter/fehlender Key).
     let running_three = sample_job("batches/run-3", JobStatus::Running, Vec::new());
     h.insert_job(&running_three);
     *h.factory.fail_with.lock().unwrap() = Some("API-Key fehlt".to_string());
+    h.invoke::<()>("delete_api_key", json!({ "provider": "gemini" }))
+        .expect("delete_api_key sollte gelingen");
     let poll_err = h
         .invoke::<()>("poll_job_now", json!({ "name": "batches/run-3" }))
         .unwrap_err();
@@ -2642,4 +2663,68 @@ fn focus_main_window_and_finished_job_event_work_over_ipc() {
             status: JobStatus::Succeeded,
         }]
     );
+}
+
+#[test]
+fn set_and_delete_api_key_invalidate_cached_job_runner_provider() {
+    let h = Harness::new();
+    let running = sample_job("batches/cache-1", JobStatus::Running, Vec::new());
+    h.insert_job(&running);
+
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/cache-1" }))
+        .expect("erster Poll sollte gelingen");
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/cache-1" }))
+        .expect("zweiter Poll sollte gelingen");
+    assert_eq!(h.factory.create_calls(Provider::Gemini), 1);
+
+    // Fehlerhaftes Speichern (leerer Key) invalidiert den funktionierenden Cache nicht.
+    assert!(
+        h.invoke::<()>(
+            "set_api_key",
+            json!({ "provider": "gemini", "value": "   " }),
+        )
+        .is_err()
+    );
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/cache-1" }))
+        .expect("Poll nach ungültigem set_api_key sollte Cache behalten");
+    assert_eq!(h.factory.create_calls(Provider::Gemini), 1);
+
+    // Änderung eines anderen Anbieters lässt den Gemini-Cache unangetastet.
+    h.invoke::<()>(
+        "set_api_key",
+        json!({ "provider": "openai", "value": "oai-key" }),
+    )
+    .expect("set_api_key für OpenAI sollte gelingen");
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/cache-1" }))
+        .expect("Poll nach OpenAI-Key-Änderung sollte Gemini-Cache behalten");
+    assert_eq!(h.factory.create_calls(Provider::Gemini), 1);
+
+    // Erfolgreiches Speichern für Gemini invalidiert den Gemini-Cache (danach wieder gecacht).
+    h.invoke::<()>(
+        "set_api_key",
+        json!({ "provider": "gemini", "value": "neues-geheimnis" }),
+    )
+    .expect("set_api_key für Gemini sollte gelingen");
+    let statuses: Vec<KeyStatus> = h
+        .invoke("get_api_key_statuses", json!({}))
+        .expect("get_api_key_statuses sollte gelingen");
+    let gemini_status = statuses
+        .iter()
+        .find(|s| s.provider == Provider::Gemini)
+        .expect("Gemini-Status muss enthalten sein");
+    assert!(gemini_status.configured);
+    assert_eq!(gemini_status.source, Some(KeySource::Memory));
+
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/cache-1" }))
+        .expect("Poll nach Gemini-Key-Änderung sollte neu bauen");
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/cache-1" }))
+        .expect("weiterer Poll sollte neuen Client wiederverwenden");
+    assert_eq!(h.factory.create_calls(Provider::Gemini), 2);
+
+    // Löschen für Gemini verwirft den Cache ebenfalls.
+    h.invoke::<()>("delete_api_key", json!({ "provider": "gemini" }))
+        .expect("delete_api_key für Gemini sollte gelingen");
+    h.invoke::<()>("poll_job_now", json!({ "name": "batches/cache-1" }))
+        .expect("Poll nach delete_api_key sollte neu bauen");
+    assert_eq!(h.factory.create_calls(Provider::Gemini), 3);
 }
