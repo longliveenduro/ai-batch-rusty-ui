@@ -181,7 +181,10 @@ export function parsePackageLock(content) {
     lock = JSON.parse(content);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`apps/desktop/package-lock.json konnte nicht als JSON geparst werden: ${message}`);
+    throw new Error(
+      `apps/desktop/package-lock.json konnte nicht als JSON geparst werden: ${message}`,
+      { cause: err },
+    );
   }
 
   if (!lock || typeof lock !== 'object' || !lock.packages || typeof lock.packages !== 'object' || Array.isArray(lock.packages)) {
@@ -341,7 +344,9 @@ function readLockFile(filePath, label) {
     return fs.readFileSync(filePath, 'utf8');
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`${label} konnte nicht gelesen werden (${filePath}): ${message}`);
+    throw new Error(`${label} konnte nicht gelesen werden (${filePath}): ${message}`, {
+      cause: err,
+    });
   }
 }
 
