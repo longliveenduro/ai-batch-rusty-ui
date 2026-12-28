@@ -15,11 +15,12 @@ async function getMermaid(): Promise<MermaidApi> {
   if (!mermaidPromise) {
     mermaidPromise = import('mermaid').then((mod) => {
       const api = mod.default;
+      // Mermaid v13 rendert Labels im Kern ausschließlich als SVG-<text> (ohne <foreignObject>);
+      // `flowchart.htmlLabels` wurde daher in v13 entfernt.
       api.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
         theme: 'dark',
-        flowchart: { htmlLabels: false },
         suppressErrorRendering: true,
       });
       return api;
