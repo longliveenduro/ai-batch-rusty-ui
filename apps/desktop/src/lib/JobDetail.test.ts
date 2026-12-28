@@ -44,7 +44,7 @@ describe('JobDetail', () => {
       baseProps({ job: makeJobEntry({ status: 'running', rows: [] }), onCancel }),
     );
 
-    expect(screen.getByText(/Status wird alle 10 Sekunden/i)).toBeInTheDocument();
+    expect(screen.getByText(/automatische Prüfung alle 10 Sekunden/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Abbrechen' }));
     expect(onCancel).toHaveBeenCalledWith('batches/test-1');
 
@@ -756,5 +756,70 @@ describe('JobDetail – Zeilenfehler, finish_notice, Kostenvergleich & Metadaten
       'false',
     );
     expect(container.querySelector<HTMLDetailsElement>('.row-raw-usage')!.open).toBe(false);
+  });
+});
+
+describe('JobDetail – Laufstatus', () => {
+  const runningJob = () =>
+    makeJobEntry({
+      status: 'running',
+      provider_state: 'JOB_STATE_RUNNING',
+      created: '2026-12-28T20:00:00',
+      rows: [],
+    });
+
+  it('zeigt Anbieter-Status, Laufzeit, letzte Prüfung und Hinweis zur Dauer', () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.parse('2026-12-28T21:05:00');
+      vi.setSystemTime(now);
+      render(JobDetail, baseProps({ job: runningJob(), lastCheckedAt: now - 4000 }));
+
+      const box = screen.getByRole('status');
+      expect(within(box).getByText('Wird beim Anbieter verarbeitet')).toBeInTheDocument();
+      expect(within(box).getByText('JOB_STATE_RUNNING')).toBeInTheDocument();
+      expect(box).toHaveTextContent('Läuft seit 1 Std. 5 Min.');
+      expect(box).toHaveTextContent('vor 4 s');
+      expect(box).toHaveTextContent('alle 10 Sekunden');
+      expect(box).toHaveTextContent('bis zu 24 Stunden');
+      expect(box).not.toHaveTextContent('keine erfolgreiche Statusabfrage');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('warnt, wenn die letzte erfolgreiche Prüfung über eine Minute zurückliegt', () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.parse('2026-12-28T21:05:00');
+      vi.setSystemTime(now);
+      render(JobDetail, baseProps({ job: runningJob(), lastCheckedAt: now - 61_000 }));
+      expect(screen.getByText(/Seit über einer Minute keine erfolgreiche Statusabfrage/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('erklärt, dass noch keine Prüfung erfolgt ist, und „Jetzt prüfen“ ruft onPollNow auf', async () => {
+    const user = userEvent.setup();
+    const onPollNow = vi.fn();
+    render(JobDetail, baseProps({ job: runningJob(), onPollNow }));
+    expect(screen.getByText(/Noch keine erfolgreiche Prüfung/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Jetzt prüfen' }));
+    expect(onPollNow).toHaveBeenCalledWith('batches/test-1');
+  });
+
+  it('blendet „Jetzt prüfen“ im Demo-Modus sowie die Box bei Fertig und Live-Chat aus', () => {
+    const { unmount } = render(JobDetail, baseProps({ job: runningJob(), isDemo: true }));
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Jetzt prüfen' })).toBeNull();
+    unmount();
+
+    const done = render(JobDetail, baseProps({ job: makeJobEntry({ status: 'succeeded' }) }));
+    expect(screen.queryByRole('status')).toBeNull();
+    done.unmount();
+
+    render(JobDetail, baseProps({ job: { ...runningJob(), mode: 'live_chat' } }));
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });

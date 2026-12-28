@@ -1167,3 +1167,103 @@ async fn cross_provider_naming_uses_gemini_namer_without_blocking_without_key() 
     assert_eq!(entry.label, "Vertrag prüfen");
     assert_eq!(namer_state.lock().unwrap().calls.len(), 1);
 }
+
+fn count_events(sink: &CollectingSink, pred: impl Fn(&JobEvent) -> bool) -> usize {
+    sink.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| pred(e))
+        .count()
+}
+
+#[tokio::test]
+async fn unchanged_poll_emits_polled_but_no_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let TestHarness {
+        runner,
+        store: _store,
+        state: _state,
+        sink,
+    } = setup(JobStore::open_in_memory().unwrap(), dir.path());
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+    // Erste Abfrage setzt erstmals den Anbieter-Status (Änderung); danach ist alles stabil.
+    runner.poll_running_jobs().await;
+    let updates_before = count_events(&sink, |e| matches!(e, JobEvent::Updated { .. }));
+
+    runner.poll_running_jobs().await;
+    runner.poll_running_jobs().await;
+
+    assert_eq!(
+        count_events(&sink, |e| matches!(e, JobEvent::Polled { .. })),
+        3
+    );
+    assert_eq!(
+        count_events(&sink, |e| matches!(e, JobEvent::Updated { .. })),
+        updates_before
+    );
+}
+
+#[tokio::test]
+async fn state_change_poll_emits_polled_and_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let TestHarness {
+        runner,
+        store: _store,
+        state,
+        sink,
+    } = setup(JobStore::open_in_memory().unwrap(), dir.path());
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+    let updates_before = count_events(&sink, |e| matches!(e, JobEvent::Updated { .. }));
+
+    state
+        .lock()
+        .unwrap()
+        .poll_results
+        .push_back(Ok(succeeded_poll()));
+    runner.poll_running_jobs().await;
+
+    assert!(sink.events.lock().unwrap().iter().any(|e| matches!(
+        e,
+        JobEvent::Polled {
+            status: JobStatus::Succeeded,
+            ..
+        }
+    )));
+    assert_eq!(
+        count_events(&sink, |e| matches!(e, JobEvent::Updated { .. })),
+        updates_before + 1
+    );
+}
+
+#[tokio::test]
+async fn successful_poll_after_error_emits_polled() {
+    let dir = tempfile::tempdir().unwrap();
+    let TestHarness {
+        runner,
+        store: _store,
+        state,
+        sink,
+    } = setup(JobStore::open_in_memory().unwrap(), dir.path());
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+
+    state
+        .lock()
+        .unwrap()
+        .poll_results
+        .push_back(Err(CoreError::Http("Timeout".to_string())));
+    runner.poll_running_jobs().await;
+    assert_eq!(
+        count_events(&sink, |e| matches!(e, JobEvent::Polled { .. })),
+        0
+    );
+
+    runner.poll_running_jobs().await;
+    assert_eq!(
+        count_events(&sink, |e| matches!(e, JobEvent::Polled { .. })),
+        1
+    );
+}

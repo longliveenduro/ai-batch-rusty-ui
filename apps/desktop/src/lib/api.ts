@@ -196,7 +196,8 @@ export type JobEvent =
       generated: boolean;
       warning: string | null;
     }
-  | { kind: 'removed'; name: string };
+  | { kind: 'removed'; name: string }
+  | { kind: 'polled'; name: string; status: JobStatus; provider_state: string };
 
 export interface LiveChatSeedTurn {
   prompt: string;

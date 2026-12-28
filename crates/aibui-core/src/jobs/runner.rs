@@ -64,6 +64,34 @@ impl Drop for InFlightGuard {
     }
 }
 
+/// Übernimmt das Ergebnis einer Statusabfrage in den gespeicherten Eintrag.
+fn merge_poll_result(current: &mut JobEntry, result: BatchPollResult) {
+    current.status = result.status;
+    current.provider_state = Some(result.provider_state);
+    if let Some(mut rows) = result.rows {
+        sort_rows(&mut rows);
+        current.rows = rows;
+    }
+    current.error = result.error;
+    if result.api_model.is_some() {
+        current.api_model = result.api_model;
+    }
+}
+
+/// Protokolliert Wechsel des Anbieter-Status (z. B. `PENDING` → `RUNNING`).
+fn log_provider_state_change(before: &JobEntry, after: &JobEntry) {
+    if before.provider_state == after.provider_state {
+        return;
+    }
+    tracing::info!(
+        job = %after.name,
+        from = ?before.provider_state,
+        to = ?after.provider_state,
+        status = after.status.as_str(),
+        "Anbieter-Status geändert"
+    );
+}
+
 /// Zentraler Koordinator für Job-Start, Polling-Schleife und Verlaufsaktionen.
 pub struct JobRunner {
     store: Arc<Mutex<JobStore>>,
@@ -439,22 +467,19 @@ impl JobRunner {
             return Ok(());
         };
         let before = current.clone();
-        current.status = result.status;
-        current.provider_state = Some(result.provider_state);
-        if let Some(mut rows) = result.rows {
-            sort_rows(&mut rows);
-            current.rows = rows;
-        }
-        current.error = result.error;
-        if result.api_model.is_some() {
-            current.api_model = result.api_model;
-        }
+        merge_poll_result(&mut current, result);
         let changed = current != before;
         if changed {
             store.upsert_job(&current)?;
         }
         drop(store);
         self.clear_error(name);
+        log_provider_state_change(&before, &current);
+        self.events.emit(JobEvent::Polled {
+            name: current.name.clone(),
+            status: current.status,
+            provider_state: current.provider_state.clone().unwrap_or_default(),
+        });
         if changed {
             self.events.emit(JobEvent::Updated {
                 name: current.name,
