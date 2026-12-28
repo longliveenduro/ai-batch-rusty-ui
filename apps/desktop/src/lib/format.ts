@@ -34,6 +34,16 @@ export interface TokenTotals {
   cachePercent: number | null;
 }
 
+export function formatAppVersion(version: string): string {
+  const clean = version.trim().replace(/^v+/i, '');
+  return clean ? `v${clean}` : '';
+}
+
+export function formatBrandSubtitle(version: string): string {
+  const tag = formatAppVersion(version);
+  return tag ? `Ubuntu 26.04 · Wayland · ${tag}` : 'Ubuntu 26.04 · Wayland';
+}
+
 export function providerLabel(provider: ProviderId): string {
   return PROVIDER_LABELS[provider] ?? provider;
 }

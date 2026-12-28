@@ -7,6 +7,7 @@
   import SettingsPanel from './lib/SettingsPanel.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import {
+    APP_VERSION,
     cancelJob,
     cancelLiveChat,
     continueJobConversation,
@@ -937,6 +938,7 @@
 
 <div class="app-shell">
   <Sidebar
+    appVersion={appInfo?.version ?? APP_VERSION}
     {providers}
     {selectedProvider}
     {currentProvider}

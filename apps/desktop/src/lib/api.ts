@@ -452,10 +452,12 @@ const MOCK_MODELS: Record<ProviderId, ModelItem[]> = {
   ],
 };
 
+export const APP_VERSION: string = __APP_VERSION__;
+
 export async function getAppInfo(): Promise<AppInfo> {
   if (isTauriRuntime()) return invoke<AppInfo>('app_info');
   return {
-    version: '0.1.0',
+    version: APP_VERSION,
     config_dir: '~/.config/ai-batch-rusty-ui',
     data_dir: '~/.local/share/ai-batch-rusty-ui',
     prices_file: '~/.config/ai-batch-rusty-ui/prices.toml',

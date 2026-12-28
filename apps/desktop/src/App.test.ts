@@ -2,8 +2,9 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import type { JobEntry } from './lib/api';
+import { APP_VERSION, type JobEntry } from './lib/api';
 import {
+  defaultAppInfo,
   defaultKeyStatuses,
   makeJobEntry,
   makeReusedInputs,
@@ -2055,5 +2056,29 @@ describe('App – Desktop-Benachrichtigungen (#122)', () => {
       expect(tauri.calls.some((c) => c.cmd === 'focus_main_window')).toBe(true);
     });
     expect(screen.getByTestId('notification-settings-card')).toBeInTheDocument();
+  });
+
+  it('zeigt links oben im Tauri-Modus die Version aus app_info und in der Browser-Vorschau APP_VERSION', async () => {
+    setupTauriMocks({
+      appInfo: { ...defaultAppInfo(), version: '0.4.0' },
+    });
+    const tauriView = render(App);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-brand-subtitle')).toHaveTextContent(
+        'Ubuntu 26.04 · Wayland · v0.4.0',
+      );
+    });
+    expect(screen.queryByText(/M4/)).not.toBeInTheDocument();
+    tauriView.unmount();
+
+    setupTauriMocks({ tauriRuntime: false });
+    render(App);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-brand-subtitle')).toHaveTextContent(
+        `Ubuntu 26.04 · Wayland · v${APP_VERSION}`,
+      );
+    });
   });
 });

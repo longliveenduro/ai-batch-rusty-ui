@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APP_VERSION,
   activeFilesHint,
   cancelJob,
   continueJobConversation,
@@ -63,6 +64,10 @@ describe('api – Browser-Mock-Fallbacks', () => {
 
     const info = await getAppInfo();
     expect(info.runtime_mode).toBe('browser_mock');
+    expect(info.version).toBe(APP_VERSION);
+    expect(info.version).toMatch(
+      /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/,
+    );
     expect(info.default_name_model).toBe('gemini-3.5-flash-lite');
 
     const providers = await listProviders();

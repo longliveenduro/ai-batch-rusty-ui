@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use aibui_core::{
-    AppPaths, ArtifactStore, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
+    APP_VERSION, AppPaths, ArtifactStore, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
     DefaultLiveChatProviderFactory, DefaultProviderFactory, DriveConfig, DriveService,
     EFFORTS_AS_OF, ExecutionMode, FinishNotice, ImportReport, JobEntry, JobRow, JobRunner,
     JobStore, KeyStatus, LiveChatRunner, ModelPricingOverview, NAME_SOURCE_CHARS,
@@ -170,7 +170,7 @@ fn format_date_tuple(date: (i32, u32, u32)) -> String {
 #[tauri::command]
 fn app_info(state: State<'_, AppState>) -> AppInfoDto {
     AppInfoDto {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: APP_VERSION.to_string(),
         config_dir: state.paths.config_dir.display().to_string(),
         data_dir: state.paths.data_dir.display().to_string(),
         prices_file: state.paths.prices_file.display().to_string(),
