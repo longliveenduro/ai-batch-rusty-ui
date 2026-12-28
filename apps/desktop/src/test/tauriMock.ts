@@ -32,8 +32,15 @@ export const openDialogMock = vi.fn<
 export const saveDialogMock = vi.fn<
   (options?: Record<string, unknown>) => Promise<string | null>
 >();
+export const isPermissionGrantedMock = vi.fn<() => Promise<boolean>>();
+export const requestPermissionMock = vi.fn<() => Promise<string>>();
+export const sendNotificationMock = vi.fn<(options: unknown) => void>();
+export const onNotificationActionMock = vi.fn<
+  (callback: (action: unknown) => void) => Promise<{ unregister: () => Promise<void> }>
+>();
 
 const listeners = new Map<string, Set<EventHandler>>();
+const notificationActionListeners = new Set<(action: unknown) => void>();
 let nextListenerId = 1;
 
 export function enableTauriRuntime(): void {
@@ -281,15 +288,32 @@ export interface TauriMockController {
   setDialogResult: (next: string | string[] | null) => void;
   setSaveDialogResult: (next: string | null) => void;
   listenerCount: (event?: string) => number;
+  emitNotificationAction: (action: unknown) => void;
+  notificationActionListenerCount: () => number;
 }
 
 export function resetTauriMocks(): void {
   listeners.clear();
+  notificationActionListeners.clear();
   nextListenerId = 1;
   invokeMock.mockReset();
   listenMock.mockReset();
   openDialogMock.mockReset();
   saveDialogMock.mockReset();
+  isPermissionGrantedMock.mockReset();
+  requestPermissionMock.mockReset();
+  sendNotificationMock.mockReset();
+  onNotificationActionMock.mockReset();
+  isPermissionGrantedMock.mockResolvedValue(true);
+  requestPermissionMock.mockResolvedValue('granted');
+  onNotificationActionMock.mockImplementation(async (callback) => {
+    notificationActionListeners.add(callback);
+    return {
+      unregister: async () => {
+        notificationActionListeners.delete(callback);
+      },
+    };
+  });
   disableTauriRuntime();
 }
 
@@ -335,6 +359,8 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
         return [...jobs];
       case 'drive_status':
         return defaultDriveStatus();
+      case 'focus_main_window':
+        return null;
       default:
         throw new Error(`Unerwarteter Tauri-Command im Test: ${cmd}`);
     }
@@ -384,6 +410,14 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
     },
     listenerCount(event = 'job-event') {
       return listeners.get(event)?.size ?? 0;
+    },
+    emitNotificationAction(action: unknown) {
+      for (const listener of notificationActionListeners) {
+        listener(action);
+      }
+    },
+    notificationActionListenerCount() {
+      return notificationActionListeners.size;
     },
   };
 }

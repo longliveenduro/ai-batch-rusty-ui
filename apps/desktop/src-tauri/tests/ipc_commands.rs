@@ -2594,3 +2594,52 @@ fn drive_ipc_commands_lifecycle_and_import_into_start_pipeline() {
     let disconnected: DriveStatus = h.invoke("drive_disconnect", json!({})).unwrap();
     assert!(!disconnected.connected);
 }
+
+#[test]
+fn focus_main_window_and_finished_job_event_work_over_ipc() {
+    let h = Harness::new();
+    let _: () = h.invoke("focus_main_window", json!({})).unwrap();
+
+    let mut running = sample_job("batches/notify-1", JobStatus::Running, Vec::new());
+    running.label = "Wichtiger Report".to_string();
+    running.mode = ExecutionMode::Background;
+    h.insert_job(&running);
+
+    h.provider_state
+        .lock()
+        .unwrap()
+        .poll_results
+        .push_back(Ok(BatchPollResult {
+            status: JobStatus::Succeeded,
+            provider_state: "JOB_STATE_SUCCEEDED".to_string(),
+            rows: None,
+            error: None,
+            api_model: None,
+        }));
+
+    let _: () = h
+        .invoke("poll_job_now", json!({ "name": "batches/notify-1" }))
+        .unwrap();
+    let _: () = h
+        .invoke("poll_job_now", json!({ "name": "batches/notify-1" }))
+        .unwrap();
+
+    let finished: Vec<JobEvent> = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, JobEvent::Finished { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        finished,
+        vec![JobEvent::Finished {
+            name: "batches/notify-1".to_string(),
+            label: "Wichtiger Report".to_string(),
+            provider: Provider::Gemini,
+            mode: ExecutionMode::Background,
+            status: JobStatus::Succeeded,
+        }]
+    );
+}

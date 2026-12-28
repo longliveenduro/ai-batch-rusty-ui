@@ -197,7 +197,15 @@ export type JobEvent =
       warning: string | null;
     }
   | { kind: 'removed'; name: string }
-  | { kind: 'polled'; name: string; status: JobStatus; provider_state: string };
+  | { kind: 'polled'; name: string; status: JobStatus; provider_state: string }
+  | {
+      kind: 'finished';
+      name: string;
+      label: string;
+      provider: ProviderId;
+      mode: ExecutionMode;
+      status: JobStatus;
+    };
 
 export interface LiveChatSeedTurn {
   prompt: string;
@@ -462,6 +470,12 @@ export async function getAppInfo(): Promise<AppInfo> {
     name_source_chars: 1500,
     runtime_mode: 'browser_mock',
   };
+}
+
+export async function focusMainWindow(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('focus_main_window');
+  }
 }
 
 export async function listProviders(): Promise<ProviderSpec[]> {

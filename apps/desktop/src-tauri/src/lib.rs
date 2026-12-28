@@ -325,10 +325,20 @@ fn import_legacy_jobs(path: String, state: State<'_, AppState>) -> Result<Import
         .map_err(|err| err.to_string())
 }
 
+#[tauri::command]
+fn focus_main_window<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// Registriert alle IPC-Commands des Desktop-Hosts (gemeinsam für App-Start und `tauri::test`).
 pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
         app_info,
+        focus_main_window,
         list_providers,
         list_models,
         model_pricing,
@@ -393,6 +403,7 @@ pub fn run() {
     register_commands(
         tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_notification::init())
             .manage(app_state)
             .setup(move |app| {
                 let cache: Arc<dyn aibui_core::FileCacheStore> =

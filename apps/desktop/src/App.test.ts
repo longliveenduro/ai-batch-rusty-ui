@@ -1919,3 +1919,141 @@ describe('App – Hinweistext-Lebenszyklus im Tab „Neue Anfrage“ (#114)', ()
     await waitFor(() => expect(screen.queryByText(missingNote)).not.toBeInTheDocument());
   });
 });
+
+describe('App – Desktop-Benachrichtigungen (#122)', () => {
+  it('sendet genau eine Benachrichtigung beim finished-Event und nicht bei polled/updated', async () => {
+    const tauri = setupTauriMocks({
+      jobs: [makeJobEntry({ name: 'batches/n-1', label: 'Nachtlauf', status: 'running' })],
+    });
+    const { sendNotificationMock } = await import('./test/tauriMock');
+    render(App);
+
+    await waitFor(() => expect(tauri.listenerCount('job-event')).toBe(1));
+    await waitFor(() => expect(tauri.notificationActionListenerCount()).toBe(1));
+
+    tauri.emitJobEvent({
+      kind: 'polled',
+      name: 'batches/n-1',
+      status: 'running',
+      provider_state: 'JOB_STATE_RUNNING',
+    });
+    tauri.emitJobEvent({
+      kind: 'updated',
+      name: 'batches/n-1',
+      previous_name: null,
+      status: 'succeeded',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sendNotificationMock).not.toHaveBeenCalled();
+
+    tauri.emitJobEvent({
+      kind: 'finished',
+      name: 'batches/n-1',
+      label: 'Nachtlauf',
+      provider: 'gemini',
+      mode: 'batch',
+      status: 'succeeded',
+    });
+    await waitFor(() => {
+      expect(sendNotificationMock).toHaveBeenCalledTimes(1);
+    });
+    expect(sendNotificationMock).toHaveBeenCalledWith({
+      title: 'Batch abgeschlossen',
+      body: '„Nachtlauf“ ist fertig.',
+      extra: { jobName: 'batches/n-1' },
+    });
+  });
+
+  it('persistiert Deaktivierung über Remount, unterdrückt Meldungen und unterstützt Test-Button', async () => {
+    const user = userEvent.setup();
+    const tauri = setupTauriMocks({ jobs: [] });
+    const { sendNotificationMock } = await import('./test/tauriMock');
+    const first = render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Import & Einstellungen' }));
+    const checkbox = await screen.findByRole('checkbox', {
+      name: 'Desktop-Benachrichtigungen bei Job-Abschluss aktivieren',
+    });
+    expect(checkbox).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Test-Benachrichtigung senden' }));
+    expect(
+      await screen.findByText('Test-Benachrichtigung wurde an das System gesendet.'),
+    ).toHaveClass('notice', 'ok');
+    expect(sendNotificationMock).toHaveBeenCalledTimes(1);
+    sendNotificationMock.mockClear();
+
+    await user.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+    tauri.emitJobEvent({
+      kind: 'finished',
+      name: 'batches/n-off',
+      label: 'Stumm',
+      provider: 'gemini',
+      mode: 'batch',
+      status: 'failed',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sendNotificationMock).not.toHaveBeenCalled();
+
+    first.unmount();
+    const secondTauri = setupTauriMocks({ jobs: [] });
+    render(App);
+    await waitFor(() => expect(secondTauri.listenerCount('job-event')).toBe(1));
+    await user.click(await screen.findByRole('button', { name: 'Import & Einstellungen' }));
+    expect(
+      await screen.findByRole('checkbox', {
+        name: 'Desktop-Benachrichtigungen bei Job-Abschluss aktivieren',
+      }),
+    ).not.toBeChecked();
+  });
+
+  it('fokussiert bei Klick das Hauptfenster und öffnet den zugehörigen Job auch trotz Suchfilter', async () => {
+    const user = userEvent.setup();
+    const jobs = [
+      makeJobEntry({ name: 'batches/a', label: 'Anderer Lauf' }),
+      makeJobEntry({ name: 'batches/target', label: 'Ziel-Bericht' }),
+    ];
+    const tauri = setupTauriMocks({
+      onInvoke(cmd, args) {
+        if (cmd === 'list_jobs') {
+          const q = String(args?.search ?? '').trim().toLowerCase();
+          return q ? jobs.filter((j) => j.label.toLowerCase().includes(q)) : jobs;
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await waitFor(() => expect(tauri.notificationActionListenerCount()).toBe(1));
+
+    // Suchfilter setzen, der den Ziel-Job ausschließt
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    const search = screen.getByPlaceholderText(/Suchen/i);
+    await user.type(search, 'Anderer');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Anderer Lauf' })).toBeInTheDocument();
+    });
+
+    // Klick auf Job-Benachrichtigung wechselt zu Tab & Job und hebt Suchfilter auf
+    await user.click(screen.getByRole('button', { name: 'Import & Einstellungen' }));
+    tauri.emitNotificationAction({
+      actionId: 'tap',
+      notification: { extra: { jobName: 'batches/target' } },
+    });
+
+    await waitFor(() => {
+      expect(tauri.calls.some((c) => c.cmd === 'focus_main_window')).toBe(true);
+      expect(screen.getByRole('heading', { name: 'Ziel-Bericht' })).toBeInTheDocument();
+    });
+
+    // Klick ohne jobName fokussiert nur das Fenster, ohne Tab zu wechseln
+    tauri.calls.length = 0;
+    await user.click(screen.getByRole('button', { name: 'Import & Einstellungen' }));
+    tauri.emitNotificationAction({ actionId: 'tap', notification: {} });
+    await waitFor(() => {
+      expect(tauri.calls.some((c) => c.cmd === 'focus_main_window')).toBe(true);
+    });
+    expect(screen.getByTestId('notification-settings-card')).toBeInTheDocument();
+  });
+});

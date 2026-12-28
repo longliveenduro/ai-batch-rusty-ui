@@ -1,5 +1,6 @@
 <script lang="ts">
   import DriveSettingsCard from './DriveSettingsCard.svelte';
+  import NotificationSettingsCard from './NotificationSettingsCard.svelte';
   import type { AppInfo, KeyStatus, ProviderId, ProviderSpec } from './api';
   import type { SettingsNotice } from './jobState';
 
@@ -8,6 +9,8 @@
     keyStatuses,
     appInfo,
     settingsMessage,
+    notificationsEnabled,
+    onNotificationsEnabledChange,
     onSaveKey,
     onDeleteKey,
     onImportLegacy,
@@ -16,6 +19,8 @@
     keyStatuses: KeyStatus[];
     appInfo: AppInfo | null;
     settingsMessage: SettingsNotice | null;
+    notificationsEnabled: boolean;
+    onNotificationsEnabledChange: (enabled: boolean) => void;
     onSaveKey: (provider: ProviderId, value: string) => Promise<boolean>;
     onDeleteKey: (provider: ProviderId) => void | Promise<void>;
     onImportLegacy: (path: string) => void | Promise<void>;
@@ -106,6 +111,8 @@
 </div>
 
 <DriveSettingsCard />
+
+<NotificationSettingsCard enabled={notificationsEnabled} onToggle={onNotificationsEnabledChange} />
 
 <div class="card">
   <h2>Migration aus <code>ai-batch-ui</code></h2>
