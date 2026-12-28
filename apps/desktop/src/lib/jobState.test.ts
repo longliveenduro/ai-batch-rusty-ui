@@ -3,13 +3,18 @@ import {
   STANDARD_EFFORT,
   buildLabelChosenNotice,
   countPrompts,
+  createSubmitNoticeGuard,
   defaultEffortForModel,
   defaultMaxOutputTokens,
+  isTerminalJobStatus,
   matchesSubmittedJob,
   omitKeys,
   replaceJobRowFile,
   resolveSelectedJobName,
+  resolveSubmittedJobUpdate,
+  shouldDismissSubmitNotice,
   unreadyProviderHint,
+  type ComposerDraft,
 } from './jobState';
 import { defaultModels, defaultProviders, makeJobEntry } from '../test/tauriMock';
 
@@ -140,5 +145,130 @@ describe('jobState', () => {
     expect(next[0].rows[0].files).toEqual([healed, sibling]);
     expect(next[1].rows[0].files).toEqual([failFile]);
     expect(job1.rows[0].files[0]).toEqual(failFile);
+  });
+
+  it('erkennt terminale Job-Status zuverlässig', () => {
+    expect(isTerminalJobStatus('succeeded')).toBe(true);
+    expect(isTerminalJobStatus('failed')).toBe(true);
+    expect(isTerminalJobStatus('cancelled')).toBe(true);
+    expect(isTerminalJobStatus('expired')).toBe(true);
+
+    expect(isTerminalJobStatus('submitting')).toBe(false);
+    expect(isTerminalJobStatus('running')).toBe(false);
+    expect(isTerminalJobStatus('legacy_sync')).toBe(false);
+    expect(isTerminalJobStatus('unknown')).toBe(false);
+  });
+
+  it('löst Status-Updates für den zuletzt gestarteten Job korrekt auf', () => {
+    expect(
+      resolveSubmittedJobUpdate(
+        { kind: 'updated', name: 'batches/1', previous_name: null, status: 'succeeded' },
+        null,
+      ),
+    ).toEqual({ nextSubmittedName: null, shouldClearNotice: false });
+
+    expect(
+      resolveSubmittedJobUpdate(
+        { kind: 'updated', name: 'batches/other', previous_name: null, status: 'succeeded' },
+        'batches/mine',
+      ),
+    ).toEqual({ nextSubmittedName: 'batches/mine', shouldClearNotice: false });
+
+    expect(
+      resolveSubmittedJobUpdate(
+        { kind: 'updated', name: 'batches/mine', previous_name: 'lokal/p1', status: 'running' },
+        'lokal/p1',
+      ),
+    ).toEqual({ nextSubmittedName: 'batches/mine', shouldClearNotice: false });
+
+    for (const status of ['succeeded', 'failed', 'cancelled', 'expired'] as const) {
+      expect(
+        resolveSubmittedJobUpdate(
+          { kind: 'updated', name: 'batches/mine', previous_name: null, status },
+          'batches/mine',
+        ),
+      ).toEqual({ nextSubmittedName: null, shouldClearNotice: true });
+    }
+
+    expect(
+      resolveSubmittedJobUpdate(
+        { kind: 'updated', name: 'lokal/p1', previous_name: null, status: 'failed' },
+        'lokal/p1',
+      ),
+    ).toEqual({ nextSubmittedName: null, shouldClearNotice: true });
+  });
+
+  it('steuert das Ausblenden von Submit-Hinweisen im Modus any_change und files_only', () => {
+    const baseDraft: ComposerDraft = {
+      provider: 'gemini',
+      mode: 'batch',
+      model: 'gemini-4-carbon',
+      files: ['/tmp/a.pdf'],
+      system: 'Kurz',
+      promptsText: 'Prompt',
+      effort: 'high',
+      maxOutputTokens: 32768,
+      jobLabel: '',
+      enablePromptCache: false,
+      enableCodeExecution: false,
+      autoName: true,
+      nameModel: 'gemini-3.5-flash-lite',
+      nameThink: 'medium',
+    };
+
+    expect(shouldDismissSubmitNotice(null, baseDraft)).toBe(false);
+
+    const anyGuard = createSubmitNoticeGuard(baseDraft, 'any_change');
+    expect(shouldDismissSubmitNotice(anyGuard, { ...baseDraft, files: ['/tmp/a.pdf'] })).toBe(
+      false,
+    );
+
+    const mutations: Partial<ComposerDraft>[] = [
+      { provider: 'claude' },
+      { mode: 'background' },
+      { model: 'gemini-4-neon' },
+      { files: ['/tmp/a.pdf', '/tmp/b.pdf'] },
+      { files: [] },
+      { system: 'Ausführlich' },
+      { promptsText: 'Neuer Prompt' },
+      { effort: 'low' },
+      { maxOutputTokens: 65536 },
+      { maxOutputTokens: null },
+      { jobLabel: 'Titel' },
+      { enablePromptCache: true },
+      { enableCodeExecution: true },
+      { autoName: false },
+      { nameModel: 'gemini-custom' },
+      { nameThink: 'low' },
+    ];
+    for (const patch of mutations) {
+      expect(shouldDismissSubmitNotice(anyGuard, { ...baseDraft, ...patch })).toBe(true);
+    }
+
+    const filesGuard = createSubmitNoticeGuard(baseDraft, 'files_only');
+    expect(shouldDismissSubmitNotice(filesGuard, { ...baseDraft, files: ['/tmp/a.pdf'] })).toBe(
+      false,
+    );
+    expect(
+      shouldDismissSubmitNotice(filesGuard, {
+        ...baseDraft,
+        promptsText: 'Geändert',
+        system: 'Neu',
+        effort: 'low',
+        maxOutputTokens: 8192,
+        jobLabel: 'Anderer Name',
+        enablePromptCache: true,
+        enableCodeExecution: true,
+        mode: 'background',
+        model: 'gemini-4-neon',
+        autoName: false,
+        nameModel: 'custom',
+        nameThink: 'high',
+      }),
+    ).toBe(false);
+    expect(shouldDismissSubmitNotice(filesGuard, { ...baseDraft, files: ['/tmp/b.pdf'] })).toBe(
+      true,
+    );
+    expect(shouldDismissSubmitNotice(filesGuard, { ...baseDraft, files: [] })).toBe(true);
   });
 });
