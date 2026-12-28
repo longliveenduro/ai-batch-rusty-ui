@@ -73,6 +73,14 @@ impl JobStatus {
             .map_or(JobStatus::Unknown, |(_, status)| *status)
     }
 
+    /// Liefert `true`, wenn der Job einen abgeschlossenen Endzustand erreicht hat.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Cancelled | Self::Expired
+        )
+    }
+
     /// Leitet den normalisierten Status aus dem rohen Anbieter-Status ab.
     pub fn from_provider_state(state: Option<&str>, is_legacy_sync: bool) -> Self {
         if is_legacy_sync {
@@ -424,5 +432,28 @@ mod tests {
         }"#;
         let row: JobRow = serde_json::from_str(json).expect("JobRow ohne thinking muss parsen");
         assert_eq!(row.thinking, None);
+    }
+
+    #[test]
+    fn is_terminal_matches_only_finished_job_statuses() {
+        for status in [
+            JobStatus::Succeeded,
+            JobStatus::Failed,
+            JobStatus::Cancelled,
+            JobStatus::Expired,
+        ] {
+            assert!(status.is_terminal(), "{status:?} sollte terminal sein");
+        }
+        for status in [
+            JobStatus::Submitting,
+            JobStatus::Running,
+            JobStatus::LegacySync,
+            JobStatus::Unknown,
+        ] {
+            assert!(
+                !status.is_terminal(),
+                "{status:?} sollte nicht terminal sein"
+            );
+        }
     }
 }

@@ -482,12 +482,26 @@ impl JobRunner {
         });
         if changed {
             self.events.emit(JobEvent::Updated {
-                name: current.name,
+                name: current.name.clone(),
                 previous_name: None,
                 status: current.status,
             });
         }
+        self.emit_finished_if_terminal(&before, &current);
         Ok(())
+    }
+
+    fn emit_finished_if_terminal(&self, before: &JobEntry, after: &JobEntry) {
+        if before.status != JobStatus::Running || !after.status.is_terminal() {
+            return;
+        }
+        self.events.emit(JobEvent::Finished {
+            name: after.name.clone(),
+            label: after.label.clone(),
+            provider: after.provider,
+            mode: after.mode,
+            status: after.status,
+        });
     }
 
     /// Fragt alle laufenden Jobs einmal ab (Provider wird je Anbieter nur einmal erzeugt).

@@ -17,6 +17,21 @@ vi.mock('@tauri-apps/plugin-dialog', async () => {
   return { open: openDialogMock, save: saveDialogMock };
 });
 
+vi.mock('@tauri-apps/plugin-notification', async () => {
+  const {
+    isPermissionGrantedMock,
+    onNotificationActionMock,
+    requestPermissionMock,
+    sendNotificationMock,
+  } = await import('./tauriMock');
+  return {
+    isPermissionGranted: isPermissionGrantedMock,
+    requestPermission: requestPermissionMock,
+    sendNotification: sendNotificationMock,
+    onAction: onNotificationActionMock,
+  };
+});
+
 afterEach(() => {
   resetTauriMocks();
   window.localStorage.clear();

@@ -1267,3 +1267,182 @@ async fn successful_poll_after_error_emits_polled() {
         1
     );
 }
+
+fn finished_events(sink: &CollectingSink) -> Vec<JobEvent> {
+    sink.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, JobEvent::Finished { .. }))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn running_to_terminal_transitions_emit_exactly_one_finished_event() {
+    let cases = [
+        (
+            ExecutionMode::Batch,
+            JobStatus::Succeeded,
+            "JOB_STATE_SUCCEEDED",
+        ),
+        (
+            ExecutionMode::Background,
+            JobStatus::Failed,
+            "JOB_STATE_FAILED",
+        ),
+        (
+            ExecutionMode::Batch,
+            JobStatus::Cancelled,
+            "JOB_STATE_CANCELLED",
+        ),
+        (
+            ExecutionMode::Batch,
+            JobStatus::Expired,
+            "JOB_STATE_EXPIRED",
+        ),
+    ];
+
+    for (mode, expected_status, provider_state) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let TestHarness {
+            runner,
+            store: _store,
+            state,
+            sink,
+        } = setup(JobStore::open_in_memory().unwrap(), dir.path());
+
+        let mut req = sample_request(Vec::new());
+        req.mode = mode;
+        req.label = format!("Lauf-{provider_state}");
+        let started = runner.start(req).await.unwrap();
+        Arc::clone(&runner).submit(started).await;
+
+        state
+            .lock()
+            .unwrap()
+            .poll_results
+            .push_back(Ok(BatchPollResult {
+                status: expected_status,
+                provider_state: provider_state.to_string(),
+                rows: None,
+                error: None,
+                api_model: None,
+            }));
+        runner.poll_running_jobs().await;
+        // Wiederholter Poll nach Abschluss darf kein zweites Finished senden.
+        runner.poll_running_jobs().await;
+        runner.poll_job("batches/fake-1", true).await.unwrap();
+
+        let emitted = finished_events(&sink);
+        assert_eq!(emitted.len(), 1, "genau ein Finished für {provider_state}");
+        assert_eq!(
+            emitted[0],
+            JobEvent::Finished {
+                name: "batches/fake-1".to_string(),
+                label: format!("Lauf-{provider_state}"),
+                provider: Provider::Gemini,
+                mode,
+                status: expected_status,
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn non_terminal_polls_submit_failures_and_detail_edits_emit_no_finished_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("kaputt.pdf");
+    std::fs::write(&pdf, b"pdf").unwrap();
+
+    let TestHarness {
+        runner,
+        store: _store,
+        state,
+        sink,
+    } = setup(JobStore::open_in_memory().unwrap(), dir.path());
+
+    // 1. submitting -> failed (Upload-Fehler) sendet kein Finished
+    state.lock().unwrap().upload_error = Some("Upload fehlgeschlagen".to_string());
+    let failed_start = runner
+        .start(sample_request(vec![pdf.display().to_string()]))
+        .await
+        .unwrap();
+    Arc::clone(&runner).submit(failed_start).await;
+    assert!(finished_events(&sink).is_empty());
+
+    // 2. running -> running (inkl. PENDING -> RUNNING) sendet kein Finished
+    state.lock().unwrap().upload_error = None;
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+    for provider_state in [
+        "JOB_STATE_PENDING",
+        "JOB_STATE_RUNNING",
+        "JOB_STATE_RUNNING",
+    ] {
+        state
+            .lock()
+            .unwrap()
+            .poll_results
+            .push_back(Ok(BatchPollResult {
+                status: JobStatus::Running,
+                provider_state: provider_state.to_string(),
+                rows: None,
+                error: None,
+                api_model: None,
+            }));
+        runner.poll_running_jobs().await;
+    }
+    assert!(finished_events(&sink).is_empty());
+
+    // 3. Bearbeiten eines bereits beendeten Jobs sendet kein Finished
+    state
+        .lock()
+        .unwrap()
+        .poll_results
+        .push_back(Ok(succeeded_poll()));
+    runner.poll_running_jobs().await;
+    assert_eq!(finished_events(&sink).len(), 1);
+
+    runner
+        .update_job_details("batches/fake-1", "Neuer Titel", "Notiz")
+        .unwrap();
+    assert_eq!(finished_events(&sink).len(), 1);
+}
+
+#[tokio::test]
+async fn cancel_job_transition_emits_single_cancelled_finished_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let TestHarness {
+        runner,
+        store: _store,
+        state,
+        sink,
+    } = setup(JobStore::open_in_memory().unwrap(), dir.path());
+
+    let started = runner.start(sample_request(Vec::new())).await.unwrap();
+    Arc::clone(&runner).submit(started).await;
+    state
+        .lock()
+        .unwrap()
+        .poll_results
+        .push_back(Ok(BatchPollResult {
+            status: JobStatus::Cancelled,
+            provider_state: "JOB_STATE_CANCELLED".to_string(),
+            rows: None,
+            error: None,
+            api_model: None,
+        }));
+
+    runner.cancel_job("batches/fake-1").await.unwrap();
+    assert_eq!(
+        finished_events(&sink),
+        vec![JobEvent::Finished {
+            name: "batches/fake-1".to_string(),
+            label: "Integrationslauf".to_string(),
+            provider: Provider::Gemini,
+            mode: ExecutionMode::Batch,
+            status: JobStatus::Cancelled,
+        }]
+    );
+}

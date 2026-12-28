@@ -13,6 +13,7 @@
     deleteApiKey,
     deleteJob,
     exportJobMarkdown,
+    focusMainWindow,
     generateJobLabel,
     getApiKeyStatuses,
     getAppInfo,
@@ -88,6 +89,12 @@
     loadNamingSettings,
     saveNamingSettings,
   } from './lib/naming';
+  import {
+    loadNotificationSettings,
+    notifyJobFinished,
+    onNotificationClick,
+    saveNotificationSettings,
+  } from './lib/notifications';
   import { basenameOf } from './lib/status';
 
   type TabId = 'new' | 'live_chat' | 'jobs' | 'settings';
@@ -125,6 +132,10 @@
   let autoName = $state(initialNaming.autoName);
   let nameModel = $state(initialNaming.nameModel);
   let nameThink = $state(initialNaming.nameThink);
+
+  // Desktop-Benachrichtigungen (im WebView-localStorage gespeichert)
+  const initialNotifications = loadNotificationSettings();
+  let desktopNotificationsEnabled = $state(initialNotifications.enabled);
 
   // Live-Zustände aus Tauri-Events
   let jobProgress = $state<Record<string, string>>({});
@@ -178,6 +189,10 @@
 
   $effect(() => {
     saveNamingSettings({ autoName, nameModel, nameThink });
+  });
+
+  $effect(() => {
+    saveNotificationSettings({ enabled: desktopNotificationsEnabled });
   });
 
   $effect(() => {
@@ -397,7 +412,19 @@
     label_chosen: handleLabelChosenEvent,
     updated: handleUpdatedEvent,
     removed: (e) => handleRemovedEvent(e.name),
+    finished: (e) => {
+      if (desktopNotificationsEnabled) {
+        void notifyJobFinished(e);
+      }
+    },
   };
+
+  async function handleNotificationClick(jobName: string | null) {
+    void focusMainWindow();
+    if (!jobName) return;
+    activeTab = 'jobs';
+    await refreshJobsKeeping(jobName);
+  }
 
   async function handleJobEvent(event: JobEvent) {
     const handler = jobEventHandlers[event.kind] as (event: JobEvent) => void | Promise<void>;
@@ -413,13 +440,15 @@
   }
 
   async function subscribeEvents(isDisposed: () => boolean): Promise<(() => void) | undefined> {
-    const [stopJobs, stopChat] = await Promise.all([
+    const [stopJobs, stopChat, stopNotifications] = await Promise.all([
       onJobEvent((event) => void handleJobEvent(event)),
       onLiveChatEvent(handleLiveChatEvent),
+      onNotificationClick((jobName) => void handleNotificationClick(jobName)),
     ]);
     const stopAll = () => {
       stopJobs();
       stopChat();
+      stopNotifications();
     };
     if (isDisposed()) {
       stopAll();
@@ -1092,6 +1121,10 @@
           {keyStatuses}
           {appInfo}
           {settingsMessage}
+          notificationsEnabled={desktopNotificationsEnabled}
+          onNotificationsEnabledChange={(enabled) => {
+            desktopNotificationsEnabled = enabled;
+          }}
           {onSaveKey}
           {onDeleteKey}
           {onImportLegacy}

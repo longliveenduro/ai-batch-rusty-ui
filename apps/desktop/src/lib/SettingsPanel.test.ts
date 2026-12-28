@@ -18,6 +18,8 @@ describe('SettingsPanel', () => {
       keyStatuses: defaultKeyStatuses({ gemini: true, openai: false, claude: true }),
       appInfo: defaultAppInfo(),
       settingsMessage: null,
+      notificationsEnabled: true,
+      onNotificationsEnabledChange: vi.fn(),
       onSaveKey,
       onDeleteKey,
       onImportLegacy: vi.fn(),
@@ -56,6 +58,8 @@ describe('SettingsPanel', () => {
       keyStatuses: defaultKeyStatuses(),
       appInfo,
       settingsMessage: { kind: 'ok', text: 'Import abgeschlossen.' },
+      notificationsEnabled: true,
+      onNotificationsEnabledChange: vi.fn(),
       onSaveKey: vi.fn().mockResolvedValue(true),
       onDeleteKey: vi.fn(),
       onImportLegacy,
@@ -84,6 +88,8 @@ describe('SettingsPanel', () => {
       keyStatuses: defaultKeyStatuses(),
       appInfo: null,
       settingsMessage: { kind: 'err', text: 'Fehler beim Lesen.' },
+      notificationsEnabled: false,
+      onNotificationsEnabledChange: vi.fn(),
       onSaveKey: vi.fn().mockResolvedValue(true),
       onDeleteKey: vi.fn(),
       onImportLegacy,
@@ -101,6 +107,8 @@ describe('SettingsPanel', () => {
       keyStatuses: defaultKeyStatuses(),
       appInfo: defaultAppInfo(),
       settingsMessage: null,
+      notificationsEnabled: true,
+      onNotificationsEnabledChange: vi.fn(),
       onSaveKey: vi.fn().mockResolvedValue(true),
       onDeleteKey: vi.fn(),
       onImportLegacy: vi.fn(),
@@ -122,5 +130,29 @@ describe('SettingsPanel', () => {
 
     await user.selectOptions(providerSelect, 'gemini');
     expect(screen.getByTestId('gemini-pro-hint')).toBeInTheDocument();
+  });
+
+  it('bindet Desktop-Benachrichtigungen ein und leitet Toggle-Änderungen weiter', async () => {
+    const user = userEvent.setup();
+    const onNotificationsEnabledChange = vi.fn();
+
+    render(SettingsPanel, {
+      providers: defaultProviders(),
+      keyStatuses: defaultKeyStatuses(),
+      appInfo: defaultAppInfo(),
+      settingsMessage: null,
+      notificationsEnabled: true,
+      onNotificationsEnabledChange,
+      onSaveKey: vi.fn().mockResolvedValue(true),
+      onDeleteKey: vi.fn(),
+      onImportLegacy: vi.fn(),
+    });
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'Desktop-Benachrichtigungen bei Job-Abschluss aktivieren',
+    });
+    expect(checkbox).toBeChecked();
+    await user.click(checkbox);
+    expect(onNotificationsEnabledChange).toHaveBeenCalledWith(false);
   });
 });

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::provider::{ExecutionMode, Provider};
 use crate::records::JobStatus;
 
 /// Ereignis aus der Job-Verarbeitung für die UI (serialisiert als JSON-Tag `kind`).
@@ -39,6 +40,14 @@ pub enum JobEvent {
         status: JobStatus,
         provider_state: String,
     },
+    /// Laufender Batch- oder Hintergrund-Job hat einen Endzustand erreicht (`running` → Endzustand).
+    Finished {
+        name: String,
+        label: String,
+        provider: Provider,
+        mode: ExecutionMode,
+        status: JobStatus,
+    },
 }
 
 /// Senke für [`JobEvent`]-Meldungen (in Tauri: `AppHandle::emit`, in Tests: Sammler).
@@ -69,5 +78,23 @@ mod tests {
         assert_eq!(json["kind"], "polled");
         assert_eq!(json["status"], "running");
         assert_eq!(json["provider_state"], "JOB_STATE_RUNNING");
+    }
+
+    #[test]
+    fn finished_event_serializes_with_snake_case_fields() {
+        let event = JobEvent::Finished {
+            name: "batches/done-1".to_string(),
+            label: "Analyse Q4".to_string(),
+            provider: Provider::Gemini,
+            mode: ExecutionMode::Background,
+            status: JobStatus::Succeeded,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["kind"], "finished");
+        assert_eq!(json["name"], "batches/done-1");
+        assert_eq!(json["label"], "Analyse Q4");
+        assert_eq!(json["provider"], "gemini");
+        assert_eq!(json["mode"], "background");
+        assert_eq!(json["status"], "succeeded");
     }
 }
