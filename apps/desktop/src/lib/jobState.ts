@@ -4,9 +4,11 @@ import type {
   JobEvent,
   JobRow,
   ModelItem,
+  ProviderId,
   ProviderSpec,
   RowFile,
 } from './api';
+import type { JobStatus } from './status';
 import { splitPrompts } from './talk';
 
 export const STANDARD_EFFORT = 'Standard';
@@ -20,6 +22,43 @@ export interface SettingsNotice {
   kind: 'ok' | 'err';
   text: string;
 }
+
+export interface ComposerDraft {
+  provider: ProviderId;
+  mode: ExecutionMode;
+  model: string;
+  files: readonly string[];
+  system: string;
+  promptsText: string;
+  effort: string;
+  maxOutputTokens: number | string | null | undefined;
+  jobLabel: string;
+  enablePromptCache: boolean;
+  enableCodeExecution: boolean;
+  autoName: boolean;
+  nameModel: string;
+  nameThink: string;
+}
+
+export type SubmitNoticeDismissMode = 'any_change' | 'files_only';
+
+export interface SubmitNoticeGuard {
+  mode: SubmitNoticeDismissMode;
+  filesKey: string;
+  draftKey: string;
+}
+
+export interface SubmittedJobUpdate {
+  nextSubmittedName: string | null;
+  shouldClearNotice: boolean;
+}
+
+const TERMINAL_JOB_STATUSES = new Set<JobStatus>([
+  'succeeded',
+  'failed',
+  'cancelled',
+  'expired',
+]);
 
 const DEFAULT_BATCH_MAX_TOKENS = 32768;
 const DEFAULT_BACKGROUND_MAX_TOKENS = 262144;
@@ -131,4 +170,66 @@ export function replaceJobRowFile(
   return jobs.map((job) =>
     job.name === jobName ? { ...job, rows: replaceRowsFile(job.rows, rowKey, updated) } : job,
   );
+}
+
+function serializeFilesKey(files: readonly string[]): string {
+  return JSON.stringify(files);
+}
+
+function serializeComposerDraft(draft: ComposerDraft): string {
+  return JSON.stringify([
+    draft.provider,
+    draft.mode,
+    draft.model,
+    draft.files,
+    draft.system,
+    draft.promptsText,
+    draft.effort,
+    String(draft.maxOutputTokens),
+    draft.jobLabel,
+    draft.enablePromptCache,
+    draft.enableCodeExecution,
+    draft.autoName,
+    draft.nameModel,
+    draft.nameThink,
+  ]);
+}
+
+export function createSubmitNoticeGuard(
+  draft: ComposerDraft,
+  mode: SubmitNoticeDismissMode,
+): SubmitNoticeGuard {
+  return {
+    mode,
+    filesKey: serializeFilesKey(draft.files),
+    draftKey: serializeComposerDraft(draft),
+  };
+}
+
+export function shouldDismissSubmitNotice(
+  guard: SubmitNoticeGuard | null,
+  draft: ComposerDraft,
+): boolean {
+  if (!guard) return false;
+  if (guard.mode === 'files_only') {
+    return serializeFilesKey(draft.files) !== guard.filesKey;
+  }
+  return serializeComposerDraft(draft) !== guard.draftKey;
+}
+
+export function isTerminalJobStatus(status: JobStatus): boolean {
+  return TERMINAL_JOB_STATUSES.has(status);
+}
+
+export function resolveSubmittedJobUpdate(
+  event: Extract<JobEvent, { kind: 'updated' }>,
+  lastSubmittedName: string | null,
+): SubmittedJobUpdate {
+  if (!matchesSubmittedJob(event, lastSubmittedName)) {
+    return { nextSubmittedName: lastSubmittedName, shouldClearNotice: false };
+  }
+  if (isTerminalJobStatus(event.status)) {
+    return { nextSubmittedName: null, shouldClearNotice: true };
+  }
+  return { nextSubmittedName: event.name, shouldClearNotice: false };
 }
