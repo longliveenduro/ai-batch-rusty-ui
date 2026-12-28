@@ -1667,3 +1667,255 @@ describe('App – Live-Chat (Tab-Sync, Streaming, Abbruch & Batch-Übergabe)', (
     });
   });
 });
+
+describe('App – Hinweistext-Lebenszyklus im Tab „Neue Anfrage“ (#114)', () => {
+  async function startMockJob(
+    user: ReturnType<typeof userEvent.setup>,
+    tauri: ReturnType<typeof setupTauriMocks>,
+    placeholder: string,
+  ) {
+    const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    const promptsInput = screen.getByLabelText(/^Prompts$/i);
+    if (!(promptsInput as HTMLTextAreaElement).value) {
+      await user.type(promptsInput, 'Basis-Prompt');
+    }
+    await waitFor(() => expect(startBtn).toBeEnabled());
+    await user.click(startBtn);
+    await waitFor(() => expect(tauri.listenerCount('job-event')).toBe(1));
+    expect(
+      await screen.findByText(/Job gestartet\. Der Status wird alle 10 Sekunden/),
+    ).toBeInTheDocument();
+    return placeholder;
+  }
+
+  it('blendet den Start-Hinweis bei jeder Eingabe- oder Optionsänderung aus und ignoriert verspätetes label_chosen', async () => {
+    const user = userEvent.setup();
+    let seq = 0;
+    const tauri = setupTauriMocks({
+      dialogResult: ['/tmp/anhang.pdf'],
+      onInvoke(cmd) {
+        if (cmd === 'start_job') {
+          seq += 1;
+          return `lokal/life-${seq}`;
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    const startMsg = /Job gestartet\. Der Status wird alle 10 Sekunden/;
+
+    // Prompttext
+    await startMockJob(user, tauri, 'lokal/life-1');
+    await user.type(screen.getByLabelText(/^Prompts$/i), ' Zusatz');
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Verspätetes label_chosen nach Entwurfsänderung darf keinen Hinweis zurückbringen
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'batches/late-1',
+      previous_name: 'lokal/life-1',
+      label: 'Verspäteter Name',
+      generated: true,
+      warning: null,
+    });
+    expect(screen.queryByText(/Verspäteter Name/)).not.toBeInTheDocument();
+
+    // Systemanweisung
+    await startMockJob(user, tauri, 'lokal/life-2');
+    const systemDetails = screen.getByLabelText('Systemanweisung (optional)').closest('details')!;
+    await user.click(systemDetails.querySelector('summary')!);
+    await user.type(screen.getByLabelText('Systemanweisung (optional)'), 'Antworte knapp');
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Anhänge hinzufügen & entfernen
+    await startMockJob(user, tauri, 'lokal/life-3');
+    await user.click(screen.getByRole('button', { name: 'Dateien auswählen…' }));
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    await startMockJob(user, tauri, 'lokal/life-4');
+    await user.click(screen.getByRole('button', { name: 'anhang.pdf entfernen' }));
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Denktiefe
+    await startMockJob(user, tauri, 'lokal/life-5');
+    await user.selectOptions(screen.getByLabelText(/^Denktiefe \(Stand/i), 'low');
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Max. Ausgabe-Token
+    await startMockJob(user, tauri, 'lokal/life-6');
+    const maxOutInput = screen.getByLabelText(/Max\. Ausgabe-Token/i);
+    await user.clear(maxOutInput);
+    await user.type(maxOutInput, '16384');
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Name (optional)
+    await startMockJob(user, tauri, 'lokal/life-7');
+    await user.type(screen.getByLabelText('Name (optional)'), 'Neuer Lauf');
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Code-Ausführung
+    await startMockJob(user, tauri, 'lokal/life-8');
+    await user.click(screen.getByRole('checkbox', { name: /Bilder erzeugen lassen/ }));
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Modellwechsel
+    await startMockJob(user, tauri, 'lokal/life-9');
+    await user.selectOptions(screen.getByLabelText('Modell'), 'gemini-4-neon');
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Betriebsartwechsel
+    await startMockJob(user, tauri, 'lokal/life-10');
+    await user.selectOptions(screen.getByLabelText('Betriebsart'), 'background');
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+  });
+
+  it('behält den Hinweis beim Tabwechsel und blendet ihn bei Abschluss oder Entfernen des Jobs aus', async () => {
+    const user = userEvent.setup();
+    let seq = 0;
+    const tauri = setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'start_job') {
+          seq += 1;
+          return `lokal/term-${seq}`;
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    const startMsg = /Job gestartet\. Der Status wird alle 10 Sekunden/;
+    await startMockJob(user, tauri, 'lokal/term-1');
+
+    // Tabwechsel nach „Jobs & Ergebnisse“ und „Live-Chat“ und zurück erhält Hinweis
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(screen.getByRole('button', { name: 'Neue Anfrage' }));
+    expect(await screen.findByText(startMsg)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    await user.click(screen.getByRole('button', { name: 'Neue Anfrage' }));
+    expect(await screen.findByText(startMsg)).toBeInTheDocument();
+
+    // Fremder abgeschlossener Job darf den Hinweis nicht löschen
+    tauri.emitJobEvent({
+      kind: 'updated',
+      name: 'batches/other',
+      previous_name: null,
+      status: 'succeeded',
+    });
+    expect(screen.getByText(startMsg)).toBeInTheDocument();
+
+    // Placeholder -> running hält den Hinweis aktiv, danach terminale Status prüfen
+    tauri.emitJobEvent({
+      kind: 'updated',
+      name: 'batches/term-1',
+      previous_name: 'lokal/term-1',
+      status: 'running',
+    });
+    await waitFor(() => expect(screen.getByText(startMsg)).toBeInTheDocument());
+
+    tauri.emitJobEvent({
+      kind: 'updated',
+      name: 'batches/term-1',
+      previous_name: null,
+      status: 'succeeded',
+    });
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+
+    // Verspätetes label_chosen nach Abschluss darf nichts mehr setzen
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'batches/term-1',
+      previous_name: null,
+      label: 'Nachzügler',
+      generated: true,
+      warning: null,
+    });
+    expect(screen.queryByText(/Nachzügler/)).not.toBeInTheDocument();
+
+    // Weitere terminale Status: failed, cancelled, expired
+    for (const status of ['failed', 'cancelled', 'expired'] as const) {
+      const placeholder = await startMockJob(user, tauri, `lokal/term-${seq + 1}`);
+      tauri.emitJobEvent({
+        kind: 'updated',
+        name: placeholder,
+        previous_name: null,
+        status,
+      });
+      await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+    }
+
+    // removed räumt den Hinweis ebenfalls ab
+    const removedPlaceholder = await startMockJob(user, tauri, `lokal/term-${seq + 1}`);
+    tauri.emitJobEvent({ kind: 'removed', name: removedPlaceholder });
+    await waitFor(() => expect(screen.queryByText(startMsg)).not.toBeInTheDocument());
+  });
+
+  it('blendet Start-Fehler bei anschließender Bearbeitung aus', async () => {
+    const user = userEvent.setup();
+    setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'start_job') throw new Error('Start fehlgeschlagen');
+        return undefined;
+      },
+    });
+    render(App);
+
+    const startBtn = await screen.findByRole('button', { name: 'Batch starten' });
+    const promptsInput = screen.getByLabelText(/^Prompts$/i);
+    await user.type(promptsInput, 'Fehlerhafter Lauf');
+    await waitFor(() => expect(startBtn).toBeEnabled());
+    await user.click(startBtn);
+    expect(await screen.findByText(/Start fehlgeschlagen/)).toBeInTheDocument();
+
+    await user.type(promptsInput, ' korrigiert');
+    await waitFor(() => expect(screen.queryByText(/Start fehlgeschlagen/)).not.toBeInTheDocument());
+  });
+
+  it('unterscheidet Übernahme-Hinweise mit und ohne fehlende Dateien', async () => {
+    const user = userEvent.setup();
+    let missingFiles: string[] = [];
+    setupTauriMocks({
+      jobs: [makeJobEntry({ name: 'batches/reuse-1', label: 'Quelle' })],
+      dialogResult: ['/tmp/bericht.pdf'],
+      onInvoke(cmd) {
+        if (cmd === 'reuse_job_inputs') {
+          return makeReusedInputs({
+            file_paths: missingFiles.length > 0 ? [] : ['/tmp/vorhanden.pdf'],
+            missing_files: missingFiles,
+            note:
+              missingFiles.length > 0
+                ? 'Eingaben übernommen. Bitte die Dateien erneut anhängen: bericht.pdf.'
+                : 'Eingaben aus „Quelle“ übernommen.',
+          });
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    // Ohne fehlende Dateien: verschwindet bei Prompt-Änderung
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Eingaben übernehmen' }));
+    expect(await screen.findByText('Eingaben aus „Quelle“ übernommen.')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/^Prompts$/i), ' geändert');
+    await waitFor(() =>
+      expect(screen.queryByText('Eingaben aus „Quelle“ übernommen.')).not.toBeInTheDocument(),
+    );
+
+    // Mit fehlenden Dateien: bleibt bei Prompt-/Optionsänderung sichtbar, verschwindet bei Dateiänderung
+    missingFiles = ['bericht.pdf'];
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Eingaben übernehmen' }));
+    const missingNote = 'Eingaben übernommen. Bitte die Dateien erneut anhängen: bericht.pdf.';
+    expect(await screen.findByText(missingNote)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/^Prompts$/i), ' ergänzt');
+    await user.selectOptions(screen.getByLabelText(/^Denktiefe \(Stand/i), 'low');
+    expect(screen.getByText(missingNote)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Dateien auswählen…' }));
+    await waitFor(() => expect(screen.queryByText(missingNote)).not.toBeInTheDocument());
+  });
+});
