@@ -259,12 +259,17 @@ describe('LiveChatView', () => {
     const user = userEvent.setup();
     const { rerender } = render(
       LiveChatView,
-      makeProps({ providerIndex: 0, enableCodeExecution: true }),
+      makeProps({ providerIndex: 0, enablePromptCache: true, enableCodeExecution: true }),
     );
-    expect(screen.getByText('Denktiefe: high · Code-Ausführung')).toBeInTheDocument();
+    expect(
+      screen.getByText('Denktiefe: high · Cache (5 Min.) · Code-Ausführung'),
+    ).toBeInTheDocument();
     await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
     expect(screen.getByRole('checkbox', { name: /Bilder erzeugen lassen/ })).toBeChecked();
-    expect(screen.queryByRole('checkbox', { name: /Prompt-Cache/ })).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: /Implizites Prompt-Caching nutzen/ }),
+    ).toBeChecked();
+    expect(screen.getByText(/ab 4\.096 Token/)).toBeInTheDocument();
 
     // OpenAI: keine Toggles
     await rerender(

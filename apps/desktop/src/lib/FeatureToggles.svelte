@@ -1,19 +1,25 @@
 <script lang="ts">
-  import { isClaudeContainerUploadFile, type ProviderSpec } from './api';
+  import { isClaudeContainerUploadFile, type ExecutionMode, type ProviderSpec } from './api';
+  import { promptCacheApplies } from './promptCache';
 
   let {
     currentProvider,
+    selectedMode,
     selectedFiles = [],
     enablePromptCache = $bindable(false),
     enableCodeExecution = $bindable(false),
   }: {
     currentProvider: ProviderSpec | null;
+    selectedMode: ExecutionMode;
     selectedFiles?: string[];
     enablePromptCache: boolean;
     enableCodeExecution: boolean;
   } = $props();
 
-  const hasPromptCache = $derived(Boolean(currentProvider?.supports_prompt_cache));
+  const hasPromptCache = $derived(promptCacheApplies(currentProvider, selectedMode));
+  const promptCacheLabel = $derived(currentProvider?.prompt_cache_label ?? 'Prompt-Cache nutzen');
+  const promptCacheHint = $derived(currentProvider?.prompt_cache_hint ?? null);
+  const showPromptCacheHint = $derived(hasPromptCache && Boolean(promptCacheHint));
   const hasCodeExecution = $derived(
     Boolean(currentProvider?.supports_code_execution && currentProvider.code_execution_label),
   );
@@ -41,8 +47,11 @@
     {#if hasPromptCache}
       <label class="checkbox-row">
         <input type="checkbox" bind:checked={enablePromptCache} />
-        <span>Dateien im Prompt-Cache halten (1 Stunde, Schreiben 2× Eingabepreis)</span>
+        <span>{promptCacheLabel}</span>
       </label>
+      {#if showPromptCacheHint}
+        <p class="muted options-hint options-toggle-hint">{promptCacheHint}</p>
+      {/if}
     {/if}
 
     {#if hasCodeExecution}

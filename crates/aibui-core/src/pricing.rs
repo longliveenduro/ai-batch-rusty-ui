@@ -9,7 +9,9 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{ModelSpec, PricePeriod, PriceTier, built_in_models, find_model_in};
+use crate::models::{
+    ModelSpec, PricePeriod, PriceTier, built_in_models, find_model_in, is_gemini_4_family,
+};
 use crate::pricefile::PriceFileResult;
 use crate::provider::{ExecutionMode, Provider, provider_spec};
 use crate::records::{JobEntry, JobRow, TokenUsage};
@@ -17,9 +19,40 @@ use crate::records::{JobEntry, JobRow, TokenUsage};
 /// Batch-Rabattfaktor (50 % des Standardpreises).
 pub const BATCH_FACTOR: Decimal = dec!(0.5);
 
+/// Stichtag, ab dem Google Gemini-4-Cache-Schreibvorgänge (nicht Batch) mit 1,25× berechnet.
+pub const GEMINI_PAID_CACHE_WRITES_SINCE: Date = Date::constant(2027, 1, 12);
+
+/// Mindestgröße des Eingabe-Prompts für implizites Gemini-4-Caching.
+pub const GEMINI_IMPLICIT_CACHE_MIN_TOKENS: u64 = 4_096;
+
 const MILLION: Decimal = dec!(1_000_000);
 const CLAUDE_CACHE_WRITE_5M: Decimal = dec!(1.25);
 const CLAUDE_CACHE_WRITE_1H: Decimal = dec!(2);
+const GEMINI_CACHE_WRITE_FACTOR: Decimal = dec!(1.25);
+
+fn mode_factor(mode: ExecutionMode) -> Decimal {
+    match mode {
+        ExecutionMode::Batch => BATCH_FACTOR,
+        ExecutionMode::Background | ExecutionMode::LiveChat => Decimal::ONE,
+    }
+}
+
+fn paid_cache_write_period(mode: ExecutionMode, day: Date) -> bool {
+    mode != ExecutionMode::Batch && day >= GEMINI_PAID_CACHE_WRITES_SINCE
+}
+
+fn gemini_cache_writes_billed(
+    provider: Provider,
+    model_key: &str,
+    mode: ExecutionMode,
+    day: Date,
+    cache_enabled: bool,
+) -> bool {
+    provider == Provider::Gemini
+        && cache_enabled
+        && is_gemini_4_family(model_key)
+        && paid_cache_write_period(mode, day)
+}
 
 /// Geltende Preistabelle: eingebaute Modelle überlagert von `conf/prices.toml`.
 #[derive(Debug, Clone)]
@@ -161,13 +194,30 @@ fn claude_cache_writes(usage: &TokenUsage) -> (u64, Decimal) {
     (five + hour + rest, weight)
 }
 
+fn gemini_cache_writes(usage: &TokenUsage) -> (u64, Decimal) {
+    if usage.input < GEMINI_IMPLICIT_CACHE_MIN_TOKENS {
+        return (0, Decimal::ZERO);
+    }
+    let written = usage.input.saturating_sub(usage.cached);
+    (written, Decimal::from(written) * GEMINI_CACHE_WRITE_FACTOR)
+}
+
+fn cache_writes(provider: Provider, usage: &TokenUsage, gemini_billed: bool) -> (u64, Decimal) {
+    match provider {
+        Provider::Claude => claude_cache_writes(usage),
+        Provider::Gemini if gemini_billed => gemini_cache_writes(usage),
+        _ => (0, Decimal::ZERO),
+    }
+}
+
 /// Berechnet die geschätzten Standardpreis-Kosten einer einzelnen Zeile in USD.
-pub fn standard_row_cost(provider: Provider, usage: &TokenUsage, tier: &PriceTier) -> Decimal {
-    let (written, cache_write_weight) = if provider == Provider::Claude {
-        claude_cache_writes(usage)
-    } else {
-        (0, Decimal::ZERO)
-    };
+pub fn standard_row_cost(
+    provider: Provider,
+    usage: &TokenUsage,
+    tier: &PriceTier,
+    gemini_cache_writes_billed: bool,
+) -> Decimal {
+    let (written, cache_write_weight) = cache_writes(provider, usage, gemini_cache_writes_billed);
     let fresh = usage
         .input
         .saturating_sub(usage.cached)
@@ -190,6 +240,7 @@ pub fn estimate_row_cost(
     mode: ExecutionMode,
     on_day: Date,
     usage: &TokenUsage,
+    cache_enabled: bool,
 ) -> Option<Decimal> {
     if !usage.has_billable_tokens() {
         return None;
@@ -198,11 +249,8 @@ pub fn estimate_row_cost(
     let spec = book.get_model(provider, &key)?;
     let period = active_period(&spec.periods, on_day)?;
     let tier = tier_for_prompt(period, usage.input)?;
-    let factor = match mode {
-        ExecutionMode::Batch => BATCH_FACTOR,
-        ExecutionMode::Background | ExecutionMode::LiveChat => Decimal::ONE,
-    };
-    Some(standard_row_cost(provider, usage, tier) * factor)
+    let gemini_billed = gemini_cache_writes_billed(provider, &key, mode, on_day, cache_enabled);
+    Some(standard_row_cost(provider, usage, tier, gemini_billed) * mode_factor(mode))
 }
 
 /// Vollständige Kostenschätzung eines Laufs.
@@ -233,19 +281,14 @@ fn find_run_model_key(book: &PriceBook, entry: &JobEntry) -> Option<String> {
         .find_map(|name| book.find_model(entry.provider, name))
 }
 
-/// Schätzt die Gesamtkosten eines gespeicherten Laufs.
-pub fn estimate_run_cost(book: &PriceBook, entry: &JobEntry) -> Option<RunCostEstimate> {
-    let key = find_run_model_key(book, entry)?;
-    let spec = book.get_model(entry.provider, &key)?;
-    let day = run_day(&entry.created);
-    let period = active_period(&spec.periods, day)?;
-
-    let factor = match entry.mode {
-        ExecutionMode::Batch => BATCH_FACTOR,
-        ExecutionMode::Background | ExecutionMode::LiveChat => Decimal::ONE,
-    };
-
+fn sum_run_rows(
+    entry: &JobEntry,
+    period: &PricePeriod,
+    gemini_billed: bool,
+    factor: Decimal,
+) -> (Decimal, Decimal, BTreeMap<String, String>) {
     let mut standard_total = Decimal::ZERO;
+    let mut batch_standard_total = Decimal::ZERO;
     let mut rows_usd = BTreeMap::new();
     for row in &entry.rows {
         if !row.usage.has_billable_tokens() {
@@ -254,26 +297,62 @@ pub fn estimate_run_cost(book: &PriceBook, entry: &JobEntry) -> Option<RunCostEs
         let Some(tier) = tier_for_prompt(period, row.usage.input) else {
             continue;
         };
-        let row_std = standard_row_cost(entry.provider, &row.usage, tier);
+        let row_std = standard_row_cost(entry.provider, &row.usage, tier, gemini_billed);
         standard_total += row_std;
+        batch_standard_total += standard_row_cost(entry.provider, &row.usage, tier, false);
         rows_usd.insert(row.key.clone(), (row_std * factor).round_dp(6).to_string());
     }
+    (standard_total, batch_standard_total, rows_usd)
+}
 
-    let (comparison_label, comparison_usd) = if provider_spec(entry.provider).has_background {
-        match entry.mode {
-            ExecutionMode::Batch => (
-                Some("Im Hintergrund-Modus".to_string()),
-                Some(standard_total.round_dp(6).to_string()),
+fn run_comparison(
+    provider: Provider,
+    mode: ExecutionMode,
+    standard_total: Decimal,
+    batch_standard_total: Decimal,
+) -> (Option<String>, Option<String>) {
+    if !provider_spec(provider).has_background {
+        return (None, None);
+    }
+    match mode {
+        ExecutionMode::Batch => (
+            Some("Im Hintergrund-Modus".to_string()),
+            Some(standard_total.round_dp(6).to_string()),
+        ),
+        ExecutionMode::Background => (
+            Some("Als Batch".to_string()),
+            Some(
+                (batch_standard_total * BATCH_FACTOR)
+                    .round_dp(6)
+                    .to_string(),
             ),
-            ExecutionMode::Background => (
-                Some("Als Batch".to_string()),
-                Some((standard_total * BATCH_FACTOR).round_dp(6).to_string()),
-            ),
-            ExecutionMode::LiveChat => (None, None),
-        }
-    } else {
-        (None, None)
-    };
+        ),
+        ExecutionMode::LiveChat => (None, None),
+    }
+}
+
+/// Schätzt die Gesamtkosten eines gespeicherten Laufs.
+pub fn estimate_run_cost(book: &PriceBook, entry: &JobEntry) -> Option<RunCostEstimate> {
+    let key = find_run_model_key(book, entry)?;
+    let spec = book.get_model(entry.provider, &key)?;
+    let day = run_day(&entry.created);
+    let period = active_period(&spec.periods, day)?;
+    let factor = mode_factor(entry.mode);
+    let gemini_billed = gemini_cache_writes_billed(
+        entry.provider,
+        &key,
+        entry.mode,
+        day,
+        entry.cache.unwrap_or(false),
+    );
+    let (standard_total, batch_standard_total, rows_usd) =
+        sum_run_rows(entry, period, gemini_billed, factor);
+    let (comparison_label, comparison_usd) = run_comparison(
+        entry.provider,
+        entry.mode,
+        standard_total,
+        batch_standard_total,
+    );
 
     Some(RunCostEstimate {
         custom: book.is_custom(entry.provider, &key),
@@ -433,7 +512,8 @@ mod tests {
                 "gemini-4-carbon",
                 ExecutionMode::Batch,
                 nov,
-                &usage
+                &usage,
+                false,
             ),
             Some(dec!(6))
         );
@@ -445,7 +525,8 @@ mod tests {
                 "gemini-4-carbon",
                 ExecutionMode::Batch,
                 dec,
-                &usage
+                &usage,
+                false,
             ),
             Some(dec!(12))
         );
@@ -456,7 +537,8 @@ mod tests {
                 "gemini-4-carbon",
                 ExecutionMode::Background,
                 dec,
-                &usage
+                &usage,
+                false,
             ),
             Some(dec!(24))
         );
@@ -485,7 +567,8 @@ mod tests {
                 "gemini-4-carbon",
                 ExecutionMode::Batch,
                 dec,
-                &usage
+                &usage,
+                false,
             ),
             Some(dec!(7.05))
         );
@@ -511,7 +594,8 @@ mod tests {
                 "gpt-6.3-astra",
                 ExecutionMode::Batch,
                 day,
-                &usage
+                &usage,
+                false,
             ),
             Some(dec!(5.4))
         );
@@ -545,7 +629,8 @@ mod tests {
                 "claude-sonnet-5-5",
                 ExecutionMode::Batch,
                 day,
-                &usage
+                &usage,
+                false,
             ),
             Some(dec!(1.35))
         );
@@ -613,5 +698,116 @@ cache = 0.05
             comparison_usd: None,
         };
         assert_eq!(serde_json::to_value(&est).unwrap()["day"], "2026-12-18");
+    }
+
+    #[test]
+    fn gemini_4_estimates_paid_cache_writes_conservatively_from_jan_12_2027() {
+        let book = PriceBook::from_price_file(crate::pricefile::parse_price_toml(
+            "[[price]]\nprovider = \"Gemini\"\nmodel = \"gemini-3.8-flash\"\ninput = 1\noutput = 4\ncache = 0.10\n",
+            "prices.toml",
+        ));
+        let usage = TokenUsage {
+            input: 10_000,
+            cached: 2_000,
+            thinking: 0,
+            output: 1_000,
+            tool: 0,
+            raw: serde_json::Value::Null,
+        };
+        let on_date = GEMINI_PAID_CACHE_WRITES_SINCE;
+        let before = Date::constant(2027, 1, 11);
+        let no_write = dec!(0.0524);
+        let check = |model, mode, day, cache| {
+            estimate_row_cost(&book, Provider::Gemini, model, mode, day, &usage, cache)
+        };
+        // (8.000 * 1,25 * 4 + 2.000 * 0,20 + 1.000 * 20) / 1M = 0.0604
+        assert_eq!(
+            check("gemini-4-carbon", ExecutionMode::Background, on_date, true),
+            Some(dec!(0.0604))
+        );
+        assert_eq!(
+            check("gemini-4-carbon", ExecutionMode::Background, before, true),
+            Some(no_write)
+        );
+        assert_eq!(
+            check("gemini-4-carbon", ExecutionMode::Background, on_date, false),
+            Some(no_write)
+        );
+        assert_eq!(
+            check("gemini-4-carbon", ExecutionMode::Batch, on_date, true),
+            Some(no_write * BATCH_FACTOR)
+        );
+        assert_eq!(
+            check("gemini-3.8-flash", ExecutionMode::Background, on_date, true),
+            Some(dec!(0.0122))
+        );
+        let below_min = TokenUsage {
+            input: 4_000,
+            ..TokenUsage::default()
+        };
+        assert_eq!(
+            estimate_row_cost(
+                &book,
+                Provider::Gemini,
+                "gemini-4-carbon",
+                ExecutionMode::Background,
+                on_date,
+                &below_min,
+                true,
+            ),
+            Some(dec!(0.016))
+        );
+    }
+
+    #[test]
+    fn gemini_4_run_cost_keeps_batch_comparison_without_write_surcharge() {
+        let book = PriceBook::built_in();
+        let entry = JobEntry {
+            name: "bg-cache".to_string(),
+            provider: Provider::Gemini,
+            mode: ExecutionMode::Background,
+            label: "Cache-Test".to_string(),
+            model: "gemini-4-carbon".to_string(),
+            files: Vec::new(),
+            file_paths: Vec::new(),
+            prompts: BTreeMap::new(),
+            system: String::new(),
+            think: "high".to_string(),
+            max_out: 8192,
+            cache: Some(true),
+            code: Some(false),
+            interactions: None,
+            description: None,
+            created: "2027-01-12T08:00:00".to_string(),
+            status: crate::records::JobStatus::Succeeded,
+            provider_state: None,
+            api_model: None,
+            error: None,
+            rows: vec![JobRow {
+                key: "prompt-1".to_string(),
+                prompt: "Hallo".to_string(),
+                text: "Antwort".to_string(),
+                thinking: None,
+                model: "gemini-4-carbon".to_string(),
+                finish: "STOP".to_string(),
+                usage: TokenUsage {
+                    input: 10_000,
+                    cached: 2_000,
+                    thinking: 0,
+                    output: 1_000,
+                    tool: 0,
+                    raw: serde_json::Value::Null,
+                },
+                error: None,
+                secs: None,
+                files: Vec::new(),
+            }],
+            container_id: None,
+        };
+        let est = estimate_run_cost(&book, &entry).unwrap();
+        assert_eq!(est.total_usd, dec!(0.0604));
+        assert_eq!(est.comparison_label.as_deref(), Some("Als Batch"));
+        // Batch-Vergleich ohne 1,25×-Schreibaufschlag: 0.0524 * 0.5 = 0.0262
+        assert_eq!(est.comparison_usd.as_deref(), Some("0.02620"));
     }
 }

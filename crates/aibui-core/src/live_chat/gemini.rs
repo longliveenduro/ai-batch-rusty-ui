@@ -15,7 +15,7 @@ use crate::file_cache::FileCacheStore;
 use crate::gemini::images::{extract_batch_images, save_gemini_images};
 use crate::gemini::parser::parse_batch_usage;
 use crate::gemini::transport::{DEFAULT_GEMINI_BASE_URL, file_uri_for, normalize_model_resource};
-use crate::gemini::{GeminiConfig, GeminiProvider};
+use crate::gemini::{GeminiConfig, GeminiProvider, cache_control_off_entry};
 use crate::http::{HttpClientConfig, build_http_client, format_reqwest_error};
 use crate::live_chat::sse::consume_sse_response;
 use crate::live_chat::{
@@ -153,6 +153,11 @@ pub(crate) fn build_gemini_stream_body(request: &LiveChatRequest, base_url: &str
     if request.enable_code_execution {
         body.insert("tools".to_string(), json!([{ "code_execution": {} }]));
     }
+    body.extend(cache_control_off_entry(
+        request.enable_prompt_cache,
+        &request.model,
+        "OFF",
+    ));
     Value::Object(body)
 }
 
@@ -326,5 +331,50 @@ impl LiveChatProvider for GeminiLiveChatProvider {
         let row = acc.into_row(prompt, elapsed_secs(started), files);
         let _ = events.send(LiveChatStreamEvent::Completed { row: Box::new(row) });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_live_request(model: &str, enable_prompt_cache: bool) -> LiveChatRequest {
+        LiveChatRequest {
+            model: model.to_string(),
+            system: "Sei präzise.".to_string(),
+            files: Vec::new(),
+            messages: vec![LiveChatMessage {
+                role: LiveChatRole::User,
+                text: "Hallo".to_string(),
+            }],
+            thinking_effort: Some("high".to_string()),
+            max_output_tokens: 4096,
+            enable_prompt_cache,
+            enable_code_execution: false,
+            artifact_entry: None,
+            artifact_row_key: None,
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn stream_body_sets_cache_control_off_only_when_disabled_on_gemini_4() {
+        let off = build_gemini_stream_body(
+            &sample_live_request("gemini-4-carbon", false),
+            "https://example.test",
+        );
+        assert_eq!(off["cache_control"], json!({ "mode": "OFF" }));
+
+        let on = build_gemini_stream_body(
+            &sample_live_request("gemini-4-carbon", true),
+            "https://example.test",
+        );
+        assert!(on.get("cache_control").is_none());
+
+        let legacy = build_gemini_stream_body(
+            &sample_live_request("gemini-3.8-flash", false),
+            "https://example.test",
+        );
+        assert!(legacy.get("cache_control").is_none());
     }
 }

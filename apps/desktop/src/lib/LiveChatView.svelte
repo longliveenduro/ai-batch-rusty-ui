@@ -27,6 +27,7 @@
     type LiveChatSnapshot,
   } from './liveChatState';
   import { formatDefaultLabel } from './naming';
+  import { promptCacheApplies } from './promptCache';
 
   let {
     selectedProvider,
@@ -116,11 +117,17 @@
     namingActive && selectedProvider !== 'gemini' && !chatLabel.trim(),
   );
   const longChatWarning = $derived(evaluateLongChatWarning(snapshot.turns));
+  const cacheActive = $derived(
+    promptCacheApplies(currentProvider, 'live_chat') && enablePromptCache,
+  );
+  const cacheSummaryLabel = $derived(
+    cacheActive ? (currentProvider?.prompt_cache_short_label ?? 'Cache') : null,
+  );
   const optionsSummary = $derived(
     formatLiveChatOptionsSummary(
       selectedFiles.length,
       selectedEffort,
-      Boolean(currentProvider?.supports_prompt_cache && enablePromptCache),
+      cacheSummaryLabel,
       Boolean(currentProvider?.supports_code_execution && enableCodeExecution),
     ),
   );
@@ -307,6 +314,7 @@
       {/if}
       <FeatureToggles
         {currentProvider}
+        selectedMode="live_chat"
         {selectedFiles}
         bind:enablePromptCache
         bind:enableCodeExecution

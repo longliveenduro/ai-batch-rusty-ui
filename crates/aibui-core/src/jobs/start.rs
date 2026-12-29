@@ -214,7 +214,7 @@ pub fn prepare_start(req: StartJobRequest) -> Result<PreparedStart, CoreError> {
         prompts,
         think,
         max_out: req.max_out,
-        cache: spec.supports_prompt_cache.then_some(req.cache),
+        cache: spec.prompt_cache_applies(req.mode).then_some(req.cache),
         code: spec.supports_code_execution.then_some(req.code),
     })
 }
@@ -316,6 +316,16 @@ mod tests {
         assert_eq!(prepared.file_paths, vec![path_str]);
         assert_eq!(prepared.cache, None);
         assert_eq!(prepared.code, Some(true));
+
+        let mut bg_req = base_req();
+        bg_req.mode = ExecutionMode::Background;
+        bg_req.cache = true;
+        assert_eq!(prepare_start(bg_req).unwrap().cache, Some(true));
+
+        let mut bg_off = base_req();
+        bg_off.mode = ExecutionMode::Background;
+        bg_off.cache = false;
+        assert_eq!(prepare_start(bg_off).unwrap().cache, Some(false));
 
         let entry = placeholder_entry(&prepared);
         assert!(entry.name.starts_with("lokal/"));

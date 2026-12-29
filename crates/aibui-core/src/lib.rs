@@ -100,7 +100,7 @@ pub use logging::{
 };
 pub use models::{
     EFFORTS_AS_OF, MAX_MODELS_PER_PROVIDER, ModelSpec, PRICES_AS_OF, PricePeriod, PriceTier,
-    best_model, built_in_models, find_model_in, selectable_models,
+    best_model, built_in_models, find_model_in, is_gemini_4_family, selectable_models,
 };
 pub use naming::{
     AutoNameConfig, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK, LabelChoice, NAME_INSTRUCTION,
@@ -111,9 +111,9 @@ pub use naming::{
 };
 pub use pricefile::{PriceFileResult, parse_price_toml, read_price_file};
 pub use pricing::{
-    BATCH_FACTOR, ModelPricingOverview, PeriodPricingOverview, PriceBook, PricingRow,
-    RunCostEstimate, active_period, estimate_row_cost, estimate_run_cost, model_pricing_overview,
-    tier_for_prompt,
+    BATCH_FACTOR, GEMINI_IMPLICIT_CACHE_MIN_TOKENS, GEMINI_PAID_CACHE_WRITES_SINCE,
+    ModelPricingOverview, PeriodPricingOverview, PriceBook, PricingRow, RunCostEstimate,
+    active_period, estimate_row_cost, estimate_run_cost, model_pricing_overview, tier_for_prompt,
 };
 pub use provider::{
     BatchJobHandle, BatchPollResult, BatchProvider, BatchStartRequest,

@@ -313,6 +313,7 @@ fn format_cost_usd(provider: Provider, model: &str, row: &JobRow) -> String {
         ExecutionMode::LiveChat,
         today,
         &row.usage,
+        false,
     ) {
         Some(usd) => format!("{:.6} USD", usd),
         None => "unbekannt".to_string(),
@@ -2096,6 +2097,7 @@ fn estimate_row_cost_usd(model: &str, row: &JobRow) -> Decimal {
         ExecutionMode::LiveChat,
         today,
         &row.usage,
+        false,
     )
     .unwrap_or(Decimal::ZERO)
 }

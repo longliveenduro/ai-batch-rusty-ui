@@ -155,6 +155,11 @@ pub struct ProviderSpec {
     pub batch_ready: bool,
     pub live_chat_ready: bool,
     pub supports_prompt_cache: bool,
+    pub prompt_cache_modes: Vec<ExecutionMode>,
+    pub prompt_cache_default_modes: Vec<ExecutionMode>,
+    pub prompt_cache_label: Option<String>,
+    pub prompt_cache_hint: Option<String>,
+    pub prompt_cache_short_label: Option<String>,
     pub supports_code_execution: bool,
     pub code_execution_label: Option<String>,
     pub code_execution_hint: Option<String>,
@@ -198,7 +203,18 @@ fn gemini_spec() -> ProviderSpec {
         has_background: true,
         batch_ready: true,
         live_chat_ready: true,
-        supports_prompt_cache: false,
+        supports_prompt_cache: true,
+        prompt_cache_modes: vec![ExecutionMode::Background, ExecutionMode::LiveChat],
+        prompt_cache_default_modes: vec![ExecutionMode::LiveChat],
+        prompt_cache_label: Some(
+            "Implizites Prompt-Caching nutzen (ab 12.01.2027: Schreiben 1,25×, Lesen 0,05× Eingabepreis, mind. 5 Min. gültig)"
+                .to_string(),
+        ),
+        prompt_cache_hint: Some(
+            "Lohnt sich bei Mehrrunden-Chats und wiederholten Präfixen ab 4.096 Token. Aus = keine Cache-Schreibvorgänge (cache_control off); vorhandene Cache-Treffer werden weiter rabattiert. Batch-Jobs sind nicht betroffen und cachen weiterhin kostenlos."
+                .to_string(),
+        ),
+        prompt_cache_short_label: Some("Cache (5 Min.)".to_string()),
         supports_code_execution: true,
         code_execution_label: Some(
             "Bilder erzeugen lassen (Code-Ausführung / Matplotlib)".to_string(),
@@ -219,7 +235,8 @@ fn gemini_spec() -> ProviderSpec {
         files_hint_code_execution: None,
         batch_window: "Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden".to_string(),
         costs_note: Some(
-            "Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis.".to_string(),
+            "Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis. Ab 12.01.2027 werden Cache-Schreibvorgänge bei aktiviertem Prompt-Caching (nicht Batch) konservativ mit 1,25× Eingabepreis für alle ungecachten Eingabe-Token ab 4.096 Token geschätzt."
+                .to_string(),
         ),
     }
 }
@@ -235,6 +252,11 @@ fn openai_spec() -> ProviderSpec {
         batch_ready: false,
         live_chat_ready: true,
         supports_prompt_cache: false,
+        prompt_cache_modes: vec![],
+        prompt_cache_default_modes: vec![],
+        prompt_cache_label: None,
+        prompt_cache_hint: None,
+        prompt_cache_short_label: None,
         supports_code_execution: false,
         code_execution_label: None,
         code_execution_hint: None,
@@ -265,6 +287,13 @@ fn claude_spec() -> ProviderSpec {
         batch_ready: false,
         live_chat_ready: true,
         supports_prompt_cache: true,
+        prompt_cache_modes: vec![ExecutionMode::Batch, ExecutionMode::LiveChat],
+        prompt_cache_default_modes: vec![],
+        prompt_cache_label: Some(
+            "Dateien im Prompt-Cache halten (1 Stunde, Schreiben 2× Eingabepreis)".to_string(),
+        ),
+        prompt_cache_hint: None,
+        prompt_cache_short_label: Some("Cache (1h)".to_string()),
         supports_code_execution: true,
         code_execution_label: Some(
             "Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)".to_string(),
@@ -308,6 +337,18 @@ pub fn provider_spec(provider: Provider) -> ProviderSpec {
         Provider::Gemini => gemini_spec(),
         Provider::OpenAi => openai_spec(),
         Provider::Claude => claude_spec(),
+    }
+}
+
+impl ProviderSpec {
+    /// Gibt an, ob die Prompt-Cache-Option in der gewählten Betriebsart verfügbar ist.
+    pub fn prompt_cache_applies(&self, mode: ExecutionMode) -> bool {
+        self.supports_prompt_cache && self.prompt_cache_modes.contains(&mode)
+    }
+
+    /// Gibt den Standardwert der Prompt-Cache-Option in der gewählten Betriebsart zurück.
+    pub fn prompt_cache_default(&self, mode: ExecutionMode) -> bool {
+        self.prompt_cache_applies(mode) && self.prompt_cache_default_modes.contains(&mode)
     }
 }
 
@@ -860,6 +901,57 @@ mod tests {
         }
         for name in ["a.csv", "b.json", "c.pdf", "d.doc", "e.ppt", "f.odt"] {
             assert!(!is_claude_code_execution_only_file(name));
+        }
+    }
+
+    #[test]
+    fn gemini_prompt_cache_modes_and_texts_match_jan_2027_rules() {
+        let gemini = provider_spec(Provider::Gemini);
+        assert!(!gemini.prompt_cache_applies(ExecutionMode::Batch));
+        assert!(gemini.prompt_cache_applies(ExecutionMode::Background));
+        assert!(gemini.prompt_cache_applies(ExecutionMode::LiveChat));
+        assert!(!gemini.prompt_cache_default(ExecutionMode::Batch));
+        assert!(!gemini.prompt_cache_default(ExecutionMode::Background));
+        assert!(gemini.prompt_cache_default(ExecutionMode::LiveChat));
+        assert_eq!(
+            gemini.prompt_cache_short_label.as_deref(),
+            Some("Cache (5 Min.)")
+        );
+        for text in [
+            gemini.prompt_cache_label.as_deref(),
+            gemini.costs_note.as_deref(),
+        ] {
+            assert!(text.is_some_and(|s| s.contains("12.01.2027") && s.contains("1,25×")));
+        }
+        assert!(
+            gemini
+                .prompt_cache_hint
+                .as_deref()
+                .is_some_and(|s| s.contains("4.096") && s.contains("Batch-Jobs"))
+        );
+    }
+
+    #[test]
+    fn claude_and_openai_prompt_cache_rules_stay_unchanged() {
+        let claude = provider_spec(Provider::Claude);
+        assert!(claude.prompt_cache_applies(ExecutionMode::Batch));
+        assert!(claude.prompt_cache_applies(ExecutionMode::LiveChat));
+        assert!(!claude.prompt_cache_default(ExecutionMode::Batch));
+        assert!(!claude.prompt_cache_default(ExecutionMode::LiveChat));
+        assert_eq!(
+            claude.prompt_cache_short_label.as_deref(),
+            Some("Cache (1h)")
+        );
+        assert!(claude.prompt_cache_hint.is_none());
+
+        let openai = provider_spec(Provider::OpenAi);
+        for mode in [
+            ExecutionMode::Batch,
+            ExecutionMode::Background,
+            ExecutionMode::LiveChat,
+        ] {
+            assert!(!openai.prompt_cache_applies(mode));
+            assert!(!openai.prompt_cache_default(mode));
         }
     }
 }

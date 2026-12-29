@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::logging::size_text;
 use crate::naming::file_stem;
 use crate::pricing::{PriceBook, RunCostEstimate, estimate_run_cost};
-use crate::provider::ExecutionMode;
+use crate::provider::{ExecutionMode, Provider};
 use crate::records::{JobEntry, JobRow, JobStatus, RowFile, finish_notice};
 
 const STATUS_LABELS: &[(JobStatus, &str)] = &[
@@ -210,10 +210,17 @@ fn overview_section(job: &JobEntry) -> String {
     lines.join("\n")
 }
 
+fn prompt_cache_export_label(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Gemini => "Prompt-Cache (5 Min.)",
+        Provider::OpenAi | Provider::Claude => "Prompt-Cache (1 Std.)",
+    }
+}
+
 fn append_job_options(lines: &mut Vec<String>, job: &JobEntry) {
     let mut options = Vec::new();
     if job.cache == Some(true) {
-        options.push("Prompt-Cache (1 Std.)");
+        options.push(prompt_cache_export_label(job.provider));
     }
     if job.code == Some(true) {
         options.push("Code-Ausführung");
@@ -518,7 +525,7 @@ mod tests {
             "- **Gestartet:** 20.12.2026, 18:30",
             "- **Max. Ausgabe:** 32.768 Token",
             "- **Dateien:** bericht.pdf, daten.csv",
-            "Prompt-Cache (1 Std.), Code-Ausführung",
+            "Prompt-Cache (5 Min.), Code-Ausführung",
             "Geschätzte Kosten:",
             "Im Hintergrund-Modus wären es bei gleichen Token",
             "Werkzeug-Eingabe: 20",
@@ -536,6 +543,12 @@ mod tests {
             );
         }
         assert!(md.starts_with("# Analyse Q4\n\nZusammenfassung des Quartals.\n"));
+
+        let mut claude_job = sample_job(Vec::new());
+        claude_job.provider = Provider::Claude;
+        assert!(
+            job_markdown(&PriceBook::built_in(), &claude_job).contains("Prompt-Cache (1 Std.)")
+        );
     }
 
     #[test]

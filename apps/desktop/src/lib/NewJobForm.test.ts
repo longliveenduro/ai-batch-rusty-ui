@@ -99,7 +99,7 @@ describe('NewJobForm', () => {
     expect(
       screen.getByText('Bilder erzeugen lassen (Code-Ausführung / Matplotlib)'),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/Prompt-Cache halten/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Prompt-Cache/ })).not.toBeInTheDocument();
 
     const startBtn = screen.getByRole('button', { name: 'Batch starten' });
     expect(startBtn).toBeEnabled();
@@ -285,6 +285,18 @@ describe('NewJobForm', () => {
       }),
     );
     expect(screen.getByText(/1 Analysedatei\(en\) für Sandbox-Upload erkannt:/)).toBeInTheDocument();
+
+    // Gemini Hintergrund: eigene Prompt-Cache-Checkbox samt Hinweis sichtbar
+    await rerender(
+      makeProps({
+        selectedProvider: 'gemini',
+        selectedMode: 'background',
+      }),
+    );
+    expect(
+      screen.getByRole('checkbox', { name: /Implizites Prompt-Caching nutzen/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/ab 4\.096 Token/)).toBeInTheDocument();
 
     await rerender(
       makeProps({

@@ -33,6 +33,11 @@ export interface ProviderSpec {
   batch_ready: boolean;
   live_chat_ready: boolean;
   supports_prompt_cache: boolean;
+  prompt_cache_modes: ExecutionMode[];
+  prompt_cache_default_modes: ExecutionMode[];
+  prompt_cache_label: string | null;
+  prompt_cache_hint: string | null;
+  prompt_cache_short_label: string | null;
   supports_code_execution: boolean;
   code_execution_label: string | null;
   code_execution_hint: string | null;
@@ -294,7 +299,14 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     has_background: true,
     batch_ready: true,
     live_chat_ready: true,
-    supports_prompt_cache: false,
+    supports_prompt_cache: true,
+    prompt_cache_modes: ['background', 'live_chat'],
+    prompt_cache_default_modes: ['live_chat'],
+    prompt_cache_label:
+      'Implizites Prompt-Caching nutzen (ab 12.01.2027: Schreiben 1,25×, Lesen 0,05× Eingabepreis, mind. 5 Min. gültig)',
+    prompt_cache_hint:
+      'Lohnt sich bei Mehrrunden-Chats und wiederholten Präfixen ab 4.096 Token. Aus = keine Cache-Schreibvorgänge (cache_control off); vorhandene Cache-Treffer werden weiter rabattiert. Batch-Jobs sind nicht betroffen und cachen weiterhin kostenlos.',
+    prompt_cache_short_label: 'Cache (5 Min.)',
     supports_code_execution: true,
     code_execution_label: 'Bilder erzeugen lassen (Code-Ausführung / Matplotlib)',
     code_execution_hint: null,
@@ -304,7 +316,8 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     files_hint: 'PDF, Office, Text, Bilder, Audio und Video.',
     files_hint_code_execution: null,
     batch_window: 'Ergebnis nach Minuten bis Stunden, spätestens nach 24 Stunden',
-    costs_note: 'Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis.',
+    costs_note:
+      'Tool-Use-Token (Code-Ausführung) zählen zum vollen Eingabepreis. Ab 12.01.2027 werden Cache-Schreibvorgänge bei aktiviertem Prompt-Caching (nicht Batch) konservativ mit 1,25× Eingabepreis für alle ungecachten Eingabe-Token ab 4.096 Token geschätzt.',
   },
   {
     provider: 'openai',
@@ -315,6 +328,11 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     batch_ready: false,
     live_chat_ready: true,
     supports_prompt_cache: false,
+    prompt_cache_modes: [],
+    prompt_cache_default_modes: [],
+    prompt_cache_label: null,
+    prompt_cache_hint: null,
+    prompt_cache_short_label: null,
     supports_code_execution: false,
     code_execution_label: null,
     code_execution_hint: null,
@@ -335,6 +353,11 @@ const MOCK_PROVIDERS: ProviderSpec[] = [
     batch_ready: false,
     live_chat_ready: true,
     supports_prompt_cache: true,
+    prompt_cache_modes: ['batch', 'live_chat'],
+    prompt_cache_default_modes: [],
+    prompt_cache_label: 'Dateien im Prompt-Cache halten (1 Stunde, Schreiben 2× Eingabepreis)',
+    prompt_cache_hint: null,
+    prompt_cache_short_label: 'Cache (1h)',
     supports_code_execution: true,
     code_execution_label: 'Dateien erzeugen lassen (Code-Ausführung: PDF, Office, Diagramme)',
     code_execution_hint:

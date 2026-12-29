@@ -85,9 +85,12 @@ describe('liveChatFormat', () => {
   });
 
   it('formatiert die Options-Zusammenfassung für den Live-Chat', () => {
-    expect(formatLiveChatOptionsSummary(0, 'high', false, false)).toBe('Denktiefe: high');
-    expect(formatLiveChatOptionsSummary(2, 'medium', true, true)).toBe(
+    expect(formatLiveChatOptionsSummary(0, 'high', null, false)).toBe('Denktiefe: high');
+    expect(formatLiveChatOptionsSummary(2, 'medium', 'Cache (1h)', true)).toBe(
       '2 Datei(en) · Denktiefe: medium · Cache (1h) · Code-Ausführung',
+    );
+    expect(formatLiveChatOptionsSummary(1, 'low', 'Cache (5 Min.)', false)).toBe(
+      '1 Datei(en) · Denktiefe: low · Cache (5 Min.)',
     );
   });
 

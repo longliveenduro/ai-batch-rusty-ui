@@ -362,7 +362,8 @@ fn resolve_provider_flags(
 ) -> (Option<bool>, Option<bool>) {
     let spec = provider_spec(provider);
     (
-        spec.supports_prompt_cache.then_some(cache),
+        spec.prompt_cache_applies(ExecutionMode::LiveChat)
+            .then_some(cache),
         spec.supports_code_execution.then_some(code),
     )
 }

@@ -6,6 +6,7 @@
   import NewJobForm from './lib/NewJobForm.svelte';
   import SettingsPanel from './lib/SettingsPanel.svelte';
   import Sidebar from './lib/Sidebar.svelte';
+  import { defaultPromptCache, promptCacheApplies, resolvePromptCache } from './lib/promptCache';
   import {
     APP_VERSION,
     cancelJob,
@@ -264,7 +265,7 @@
     }
   }
 
-  function applyMaxOutputTokens(spec: ProviderSpec | undefined, mode: ExecutionMode) {
+  function applyMaxOutputTokens(spec: ProviderSpec | null | undefined, mode: ExecutionMode) {
     const nextLimit = defaultMaxOutputTokens(spec, mode);
     if (nextLimit !== null) {
       maxOutputTokens = nextLimit;
@@ -276,11 +277,16 @@
     return best?.name ?? '';
   }
 
+  function applyPromptCacheDefault(spec: ProviderSpec | null | undefined, mode: ExecutionMode) {
+    enablePromptCache = defaultPromptCache(spec, mode);
+  }
+
   function applyProviderMode(spec: ProviderSpec | undefined) {
     if (spec && !spec.supported_modes.includes(selectedMode)) {
       selectedMode = 'batch';
     }
     applyMaxOutputTokens(spec, selectedMode);
+    applyPromptCacheDefault(spec, selectedMode);
   }
 
   async function refreshProviderData(provider: ProviderId, validateCurrentFiles = true) {
@@ -514,19 +520,22 @@
       lastBatchMode = mode;
       if (activeTab === 'live_chat') activeTab = 'new';
     }
-    applyMaxOutputTokens(currentProvider ?? undefined, mode);
+    applyMaxOutputTokens(currentProvider, mode);
+    applyPromptCacheDefault(currentProvider, mode);
   }
 
   function enterLiveChatTab() {
     if (selectedMode === 'live_chat') return;
     selectedMode = 'live_chat';
-    applyMaxOutputTokens(currentProvider ?? undefined, 'live_chat');
+    applyMaxOutputTokens(currentProvider, 'live_chat');
+    applyPromptCacheDefault(currentProvider, 'live_chat');
   }
 
   function leaveLiveChatToNew() {
     if (selectedMode !== 'live_chat') return;
     selectedMode = currentProvider?.has_background ? lastBatchMode : 'batch';
-    applyMaxOutputTokens(currentProvider ?? undefined, selectedMode);
+    applyMaxOutputTokens(currentProvider, selectedMode);
+    applyPromptCacheDefault(currentProvider, selectedMode);
   }
 
   function selectTab(tab: TabId) {
@@ -554,7 +563,7 @@
         prompts_text: promptsText,
         think: selectedEffort,
         max_out: Number(maxOutputTokens),
-        cache: enablePromptCache,
+        cache: promptCacheApplies(currentProvider, selectedMode) && enablePromptCache,
         code: enableCodeExecution,
         auto_name: autoName,
         name_model: nameModel,
@@ -619,7 +628,7 @@
     selectedEffort = seed.think || defaultEffortForModel(models, selectedModel);
     maxOutputTokens = seed.max_out;
     systemPrompt = seed.system;
-    enablePromptCache = Boolean(seed.cache);
+    enablePromptCache = resolvePromptCache(currentProvider, 'live_chat', seed.cache);
     enableCodeExecution = Boolean(seed.code);
     prevCodeExecution = enableCodeExecution;
     jobLabel = seed.label;
@@ -641,9 +650,9 @@
     await syncProviderAndModel(entry.provider, entry.model);
     selectedMode = 'live_chat';
     selectedEffort = entry.think || defaultEffortForModel(models, selectedModel);
-    maxOutputTokens = entry.max_out || defaultMaxOutputTokens(currentProvider ?? undefined, 'live_chat') || 32768;
+    maxOutputTokens = entry.max_out || defaultMaxOutputTokens(currentProvider, 'live_chat') || 32768;
     systemPrompt = entry.system;
-    enablePromptCache = Boolean(entry.cache);
+    enablePromptCache = resolvePromptCache(currentProvider, 'live_chat', entry.cache);
     enableCodeExecution = Boolean(entry.code);
     prevCodeExecution = enableCodeExecution;
     jobLabel = entry.label;
@@ -682,7 +691,7 @@
 
   function activeLiveChatFeatureFlags(): { cache: boolean; code: boolean } {
     return {
-      cache: Boolean(currentProvider?.supports_prompt_cache && enablePromptCache),
+      cache: promptCacheApplies(currentProvider, 'live_chat') && enablePromptCache,
       code: Boolean(currentProvider?.supports_code_execution && enableCodeExecution),
     };
   }

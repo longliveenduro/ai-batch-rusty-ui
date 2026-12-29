@@ -444,6 +444,7 @@ async fn batch_start_preserves_prefix_order_umlauts_code_tool_and_standard_think
     req.system.clear();
     req.thinking_effort = Some("Standard".to_string());
     req.enable_code_execution = false;
+    req.enable_prompt_cache = false;
     let (jsonl_plain, _) = build_batch_jsonl(&req, "https://example.test").unwrap();
     let plain: Value = serde_json::from_str(jsonl_plain.lines().next().unwrap()).unwrap();
     assert!(plain["request"].get("system_instruction").is_none());
@@ -453,6 +454,7 @@ async fn batch_start_preserves_prefix_order_umlauts_code_tool_and_standard_think
             .is_none()
     );
     assert!(plain["request"].get("tools").is_none());
+    assert!(plain["request"].get("cache_control").is_none());
 
     // Start via BatchProvider lädt JSONL aus dem Speicher hoch und erzeugt Batch-Handle
     let fake = Arc::new(FakeGeminiTransport::default());
@@ -737,6 +739,18 @@ async fn background_start_maps_media_types_long_decode_and_retries_only_429() {
     assert_eq!(body["background"], true);
     assert_eq!(body["store"], true);
     assert_eq!(body["tools"], json!([{ "type": "code_execution" }]));
+    assert_eq!(body["cache_control"], json!({ "mode": "off" }));
+
+    let mut cached_req = req.clone();
+    cached_req.enable_prompt_cache = true;
+    let cached_body = build_interaction_request(&cached_req, "Analysiere", "https://example.test");
+    assert!(cached_body.get("cache_control").is_none());
+
+    let mut legacy_req = req.clone();
+    legacy_req.model = "gemini-3.8-flash".to_string();
+    legacy_req.enable_prompt_cache = false;
+    let legacy_body = build_interaction_request(&legacy_req, "Analysiere", "https://example.test");
+    assert!(legacy_body.get("cache_control").is_none());
 
     // 2× 429 werden wiederholt, der 3. Versuch gelingt
     let fake_429 = Arc::new(FakeGeminiTransport::default());
