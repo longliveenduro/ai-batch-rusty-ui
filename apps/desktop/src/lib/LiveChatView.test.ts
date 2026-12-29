@@ -471,4 +471,45 @@ describe('LiveChatView', () => {
     expect(screen.getByText('Pausiert')).toBeInTheDocument();
     expect(screen.getByText(/nach dem Fortsetzungslimit pausiert/)).toBeInTheDocument();
   });
+
+  it('blendet labelNotice und snapshot.notice beim Zurücksetzen aus und erhält Rundenhinweise', async () => {
+    const baseSnapshot: LiveChatSnapshot = {
+      sessionId: 'live/notice-1',
+      streaming: false,
+      progress: '',
+      notice: { kind: 'warn', text: 'Antwort abgebrochen – bisheriger Stand wurde gespeichert.' },
+      turns: [makeTurn({ text: 'Teilantwort', finish: 'CANCELLED' })],
+    };
+    const { rerender } = render(
+      LiveChatView,
+      makeProps({
+        snapshot: baseSnapshot,
+        labelNotice: { kind: 'ok', text: 'Chat-Name aus dem ersten Prompt erzeugt: „Demo“.' },
+      }),
+    );
+
+    expect(
+      screen.getByText('Chat-Name aus dem ersten Prompt erzeugt: „Demo“.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Antwort abgebrochen – bisheriger Stand wurde gespeichert.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Die Antwort wurde abgebrochen/)).toBeInTheDocument();
+
+    await rerender(
+      makeProps({
+        snapshot: { ...baseSnapshot, notice: null },
+        labelNotice: null,
+      }),
+    );
+
+    expect(
+      screen.queryByText('Chat-Name aus dem ersten Prompt erzeugt: „Demo“.'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Antwort abgebrochen – bisheriger Stand wurde gespeichert.'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Teilantwort')).toBeInTheDocument();
+    expect(screen.getByText(/Die Antwort wurde abgebrochen/)).toBeInTheDocument();
+  });
 });

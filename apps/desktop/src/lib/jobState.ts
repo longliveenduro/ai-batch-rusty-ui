@@ -40,13 +40,15 @@ export interface ComposerDraft {
   nameThink: string;
 }
 
-export type SubmitNoticeDismissMode = 'any_change' | 'files_only';
+export type NoticeDismissMode = 'any_change' | 'files_only';
+export type SubmitNoticeDismissMode = NoticeDismissMode;
 
-export interface SubmitNoticeGuard {
-  mode: SubmitNoticeDismissMode;
+export interface NoticeGuard {
+  mode: NoticeDismissMode;
   filesKey: string;
   draftKey: string;
 }
+export type SubmitNoticeGuard = NoticeGuard;
 
 export interface SubmittedJobUpdate {
   nextSubmittedName: string | null;
@@ -195,26 +197,42 @@ function serializeComposerDraft(draft: ComposerDraft): string {
   ]);
 }
 
+export function createNoticeGuard(
+  files: readonly string[],
+  draftKey: string,
+  mode: NoticeDismissMode,
+): NoticeGuard {
+  return {
+    mode,
+    filesKey: serializeFilesKey(files),
+    draftKey,
+  };
+}
+
+export function shouldDismissNotice(
+  guard: NoticeGuard | null,
+  files: readonly string[],
+  draftKey: string,
+): boolean {
+  if (!guard) return false;
+  if (guard.mode === 'files_only') {
+    return serializeFilesKey(files) !== guard.filesKey;
+  }
+  return draftKey !== guard.draftKey;
+}
+
 export function createSubmitNoticeGuard(
   draft: ComposerDraft,
   mode: SubmitNoticeDismissMode,
 ): SubmitNoticeGuard {
-  return {
-    mode,
-    filesKey: serializeFilesKey(draft.files),
-    draftKey: serializeComposerDraft(draft),
-  };
+  return createNoticeGuard(draft.files, serializeComposerDraft(draft), mode);
 }
 
 export function shouldDismissSubmitNotice(
   guard: SubmitNoticeGuard | null,
   draft: ComposerDraft,
 ): boolean {
-  if (!guard) return false;
-  if (guard.mode === 'files_only') {
-    return serializeFilesKey(draft.files) !== guard.filesKey;
-  }
-  return serializeComposerDraft(draft) !== guard.draftKey;
+  return shouldDismissNotice(guard, draft.files, serializeComposerDraft(draft));
 }
 
 export function isTerminalJobStatus(status: JobStatus): boolean {

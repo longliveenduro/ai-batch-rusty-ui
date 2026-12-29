@@ -2082,3 +2082,506 @@ describe('App – Desktop-Benachrichtigungen (#122)', () => {
     });
   });
 });
+
+describe('App – Hinweistext-Lebenszyklus im Tab „Live-Chat“ (#117)', () => {
+  function makeCompletedRow(key: string, prompt: string, text: string, finish = 'STOP') {
+    return {
+      key,
+      prompt,
+      text,
+      thinking: null,
+      model: 'gemini-4-carbon',
+      finish,
+      finish_notice: null,
+      usage: { input: 10, cached: 0, thinking: 0, output: 5, tool: 0 },
+      error: null,
+      secs: 1,
+      files: [],
+    };
+  }
+
+  async function startLiveChatWithLabelNotice(
+    user: ReturnType<typeof userEvent.setup>,
+    tauri: ReturnType<typeof setupTauriMocks>,
+    sessionId: string,
+    label: string,
+    warning: string | null = null,
+  ) {
+    const draftInput = screen.getByPlaceholderText(/Nachricht schreiben/);
+    await user.type(draftInput, 'Erste Frage');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => expect(tauri.listenerCount('job-event')).toBe(1));
+    await waitFor(() => expect(tauri.listenerCount('live-chat-event')).toBe(1));
+
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: sessionId,
+      row_key: 'prompt-1',
+      row: makeCompletedRow('prompt-1', 'Erste Frage', 'Erste Antwort'),
+    });
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: sessionId,
+      previous_name: null,
+      label,
+      generated: warning === null,
+      warning,
+    });
+    const expectedText = warning
+      ? `${warning} Der Chat heißt „${label}“.`
+      : `Chat-Name aus dem ersten Prompt erzeugt: „${label}“.`;
+    expect(await screen.findByText(expectedText)).toBeInTheDocument();
+    return expectedText;
+  }
+
+  it('erhält liveChatLabelNotice nach completed/Tabwechsel und blendet es bei Entwurf, Optionen, Folgerunde, Retry und Anbieterwechsel aus', async () => {
+    const user = userEvent.setup();
+    let seq = 0;
+    let activeSession = '';
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true, claude: true }),
+      dialogResult: ['/tmp/chat.pdf'],
+      onInvoke(cmd, args) {
+        if (cmd === 'send_live_chat_message') {
+          const req = args?.request as { session_id: string | null };
+          if (!req.session_id) {
+            seq += 1;
+            activeSession = `live/lbl-${seq}`;
+          }
+          return { session_id: activeSession, row_key: req.session_id ? 'prompt-2' : 'prompt-1' };
+        }
+        if (cmd === 'retry_live_chat_turn') {
+          return { session_id: activeSession, row_key: 'prompt-1' };
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat' }));
+    await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
+
+    // 1. Bleibt nach completed und bloßen Tabwechseln sichtbar, verschwindet beim Tippen
+    let noticeText = await startLiveChatWithLabelNotice(user, tauri, 'live/lbl-1', 'Titel 1');
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    expect(await screen.findByText(noticeText)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Neue Anfrage' }));
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    expect(await screen.findByText(noticeText)).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Z');
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    // 2. Folgerunde in derselben Sitzung (sessionId vorhanden) blendet Label-Warnung aus
+    await user.click(screen.getByRole('button', { name: 'Neuer Chat' }));
+    await user.click(screen.getByRole('button', { name: 'Verwerfen & neu' }));
+    noticeText = await startLiveChatWithLabelNotice(
+      user,
+      tauri,
+      'live/lbl-2',
+      'Fallback 2',
+      'Quota knapp.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Antwort neu generieren' }));
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: 'live/lbl-2',
+      row_key: 'prompt-1',
+      row: makeCompletedRow('prompt-1', 'Erste Frage', 'Retry-Antwort'),
+    });
+    expect(await screen.findByText('Retry-Antwort')).toBeInTheDocument();
+
+    // 3. Options-, Anhangs-, Modell-, Namens-, Seitenleisten- und Anbieteränderung
+    const startFresh = async (label: string) => {
+      await user.click(screen.getByRole('button', { name: 'Neuer Chat' }));
+      return startLiveChatWithLabelNotice(
+        user,
+        tauri,
+        `live/lbl-${seq + 1}`,
+        label,
+      );
+    };
+
+    noticeText = await startFresh('Titel 3');
+    await user.type(screen.getByLabelText('Systemanweisung (optional)'), 'Knapp');
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    noticeText = await startFresh('Titel 4');
+    await user.click(screen.getByRole('button', { name: 'Dateien auswählen…' }));
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    noticeText = await startFresh('Titel 5');
+    await user.selectOptions(screen.getByLabelText(/^Denktiefe \(Stand/i), 'low');
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    noticeText = await startFresh('Titel 6');
+    const maxOut = screen.getByLabelText(/Max\. Ausgabe-Token/i);
+    await user.clear(maxOut);
+    await user.type(maxOut, '8192');
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    noticeText = await startFresh('Titel 7');
+    await user.type(screen.getByLabelText('Chat-Name (optional)'), 'Manuell');
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    noticeText = await startFresh('Titel 8');
+    await user.click(screen.getByRole('checkbox', { name: /Bilder erzeugen lassen/ }));
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    noticeText = await startFresh('Titel 9');
+    await user.selectOptions(screen.getByLabelText('Modell'), 'gemini-4-neon');
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+
+    noticeText = await startFresh('Titel 10');
+    const namingSummary = screen.getByText('Namen der Einträge').closest('summary')!;
+    await user.click(namingSummary);
+    await user.click(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' }));
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+    await user.click(screen.getByRole('checkbox', { name: 'Name aus dem Prompt erzeugen' }));
+
+    noticeText = await startFresh('Titel 11');
+    await user.click(screen.getByRole('button', { name: 'Claude' }));
+    await waitFor(() => expect(screen.queryByText(noticeText)).not.toBeInTheDocument());
+  });
+
+  it('blendet liveChatLabelNotice auch beim Senden einer zweiten Runde sofort aus', async () => {
+    const user = userEvent.setup();
+    let round = 0;
+    const tauri = setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true }),
+      onInvoke(cmd) {
+        if (cmd === 'send_live_chat_message') {
+          round += 1;
+          return { session_id: 'live/r2-session', row_key: `prompt-${round}` };
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat' }));
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Runde 1');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => expect(tauri.listenerCount('job-event')).toBe(1));
+
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: 'live/r2-session',
+      row_key: 'prompt-1',
+      row: makeCompletedRow('prompt-1', 'Runde 1', 'Antwort 1'),
+    });
+    expect(await screen.findByText('Antwort 1')).toBeInTheDocument();
+    // Tippen vor label_chosen beendet das Tracking für liveChatLabelNotice
+    const draft = screen.getByPlaceholderText(/Nachricht schreiben/);
+    await waitFor(() => expect(draft).toBeEnabled());
+    await user.type(draft, 'Runde 2');
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'live/r2-session',
+      previous_name: null,
+      label: 'Später Name',
+      generated: true,
+      warning: null,
+    });
+    expect(
+      screen.queryByText('Chat-Name aus dem ersten Prompt erzeugt: „Später Name“.'),
+    ).not.toBeInTheDocument();
+    // Header-Titel der selben Sitzung darf weiterhin synchronisiert werden
+    expect(await screen.findByText('Später Name')).toBeInTheDocument();
+
+    // Senden von Runde 2 lässt keinen veralteten Label-Hinweis erscheinen
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => expect(tauri.calls.filter((c) => c.cmd === 'send_live_chat_message')).toHaveLength(2));
+    expect(
+      screen.queryByText('Chat-Name aus dem ersten Prompt erzeugt: „Später Name“.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('ignoriert verspätete label_chosen-Events eines verlassenen, neuen oder anderen Chats', async () => {
+    const user = userEvent.setup();
+    let seq = 0;
+    let resolveSecond!: (val: { session_id: string; row_key: string }) => void;
+    const otherLive = makeJobEntry({
+      name: 'live/other-chat',
+      mode: 'live_chat',
+      label: 'Anderer Chat',
+      rows: [makeCompletedRow('prompt-1', 'Alt', 'Alt-Antwort')],
+    });
+    const tauri = setupTauriMocks({
+      jobs: [otherLive],
+      onInvoke(cmd, args) {
+        if (cmd === 'send_live_chat_message') {
+          seq += 1;
+          if (seq === 2) {
+            return new Promise((resolve) => {
+              resolveSecond = resolve;
+            });
+          }
+          return { session_id: `live/gone-${seq}`, row_key: 'prompt-1' };
+        }
+        if (cmd === 'get_job' && args?.name === 'live/other-chat') return otherLive;
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat' }));
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Chat 1');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => expect(tauri.listenerCount('job-event')).toBe(1));
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: 'live/gone-1',
+      row_key: 'prompt-1',
+      row: makeCompletedRow('prompt-1', 'Chat 1', 'Antwort 1'),
+    });
+
+    // Verlassen über „Neuer Chat“: verspätetes label_chosen darf weder Titel noch Hinweis setzen
+    await user.click(screen.getByRole('button', { name: 'Neuer Chat' }));
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'live/gone-1',
+      previous_name: null,
+      label: 'Geistertitel',
+      generated: true,
+      warning: null,
+    });
+    expect(screen.queryByText(/Geistertitel/)).not.toBeInTheDocument();
+
+    // Neuer Chat während awaitingLiveStart: fremdes gepuffertes label_chosen wird verworfen
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Chat 2');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'live/gone-1',
+      previous_name: null,
+      label: 'Alter Puffer',
+      generated: true,
+      warning: null,
+    });
+    resolveSecond({ session_id: 'live/gone-2', row_key: 'prompt-1' });
+    await waitFor(() =>
+      expect(tauri.calls.filter((c) => c.cmd === 'send_live_chat_message')).toHaveLength(2),
+    );
+    expect(screen.queryByText(/Alter Puffer/)).not.toBeInTheDocument();
+
+    // Nach Wechsel zu anderem gespeicherten Chat: verspätetes label_chosen von live/gone-2 ignorieren
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Im Live-Chat öffnen' }));
+    expect(await screen.findByText('Alt-Antwort')).toBeInTheDocument();
+
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'live/gone-2',
+      previous_name: null,
+      label: 'Fremder Nachzügler',
+      generated: true,
+      warning: null,
+    });
+    expect(screen.queryByText(/Fremder Nachzügler/)).not.toBeInTheDocument();
+    expect(screen.getByText('Anderer Chat')).toBeInTheDocument();
+  });
+
+  it('unterscheidet Seed-Hinweise mit und ohne missing_files', async () => {
+    const user = userEvent.setup();
+    let missingFiles: string[] = [];
+    setupTauriMocks({
+      keyStatuses: defaultKeyStatuses({ gemini: true, claude: true }),
+      jobs: [makeJobEntry({ name: 'batches/seed-src', label: 'Seed Quelle' })],
+      dialogResult: ['/tmp/neu.pdf'],
+      onInvoke(cmd) {
+        if (cmd === 'prepare_live_chat_from_row') {
+          return {
+            provider: 'gemini',
+            model: 'gemini-4-carbon',
+            label: 'Chat: Seed Quelle',
+            system: '',
+            think: 'high',
+            max_out: 32768,
+            file_paths: [],
+            missing_files: missingFiles,
+            turns: [{ prompt: 'P', text: 'A', thinking: null, model: 'gemini-4-carbon' }],
+            note:
+              missingFiles.length > 0
+                ? 'Live-Chat vorbereitet. Bitte fehlende Dateien bei Bedarf erneut anhängen: bericht.pdf.'
+                : 'Live-Chat aus „Seed Quelle“ vorbereitet (1 Runde(n)).',
+          };
+        }
+        if (cmd === 'send_live_chat_message') {
+          return { session_id: 'live/from-seed', row_key: 'prompt-2' };
+        }
+        return undefined;
+      },
+    });
+    render(App);
+
+    // Ohne missing_files: bleibt bei Tabwechsel, verschwindet beim Tippen
+    await user.click(await screen.findByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat starten' }));
+    const plainSeedNote = 'Live-Chat aus „Seed Quelle“ vorbereitet (1 Runde(n)).';
+    expect(await screen.findByText(plainSeedNote)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    expect(await screen.findByText(plainSeedNote)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Weiter');
+    await waitFor(() => expect(screen.queryByText(plainSeedNote)).not.toBeInTheDocument());
+
+    // Mit missing_files: bleibt bei Tippen & Options-/Modelländerung, verschwindet bei Dateiänderung
+    missingFiles = ['bericht.pdf'];
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat starten' }));
+    const missingSeedNote =
+      'Live-Chat vorbereitet. Bitte fehlende Dateien bei Bedarf erneut anhängen: bericht.pdf.';
+    expect(await screen.findByText(missingSeedNote)).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Noch eine Frage');
+    await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
+    await user.selectOptions(screen.getByLabelText(/^Denktiefe \(Stand/i), 'low');
+    await user.selectOptions(screen.getByLabelText('Modell'), 'gemini-4-neon');
+    expect(screen.getByText(missingSeedNote)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Dateien auswählen…' }));
+    await waitFor(() => expect(screen.queryByText(missingSeedNote)).not.toBeInTheDocument());
+
+    // Mit missing_files: verschwindet auch beim Versand
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat starten' }));
+    expect(await screen.findByText(missingSeedNote)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText(/Nachricht schreiben/), 'Trotzdem senden');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => expect(screen.queryByText(missingSeedNote)).not.toBeInTheDocument());
+
+    // Mit missing_files: verschwindet auch beim Anbieterwechsel
+    await user.click(screen.getByRole('button', { name: 'Jobs & Ergebnisse' }));
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat starten' }));
+    expect(await screen.findByText(missingSeedNote)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Claude' }));
+    await waitFor(() => expect(screen.queryByText(missingSeedNote)).not.toBeInTheDocument());
+  });
+
+  it('verwaltet snapshot.notice bei Export, Send-/Retry-Fehler, cancelled, PAUSE_TURN und Auto-Label-Sync', async () => {
+    const user = userEvent.setup();
+    let failSend = true;
+    let failRetry = true;
+    const saved = makeJobEntry({
+      name: 'live/notices',
+      mode: 'live_chat',
+      label: '',
+      file_stem: 'notices',
+      rows: [makeCompletedRow('prompt-1', 'Frage', 'Antwort')],
+    });
+    const tauri = setupTauriMocks({
+      jobs: [saved],
+      saveDialogResult: '/tmp/export/live.md',
+      onInvoke(cmd) {
+        if (cmd === 'send_live_chat_message') {
+          if (failSend) throw new Error('Senden fehlgeschlagen');
+          return { session_id: 'live/notices', row_key: 'prompt-1' };
+        }
+        if (cmd === 'retry_live_chat_turn') {
+          if (failRetry) throw new Error('Retry fehlgeschlagen');
+          return { session_id: 'live/notices', row_key: 'prompt-1' };
+        }
+        if (cmd === 'export_job_markdown') return 42;
+        return undefined;
+      },
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Live-Chat' }));
+    const draft = screen.getByPlaceholderText(/Nachricht schreiben/);
+
+    // Send-Fehler bleibt nach Entwurfs-Wiederherstellung sichtbar und verschwindet bei Bearbeitung
+    await user.type(draft, 'Testnachricht');
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    expect(await screen.findByText(/Senden fehlgeschlagen/)).toBeInTheDocument();
+    expect(draft).toHaveValue('Testnachricht');
+    await user.type(draft, '!');
+    await waitFor(() => expect(screen.queryByText(/Senden fehlgeschlagen/)).not.toBeInTheDocument());
+
+    // Erfolgreiches Senden -> cancelled -> label_chosen synchronisiert jobLabel ohne Abbruch-Banner zu löschen
+    failSend = false;
+    await user.click(screen.getByRole('button', { name: 'Senden' }));
+    await waitFor(() => expect(tauri.listenerCount('live-chat-event')).toBe(1));
+    tauri.emitLiveChatEvent({
+      kind: 'cancelled',
+      session_id: 'live/notices',
+      row_key: 'prompt-1',
+      row: makeCompletedRow('prompt-1', 'Testnachricht!', 'Teil', 'CANCELLED'),
+    });
+    const cancelledBanner = /Antwort abgebrochen – bisheriger Stand wurde gespeichert/;
+    expect(await screen.findByText(cancelledBanner)).toBeInTheDocument();
+
+    tauri.emitJobEvent({
+      kind: 'label_chosen',
+      name: 'live/notices',
+      previous_name: null,
+      label: 'Auto-Titel nach Abbruch',
+      generated: true,
+      warning: null,
+    });
+    const labelBanner = 'Chat-Name aus dem ersten Prompt erzeugt: „Auto-Titel nach Abbruch“.';
+    expect(await screen.findByText(labelBanner)).toBeInTheDocument();
+    expect(screen.getByText(cancelledBanner)).toBeInTheDocument();
+
+    // Tippen blendet beide Banner aus, Rundenhinweis bleibt stehen
+    await user.type(draft, 'Weiter');
+    await waitFor(() => {
+      expect(screen.queryByText(cancelledBanner)).not.toBeInTheDocument();
+      expect(screen.queryByText(labelBanner)).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(/Die Antwort wurde abgebrochen/)).toBeInTheDocument();
+
+    // Markdown-Export-Hinweis verschwindet beim Bearbeiten
+    await user.click(screen.getByRole('button', { name: 'Als Markdown exportieren' }));
+    expect(await screen.findByText('Markdown exportiert: live.md')).toBeInTheDocument();
+    await user.type(draft, 'x');
+    await waitFor(() =>
+      expect(screen.queryByText('Markdown exportiert: live.md')).not.toBeInTheDocument(),
+    );
+
+    // Retry-Fehler verschwindet beim Bearbeiten
+    await user.click(screen.getByRole('button', { name: 'Antwort neu generieren' }));
+    expect(await screen.findByText(/Retry fehlgeschlagen/)).toBeInTheDocument();
+    await user.type(draft, 'y');
+    await waitFor(() => expect(screen.queryByText(/Retry fehlgeschlagen/)).not.toBeInTheDocument());
+
+    // PAUSE_TURN und failed-Event-Hinweise verschwinden beim Tippen
+    failRetry = false;
+    await user.click(screen.getByRole('button', { name: 'Antwort neu generieren' }));
+    await waitFor(() => expect(tauri.calls.filter((c) => c.cmd === 'retry_live_chat_turn')).toHaveLength(2));
+    tauri.emitLiveChatEvent({
+      kind: 'completed',
+      session_id: 'live/notices',
+      row_key: 'prompt-1',
+      row: makeCompletedRow('prompt-1', 'Testnachricht!', 'Pausiert', 'PAUSE_TURN'),
+    });
+    const pauseBanner = /der Sandbox-Container bleibt erhalten\. Du kannst einfach weiterschreiben\./;
+    expect(await screen.findByText(pauseBanner)).toBeInTheDocument();
+    await user.type(draft, 'z');
+    await waitFor(() => expect(screen.queryByText(pauseBanner)).not.toBeInTheDocument());
+    expect(screen.getByText(/längere Werkzeug-Ausführung/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Antwort neu generieren' }));
+    await waitFor(() => expect(tauri.calls.filter((c) => c.cmd === 'retry_live_chat_turn')).toHaveLength(3));
+    tauri.emitLiveChatEvent({
+      kind: 'failed',
+      session_id: 'live/notices',
+      row_key: 'prompt-1',
+      row: { ...makeCompletedRow('prompt-1', 'Testnachricht!', '', 'FAILED'), error: 'Boom' },
+      message: 'Streamfehler',
+    });
+    expect(
+      await screen.findByText('Streamfehler', { selector: '.live-chat-card > .notice.err' }),
+    ).toBeInTheDocument();
+    await user.type(draft, '!');
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Streamfehler', { selector: '.live-chat-card > .notice.err' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('Streamfehler', { selector: '.chat-turn .notice.err' })).toBeInTheDocument();
+  });
+});

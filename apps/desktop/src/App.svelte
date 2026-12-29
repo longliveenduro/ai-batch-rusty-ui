@@ -42,12 +42,14 @@
     type KeyStatus,
     type LiveChatEvent,
     type LiveChatSeed,
+    type LiveChatSeedTurn,
     type ModelItem,
     type ModelPricingOverview,
     type ProviderId,
     type ProviderSpec,
     type ReusedInputs,
     type RowFile,
+    type SendLiveChatRequest,
   } from './lib/api';
   import { DEMO_JOB } from './lib/demo';
   import {
@@ -63,6 +65,7 @@
     resolveSubmittedJobUpdate,
     shouldDismissSubmitNotice,
     type ComposerDraft,
+    type NoticeDismissMode,
     type SettingsNotice,
     type StatusMessage,
     type SubmitNoticeDismissMode,
@@ -70,17 +73,26 @@
   } from './lib/jobState';
   import { buildLiveChatLabelNotice } from './lib/liveChatFormat';
   import {
+    activeLiveChatNoticeGuardMode,
     applyLiveChatEvent,
     bindStartedTurn,
+    clearLiveChatNotice,
+    createLiveChatNoticeGuard,
     emptyLiveChatSnapshot,
     failPendingTurn,
     replaceTurnFile,
     replayLiveChatEvents,
+    resolveLiveChatLabelEvent,
+    seedNoticeDismissMode,
+    seedTurnsForNextSend,
+    setLiveChatSnapshotNotice,
+    shouldDismissLiveChatNotice,
     startPendingTurn,
     startRetryTurn,
-    toSeedTurns,
     turnsFromJob,
     turnsFromSeed,
+    type LiveChatDraft,
+    type LiveChatNoticeGuard,
     type LiveChatSnapshot,
   } from './lib/liveChatState';
   import {
@@ -155,6 +167,9 @@
   let liveChat = $state<LiveChatSnapshot>(emptyLiveChatSnapshot());
   let liveChatDraft = $state('');
   let liveChatLabelNotice = $state<StatusMessage | null>(null);
+  let liveChatLabelSessionId = $state<string | null>(null);
+  let liveChatNoticeGuard: LiveChatNoticeGuard | null = null;
+  let liveChatLabelGuard: LiveChatNoticeGuard | null = null;
   let awaitingLiveStart = false;
   let pendingLiveEvents: LiveChatEvent[] = [];
   let pendingLiveLabelEvents: Extract<JobEvent, { kind: 'label_chosen' }>[] = [];
@@ -186,6 +201,9 @@
   );
   const lastSubmittedProgress = $derived(
     lastSubmittedName ? jobProgress[lastSubmittedName] : undefined,
+  );
+  const hasLiveChatNoticeTarget = $derived(
+    Boolean(liveChat.notice || liveChatLabelNotice || liveChatLabelSessionId),
   );
 
   $effect(() => {
@@ -242,6 +260,124 @@
       clearSubmitNotice();
     }
   });
+
+  function currentLiveChatDraft(): LiveChatDraft {
+    return {
+      provider: selectedProvider,
+      model: selectedModel,
+      files: selectedFiles,
+      system: systemPrompt,
+      draftMessage: liveChatDraft,
+      effort: selectedEffort,
+      maxOutputTokens,
+      chatLabel: jobLabel,
+      enablePromptCache,
+      enableCodeExecution,
+      autoName,
+      nameModel,
+      nameThink,
+    };
+  }
+
+  function clearLiveChatSnapshotNotice() {
+    liveChatNoticeGuard = null;
+    liveChat = clearLiveChatNotice(liveChat);
+  }
+
+  function clearLiveChatLabelNotice() {
+    liveChatLabelNotice = null;
+    liveChatLabelGuard = null;
+    liveChatLabelSessionId = null;
+  }
+
+  function clearAllLiveChatNotices() {
+    clearLiveChatSnapshotNotice();
+    clearLiveChatLabelNotice();
+  }
+
+  function setLiveChatNotice(notice: StatusMessage, mode: NoticeDismissMode = 'any_change') {
+    liveChat = setLiveChatSnapshotNotice(liveChat, notice);
+    liveChatNoticeGuard = createLiveChatNoticeGuard(currentLiveChatDraft(), mode);
+  }
+
+  function syncLiveChatNoticeGuard(
+    prevNotice: LiveChatSnapshot['notice'],
+    nextNotice: LiveChatSnapshot['notice'],
+  ) {
+    if (!nextNotice) {
+      liveChatNoticeGuard = null;
+      return;
+    }
+    if (nextNotice !== prevNotice) {
+      liveChatNoticeGuard = createLiveChatNoticeGuard(currentLiveChatDraft(), 'any_change');
+    }
+  }
+
+  function dismissStaleLiveChatNotices() {
+    const draft = currentLiveChatDraft();
+    if (shouldDismissLiveChatNotice(liveChatNoticeGuard, draft)) {
+      clearLiveChatSnapshotNotice();
+    }
+    if (shouldDismissLiveChatNotice(liveChatLabelGuard, draft)) {
+      clearLiveChatLabelNotice();
+    }
+  }
+
+  $effect(() => {
+    if (activeTab !== 'live_chat' || !hasLiveChatNoticeTarget) return;
+    dismissStaleLiveChatNotices();
+  });
+
+  function applyAutoChatLabel(label: string) {
+    const mode = activeLiveChatNoticeGuardMode(liveChatNoticeGuard, currentLiveChatDraft());
+    jobLabel = label;
+    if (mode) {
+      liveChatNoticeGuard = createLiveChatNoticeGuard(currentLiveChatDraft(), mode);
+    }
+  }
+
+  function armLiveChatLabelTracking(sessionId: string) {
+    liveChatLabelSessionId = sessionId;
+    liveChatLabelGuard = createLiveChatNoticeGuard(currentLiveChatDraft(), 'any_change');
+  }
+
+  function beginLiveChatStart() {
+    clearAllLiveChatNotices();
+    awaitingLiveStart = true;
+    pendingLiveEvents = [];
+    pendingLiveLabelEvents = [];
+  }
+
+  function buildSendLiveChatRequest(
+    prompt: string,
+    seedTurns: LiveChatSeedTurn[],
+  ): SendLiveChatRequest {
+    return {
+      session_id: liveChat.sessionId,
+      provider: selectedProvider,
+      model: selectedModel,
+      label: jobLabel,
+      system: systemPrompt,
+      file_paths: selectedFiles,
+      think: selectedEffort,
+      max_out: Number(maxOutputTokens),
+      ...activeLiveChatFeatureFlags(),
+      seed_turns: seedTurns,
+      prompt,
+      auto_name: autoName,
+      name_model: nameModel,
+      name_think: nameThink,
+    };
+  }
+
+  function resetLiveChatOnProviderChange() {
+    if (liveChat.streaming) return;
+    clearAllLiveChatNotices();
+    if (liveChat.sessionId) {
+      liveChat = emptyLiveChatSnapshot();
+      jobLabel = '';
+    }
+  }
 
   function isCodeExecutionActiveFor(provider: ProviderId, codeFlag: boolean): boolean {
     const spec = providers.find((p) => p.provider === provider);
@@ -328,12 +464,20 @@
   }
 
   function applyLiveChatLabelEvent(event: Extract<JobEvent, { kind: 'label_chosen' }>) {
-    if (event.generated && !jobLabel.trim()) {
-      jobLabel = event.label;
+    const resolution = resolveLiveChatLabelEvent(
+      event,
+      liveChat.sessionId,
+      liveChatLabelSessionId,
+      jobLabel,
+    );
+    if (resolution.shouldSyncLabel) {
+      applyAutoChatLabel(event.label);
     }
+    if (!resolution.shouldShowNotice) return;
     const notice = buildLiveChatLabelNotice(event);
     if (notice) {
       liveChatLabelNotice = notice;
+      liveChatLabelGuard = createLiveChatNoticeGuard(currentLiveChatDraft(), 'any_change');
     }
   }
 
@@ -342,9 +486,7 @@
       pendingLiveLabelEvents.push(event);
       return;
     }
-    if (liveChat.sessionId && event.name === liveChat.sessionId) {
-      applyLiveChatLabelEvent(event);
-    }
+    applyLiveChatLabelEvent(event);
   }
 
   function handleLabelChosenEvent(event: Extract<JobEvent, { kind: 'label_chosen' }>) {
@@ -387,6 +529,9 @@
     lastPolledAt = omitKeys(lastPolledAt, name);
     if (lastSubmittedName === name) {
       clearSubmitNotice();
+    }
+    if (liveChatLabelSessionId === name) {
+      clearLiveChatLabelNotice();
     }
     await refreshJobs();
   }
@@ -437,7 +582,9 @@
       pendingLiveEvents.push(event);
       return;
     }
+    const prevNotice = liveChat.notice;
     liveChat = applyLiveChatEvent(liveChat, event);
+    syncLiveChatNoticeGuard(prevNotice, liveChat.notice);
   }
 
   async function subscribeEvents(isDisposed: () => boolean): Promise<(() => void) | undefined> {
@@ -490,11 +637,7 @@
   async function onProviderChange(provider: ProviderId) {
     selectedProvider = provider;
     clearSubmitNotice();
-    if (liveChat.sessionId && !liveChat.streaming) {
-      liveChat = emptyLiveChatSnapshot();
-      liveChatLabelNotice = null;
-      jobLabel = '';
-    }
+    resetLiveChatOnProviderChange();
     await refreshProviderData(provider);
   }
 
@@ -625,15 +768,16 @@
     jobLabel = seed.label;
     selectedFiles = seed.file_paths;
     await revalidateSelectedFiles(seed.provider, seed.file_paths, enableCodeExecution);
+    liveChatDraft = '';
+    clearLiveChatLabelNotice();
     liveChat = {
       sessionId: null,
       turns: turnsFromSeed(seed),
       streaming: false,
       progress: '',
-      notice: { kind: 'ok', text: seed.note },
+      notice: null,
     };
-    liveChatDraft = '';
-    liveChatLabelNotice = null;
+    setLiveChatNotice({ kind: 'ok', text: seed.note }, seedNoticeDismissMode(seed));
     activeTab = 'live_chat';
   }
 
@@ -649,6 +793,7 @@
     jobLabel = entry.label;
     selectedFiles = entry.file_paths;
     await revalidateSelectedFiles(entry.provider, entry.file_paths, enableCodeExecution);
+    clearAllLiveChatNotices();
     liveChat = {
       sessionId: entry.name,
       turns: turnsFromJob(entry),
@@ -657,7 +802,6 @@
       notice: null,
     };
     liveChatDraft = '';
-    liveChatLabelNotice = null;
     activeTab = 'live_chat';
   }
 
@@ -667,16 +811,24 @@
     pendingLiveLabelEvents = [];
   }
 
-  function flushPendingLiveEvents(pendingKey: string, sessionId: string, rowKey: string) {
+  function flushPendingLiveEvents(
+    pendingKey: string,
+    sessionId: string,
+    rowKey: string,
+    trackLabelNotice: boolean,
+  ) {
     const queued = pendingLiveEvents;
     const queuedLabels = pendingLiveLabelEvents;
     resetLiveStartBuffers();
+    const prevNotice = liveChat.notice;
     const bound = bindStartedTurn(liveChat, pendingKey, sessionId, rowKey);
     liveChat = replayLiveChatEvents(bound, queued);
+    syncLiveChatNoticeGuard(prevNotice, liveChat.notice);
+    if (trackLabelNotice) {
+      armLiveChatLabelTracking(sessionId);
+    }
     for (const labelEv of queuedLabels) {
-      if (labelEv.name === sessionId) {
-        applyLiveChatLabelEvent(labelEv);
-      }
+      applyLiveChatLabelEvent(labelEv);
     }
   }
 
@@ -690,37 +842,21 @@
   async function onSendLiveChat() {
     const prompt = liveChatDraft.trim();
     if (!prompt || liveChat.streaming) return;
+    const isNewSession = !liveChat.sessionId;
     const pendingKey = `pending-${liveChat.turns.length + 1}`;
-    const seedTurns = liveChat.sessionId ? [] : toSeedTurns(liveChat.turns);
-    if (!liveChat.sessionId) liveChatLabelNotice = null;
+    const seedTurns = seedTurnsForNextSend(liveChat);
+    beginLiveChatStart();
     liveChatDraft = '';
-    awaitingLiveStart = true;
-    pendingLiveEvents = [];
-    pendingLiveLabelEvents = [];
     liveChat = startPendingTurn(liveChat, pendingKey, prompt, selectedModel);
     try {
-      const started = await sendLiveChatMessage({
-        session_id: liveChat.sessionId,
-        provider: selectedProvider,
-        model: selectedModel,
-        label: jobLabel,
-        system: systemPrompt,
-        file_paths: selectedFiles,
-        think: selectedEffort,
-        max_out: Number(maxOutputTokens),
-        ...activeLiveChatFeatureFlags(),
-        seed_turns: seedTurns,
-        prompt,
-        auto_name: autoName,
-        name_model: nameModel,
-        name_think: nameThink,
-      });
-      flushPendingLiveEvents(pendingKey, started.session_id, started.row_key);
+      const started = await sendLiveChatMessage(buildSendLiveChatRequest(prompt, seedTurns));
+      flushPendingLiveEvents(pendingKey, started.session_id, started.row_key, isNewSession);
       await refreshJobs();
     } catch (err) {
       resetLiveStartBuffers();
-      liveChat = failPendingTurn(liveChat, pendingKey, String(err));
       liveChatDraft = prompt;
+      liveChat = failPendingTurn(liveChat, pendingKey, String(err));
+      liveChatNoticeGuard = createLiveChatNoticeGuard(currentLiveChatDraft(), 'any_change');
     }
   }
 
@@ -729,9 +865,7 @@
     const lastTurn = liveChat.turns[liveChat.turns.length - 1];
     if (!sessionId || !lastTurn || liveChat.streaming) return;
     const previous = liveChat;
-    awaitingLiveStart = true;
-    pendingLiveEvents = [];
-    pendingLiveLabelEvents = [];
+    beginLiveChatStart();
     liveChat = startRetryTurn(liveChat, lastTurn.key, selectedModel);
     try {
       const started = await retryLiveChatTurn({
@@ -744,11 +878,12 @@
         max_out: Number(maxOutputTokens),
         ...activeLiveChatFeatureFlags(),
       });
-      flushPendingLiveEvents(lastTurn.key, started.session_id, started.row_key);
+      flushPendingLiveEvents(lastTurn.key, started.session_id, started.row_key, false);
       await refreshJobs();
     } catch (err) {
       resetLiveStartBuffers();
-      liveChat = { ...previous, notice: { kind: 'err', text: String(err) } };
+      liveChat = previous;
+      setLiveChatNotice({ kind: 'err', text: String(err) });
     }
   }
 
@@ -765,13 +900,10 @@
       const stem = await resolveLiveChatFileStem(sessionId);
       const targetPath = await exportJobMarkdown(sessionId, stem);
       if (targetPath) {
-        liveChat = {
-          ...liveChat,
-          notice: { kind: 'ok', text: `Markdown exportiert: ${basenameOf(targetPath)}` },
-        };
+        setLiveChatNotice({ kind: 'ok', text: `Markdown exportiert: ${basenameOf(targetPath)}` });
       }
     } catch (err) {
-      liveChat = { ...liveChat, notice: { kind: 'err', text: String(err) } };
+      setLiveChatNotice({ kind: 'err', text: String(err) });
     }
   }
 
@@ -780,7 +912,7 @@
     try {
       await cancelLiveChat(liveChat.sessionId);
     } catch (err) {
-      liveChat = { ...liveChat, notice: { kind: 'err', text: String(err) } };
+      setLiveChatNotice({ kind: 'err', text: String(err) });
     }
   }
 
@@ -798,9 +930,9 @@
   }
 
   function onNewLiveChat() {
+    clearAllLiveChatNotices();
     liveChat = emptyLiveChatSnapshot();
     liveChatDraft = '';
-    liveChatLabelNotice = null;
     jobLabel = '';
   }
 
@@ -829,6 +961,9 @@
   const onDeleteJob = (name: string) =>
     runJobAction(async () => {
       await deleteJob(name);
+      if (liveChatLabelSessionId === name) {
+        clearLiveChatLabelNotice();
+      }
       await refreshJobs();
     });
 
