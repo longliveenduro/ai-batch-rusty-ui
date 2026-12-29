@@ -1,12 +1,43 @@
 import type {
   JobEntry,
+  JobEvent,
   JobRow,
   LiveChatEvent,
   LiveChatSeed,
   LiveChatSeedTurn,
+  ProviderId,
   RowFile,
 } from './api';
+import {
+  createNoticeGuard,
+  shouldDismissNotice,
+  type NoticeDismissMode,
+  type NoticeGuard,
+} from './jobState';
 import { formatJobError } from './status';
+
+export interface LiveChatDraft {
+  provider: ProviderId;
+  model: string;
+  files: readonly string[];
+  system: string;
+  draftMessage: string;
+  effort: string;
+  maxOutputTokens: number | string | null | undefined;
+  chatLabel: string;
+  enablePromptCache: boolean;
+  enableCodeExecution: boolean;
+  autoName: boolean;
+  nameModel: string;
+  nameThink: string;
+}
+
+export type LiveChatNoticeGuard = NoticeGuard;
+
+export interface LiveChatLabelResolution {
+  shouldSyncLabel: boolean;
+  shouldShowNotice: boolean;
+}
 
 export interface LiveChatTurn {
   key: string;
@@ -277,4 +308,82 @@ export function isLiveChatSubmitShortcut(
   event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey'>,
 ): boolean {
   return event.key === 'Enter' && (event.ctrlKey || event.metaKey);
+}
+
+function serializeLiveChatDraft(draft: LiveChatDraft): string {
+  return JSON.stringify([
+    draft.provider,
+    draft.model,
+    draft.files,
+    draft.system,
+    draft.draftMessage,
+    draft.effort,
+    String(draft.maxOutputTokens),
+    draft.chatLabel,
+    draft.enablePromptCache,
+    draft.enableCodeExecution,
+    draft.autoName,
+    draft.nameModel,
+    draft.nameThink,
+  ]);
+}
+
+export function createLiveChatNoticeGuard(
+  draft: LiveChatDraft,
+  mode: NoticeDismissMode,
+): LiveChatNoticeGuard {
+  return createNoticeGuard(draft.files, serializeLiveChatDraft(draft), mode);
+}
+
+export function shouldDismissLiveChatNotice(
+  guard: LiveChatNoticeGuard | null,
+  draft: LiveChatDraft,
+): boolean {
+  return shouldDismissNotice(guard, draft.files, serializeLiveChatDraft(draft));
+}
+
+export function activeLiveChatNoticeGuardMode(
+  guard: LiveChatNoticeGuard | null,
+  draft: LiveChatDraft,
+): NoticeDismissMode | null {
+  if (!guard || shouldDismissLiveChatNotice(guard, draft)) return null;
+  return guard.mode;
+}
+
+export function seedNoticeDismissMode(
+  seed: Pick<LiveChatSeed, 'missing_files'>,
+): NoticeDismissMode {
+  return seed.missing_files.length > 0 ? 'files_only' : 'any_change';
+}
+
+export function clearLiveChatNotice(snapshot: LiveChatSnapshot): LiveChatSnapshot {
+  return snapshot.notice === null ? snapshot : { ...snapshot, notice: null };
+}
+
+export function setLiveChatSnapshotNotice(
+  snapshot: LiveChatSnapshot,
+  notice: LiveChatSnapshot['notice'],
+): LiveChatSnapshot {
+  return { ...snapshot, notice };
+}
+
+export function seedTurnsForNextSend(
+  snapshot: Pick<LiveChatSnapshot, 'sessionId' | 'turns'>,
+): LiveChatSeedTurn[] {
+  return snapshot.sessionId ? [] : toSeedTurns(snapshot.turns);
+}
+
+export function resolveLiveChatLabelEvent(
+  event: Pick<Extract<JobEvent, { kind: 'label_chosen' }>, 'name' | 'generated'>,
+  activeSessionId: string | null,
+  trackedLabelSessionId: string | null,
+  currentChatLabel: string,
+): LiveChatLabelResolution {
+  if (!activeSessionId || event.name !== activeSessionId) {
+    return { shouldSyncLabel: false, shouldShowNotice: false };
+  }
+  return {
+    shouldSyncLabel: event.generated && !currentChatLabel.trim(),
+    shouldShowNotice: trackedLabelSessionId === event.name,
+  };
 }

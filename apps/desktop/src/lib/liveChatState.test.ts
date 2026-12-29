@@ -2,19 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { makeJobEntry } from '../test/tauriMock';
 import type { JobRow, LiveChatSeed } from './api';
 import {
+  activeLiveChatNoticeGuardMode,
   applyLiveChatEvent,
   bindStartedTurn,
   canRetryTurn,
   canSendLiveChat,
+  clearLiveChatNotice,
+  createLiveChatNoticeGuard,
   emptyLiveChatSnapshot,
   failPendingTurn,
   replaceTurnFile,
   replayLiveChatEvents,
+  resolveLiveChatLabelEvent,
+  seedNoticeDismissMode,
+  seedTurnsForNextSend,
+  setLiveChatSnapshotNotice,
+  shouldDismissLiveChatNotice,
   startPendingTurn,
   startRetryTurn,
   toSeedTurns,
   turnsFromJob,
   turnsFromSeed,
+  type LiveChatDraft,
   type LiveChatSnapshot,
 } from './liveChatState';
 
@@ -288,5 +297,137 @@ describe('liveChatState', () => {
     expect(next.turns[0].files).toEqual([healedFile, okFile]);
     expect(next.turns[1].files).toEqual([failFile]);
     expect(snap.turns[0].files[0]).toEqual(failFile);
+  });
+
+  it('steuert Notice-Guards für any_change und files_only sowie Guard-Modus', () => {
+    const baseDraft: LiveChatDraft = {
+      provider: 'gemini',
+      model: 'gemini-4-carbon',
+      files: ['/tmp/a.pdf'],
+      system: 'Kurz',
+      draftMessage: 'Hallo',
+      effort: 'high',
+      maxOutputTokens: 32768,
+      chatLabel: '',
+      enablePromptCache: false,
+      enableCodeExecution: false,
+      autoName: true,
+      nameModel: 'gemini-3.5-flash-lite',
+      nameThink: 'medium',
+    };
+
+    expect(shouldDismissLiveChatNotice(null, baseDraft)).toBe(false);
+    expect(activeLiveChatNoticeGuardMode(null, baseDraft)).toBeNull();
+
+    const anyGuard = createLiveChatNoticeGuard(baseDraft, 'any_change');
+    expect(shouldDismissLiveChatNotice(anyGuard, { ...baseDraft, files: ['/tmp/a.pdf'] })).toBe(
+      false,
+    );
+    expect(activeLiveChatNoticeGuardMode(anyGuard, baseDraft)).toBe('any_change');
+
+    const mutations: Partial<LiveChatDraft>[] = [
+      { provider: 'claude' },
+      { model: 'gemini-4-neon' },
+      { files: ['/tmp/a.pdf', '/tmp/b.pdf'] },
+      { files: [] },
+      { system: 'Neu' },
+      { draftMessage: 'Weiter' },
+      { effort: 'low' },
+      { maxOutputTokens: 16384 },
+      { maxOutputTokens: null },
+      { chatLabel: 'Titel' },
+      { enablePromptCache: true },
+      { enableCodeExecution: true },
+      { autoName: false },
+      { nameModel: 'custom-namer' },
+      { nameThink: 'low' },
+    ];
+    for (const patch of mutations) {
+      const changed = { ...baseDraft, ...patch };
+      expect(shouldDismissLiveChatNotice(anyGuard, changed)).toBe(true);
+      expect(activeLiveChatNoticeGuardMode(anyGuard, changed)).toBeNull();
+    }
+
+    const filesGuard = createLiveChatNoticeGuard(baseDraft, 'files_only');
+    expect(activeLiveChatNoticeGuardMode(filesGuard, baseDraft)).toBe('files_only');
+    expect(
+      shouldDismissLiveChatNotice(filesGuard, {
+        ...baseDraft,
+        draftMessage: 'Geändert',
+        system: 'Andere Systemregel',
+        effort: 'low',
+        maxOutputTokens: 8192,
+        chatLabel: 'Neuer Titel',
+        enablePromptCache: true,
+        enableCodeExecution: true,
+        model: 'gemini-4-neon',
+        autoName: false,
+        nameModel: 'custom',
+        nameThink: 'high',
+      }),
+    ).toBe(false);
+    expect(shouldDismissLiveChatNotice(filesGuard, { ...baseDraft, files: ['/tmp/b.pdf'] })).toBe(
+      true,
+    );
+    expect(shouldDismissLiveChatNotice(filesGuard, { ...baseDraft, files: [] })).toBe(true);
+    expect(
+      activeLiveChatNoticeGuardMode(filesGuard, { ...baseDraft, files: ['/tmp/b.pdf'] }),
+    ).toBeNull();
+  });
+
+  it('leitet Seed-Modus, Notice-Updates und Seed-Turns korrekt ab', () => {
+    expect(seedNoticeDismissMode({ missing_files: [] })).toBe('any_change');
+    expect(seedNoticeDismissMode({ missing_files: ['fehlt.pdf'] })).toBe('files_only');
+
+    const empty = emptyLiveChatSnapshot();
+    expect(clearLiveChatNotice(empty)).toBe(empty);
+
+    const withNotice = setLiveChatSnapshotNotice(empty, { kind: 'ok', text: 'Gespeichert' });
+    expect(withNotice.notice).toEqual({ kind: 'ok', text: 'Gespeichert' });
+    expect(clearLiveChatNotice(withNotice).notice).toBeNull();
+
+    const turn = {
+      key: 'prompt-1',
+      prompt: 'P',
+      text: 'A',
+      thinking: 'T',
+      model: 'gemini-4-carbon',
+      finish: 'STOP',
+      usage: null,
+      error: '',
+      secs: null,
+      files: [],
+      streaming: false,
+    };
+    expect(seedTurnsForNextSend({ sessionId: null, turns: [turn] })).toEqual([
+      { prompt: 'P', text: 'A', thinking: 'T', model: 'gemini-4-carbon' },
+    ]);
+    expect(seedTurnsForNextSend({ sessionId: 'live/1', turns: [turn] })).toEqual([]);
+  });
+
+  it('löst label_chosen-Events anhand aktiver und verfolgter Sitzung auf', () => {
+    expect(
+      resolveLiveChatLabelEvent({ name: 'live/1', generated: true }, null, 'live/1', ''),
+    ).toEqual({ shouldSyncLabel: false, shouldShowNotice: false });
+
+    expect(
+      resolveLiveChatLabelEvent({ name: 'live/old', generated: true }, 'live/new', 'live/old', ''),
+    ).toEqual({ shouldSyncLabel: false, shouldShowNotice: false });
+
+    expect(
+      resolveLiveChatLabelEvent({ name: 'live/1', generated: true }, 'live/1', 'live/1', ''),
+    ).toEqual({ shouldSyncLabel: true, shouldShowNotice: true });
+
+    expect(
+      resolveLiveChatLabelEvent({ name: 'live/1', generated: true }, 'live/1', 'live/1', 'Eigener'),
+    ).toEqual({ shouldSyncLabel: false, shouldShowNotice: true });
+
+    expect(
+      resolveLiveChatLabelEvent({ name: 'live/1', generated: true }, 'live/1', null, ''),
+    ).toEqual({ shouldSyncLabel: true, shouldShowNotice: false });
+
+    expect(
+      resolveLiveChatLabelEvent({ name: 'live/1', generated: false }, 'live/1', 'live/1', ''),
+    ).toEqual({ shouldSyncLabel: false, shouldShowNotice: true });
   });
 });

@@ -140,7 +140,7 @@ Analog dazu prüft **ESLint 9** (Flat Config in `apps/desktop/eslint.config.js` 
 - Zyklomatische Komplexität (`complexity`): höchstens **7** (`maxComplexity`)
 - Verschachtelungstiefe (`max-depth`): höchstens **2** (`maxDepth`)
 - Funktionslänge (`max-lines-per-function`, ohne Leerzeilen/Kommentare): höchstens **40** (`maxLinesPerFunction`)
-- Gesamtdurchschnitt CC (`complexity-report.mjs --check`): höchstens **2,01** (`maxAverageCc`)
+- Gesamtdurchschnitt CC (`complexity-report.mjs --check`): höchstens **1,99** (`maxAverageCc`)
 - Moduldurchschnitt CC je Quelldatei (`complexity-report.mjs --check`): höchstens **3,6** (`maxModuleAverageCc`)
 
 ```bash
