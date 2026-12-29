@@ -2320,20 +2320,22 @@ async fn runner_persists_provider_flags_retry_and_legacy_compat() {
     Arc::clone(&h_gem.runner).stream_turn(gt).await;
     {
         let reqs = &h_gem.state.lock().unwrap().received_requests;
-        assert!(!reqs[0].enable_prompt_cache);
+        assert!(reqs[0].enable_prompt_cache);
         assert!(reqs[0].enable_code_execution);
         assert_eq!(reqs[0].artifact_entry.as_deref(), Some(gs.as_str()));
         assert_eq!(reqs[0].artifact_row_key.as_deref(), Some("prompt-1"));
     }
     let g_saved = h_gem.store.lock().unwrap().get_job(&gs).unwrap().unwrap();
-    assert_eq!(g_saved.cache, None);
+    assert_eq!(g_saved.cache, Some(true));
     assert_eq!(g_saved.code, Some(true));
 
     let mut g_retry = simple_retry_req(&gs, Provider::Gemini, "gemini-4-carbon");
+    g_retry.cache = false;
     g_retry.code = false;
     let grt = h_gem.runner.start_retry_turn(g_retry).await.unwrap();
     Arc::clone(&h_gem.runner).stream_turn(grt).await;
     let g_after = h_gem.store.lock().unwrap().get_job(&gs).unwrap().unwrap();
+    assert_eq!(g_after.cache, Some(false));
     assert_eq!(g_after.code, Some(false));
 
     let h_oa = make_runner(

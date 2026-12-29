@@ -65,13 +65,13 @@ function formatTurnAnswer(turn: LiveChatTurn): string {
 export function formatLiveChatOptionsSummary(
   fileCount: number,
   effort: string,
-  cacheActive: boolean,
+  cacheLabel: string | null,
   codeActive: boolean,
 ): string {
   const parts = [
     fileCount > 0 ? `${fileCount} Datei(en)` : '',
     `Denktiefe: ${effort}`,
-    cacheActive ? 'Cache (1h)' : '',
+    cacheLabel ?? '',
     codeActive ? 'Code-Ausführung' : '',
   ].filter(Boolean);
   return parts.join(' · ');

@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::CoreError;
 use crate::artifacts::ArtifactStore;
+use crate::gemini::cache_control_off_entry;
 use crate::gemini::parser::parse_interaction;
 use crate::gemini::transport::{GeminiApiError, GeminiTransport, file_uri_for};
 use crate::provider::{
@@ -84,6 +85,11 @@ pub fn build_interaction_request(
     if request.enable_code_execution {
         body.insert("tools".to_string(), json!([{ "type": "code_execution" }]));
     }
+    body.extend(cache_control_off_entry(
+        request.enable_prompt_cache,
+        &request.model,
+        "off",
+    ));
     Value::Object(body)
 }
 

@@ -8,6 +8,7 @@
     providerLabel,
   } from './format';
   import { statusLabel, statusTone } from './status';
+  import { promptCacheBadgeLabel } from './promptCache';
 
   let { job }: { job: JobEntry } = $props();
 
@@ -53,7 +54,7 @@
     {job.files.length > 0 ? job.files.join(', ') : 'keine'}
   </span>
   {#if job.cache}
-    <span class="badge">Prompt-Cache (1 Std.)</span>
+    <span class="badge">{promptCacheBadgeLabel(job.provider)}</span>
   {/if}
   {#if job.code}
     <span class="badge">Code-Ausführung</span>

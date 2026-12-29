@@ -2081,4 +2081,28 @@ describe('App – Desktop-Benachrichtigungen (#122)', () => {
       );
     });
   });
+
+  it('setzt den Gemini-Prompt-Cache-Standard modusabhängig (Live-Chat an, Hintergrund aus)', async () => {
+    const user = userEvent.setup();
+    setupTauriMocks({ keyStatuses: defaultKeyStatuses({ gemini: true }) });
+    render(App);
+
+    // Im Batch-Modus ist die Prompt-Cache-Checkbox ausgeblendet
+    await screen.findByRole('button', { name: 'Batch starten' });
+    expect(screen.queryByRole('checkbox', { name: /Prompt-Cache/ })).not.toBeInTheDocument();
+
+    // Wechsel in den Live-Chat -> standardmäßig aktiviert
+    await user.click(screen.getByRole('button', { name: 'Live-Chat' }));
+    await user.click(screen.getByText('Dateien, Systemanweisung & Optionen').closest('summary')!);
+    expect(
+      await screen.findByRole('checkbox', { name: /Implizites Prompt-Caching nutzen/ }),
+    ).toBeChecked();
+
+    // Zurück in „Neue Anfrage“ -> Hintergrund-Modus -> standardmäßig deaktiviert
+    await user.click(screen.getByRole('button', { name: 'Neue Anfrage' }));
+    await user.selectOptions(screen.getByLabelText('Betriebsart'), 'background');
+    expect(
+      await screen.findByRole('checkbox', { name: /Implizites Prompt-Caching nutzen/ }),
+    ).not.toBeChecked();
+  });
 });

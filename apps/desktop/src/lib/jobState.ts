@@ -75,7 +75,7 @@ export function omitKeys<T>(
 }
 
 export function defaultMaxOutputTokens(
-  spec: ProviderSpec | undefined,
+  spec: ProviderSpec | null | undefined,
   mode: ExecutionMode,
 ): number | null {
   if (!spec) return null;

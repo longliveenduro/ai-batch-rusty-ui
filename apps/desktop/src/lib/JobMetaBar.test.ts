@@ -101,5 +101,14 @@ describe('JobMetaBar', () => {
     expect(metaText()).toContain('Dateien: keine');
     expect(screen.queryByText('Prompt-Cache (1 Std.)')).not.toBeInTheDocument();
     expect(screen.queryByText('Code-Ausführung')).not.toBeInTheDocument();
+
+    await rerender({
+      job: makeJobEntry({
+        provider: 'gemini',
+        cache: true,
+        code: false,
+      }),
+    });
+    expect(screen.getByText('Prompt-Cache (5 Min.)')).toBeInTheDocument();
   });
 });

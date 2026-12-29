@@ -342,6 +342,14 @@ pub fn selectable_models(provider: Provider) -> Vec<ModelSpec> {
         .collect()
 }
 
+/// Prüft, ob der Modellname zur Gemini-4-Familie gehört (inkl. `gemini-helium`),
+/// für die ab 12.01.2027 kostenpflichtige Cache-Schreibvorgänge (1,25×) gelten.
+pub fn is_gemini_4_family(model: &str) -> bool {
+    let trimmed = model.trim();
+    let name = trimmed.strip_prefix("models/").unwrap_or(trimmed);
+    name.starts_with("gemini-4") || name.starts_with("gemini-helium")
+}
+
 /// Findet den kanonischen Modellnamen in einer Tabelle.
 ///
 /// Akzeptiert Groß-/Kleinschreibung, einen `models/`-Präfix und angehängte
@@ -462,5 +470,30 @@ mod tests {
             serde_json::from_value::<PricePeriod>(json_null).unwrap(),
             initial
         );
+    }
+
+    #[test]
+    fn identifies_gemini_4_family_models() {
+        for model in [
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-4-argon",
+            "gemini-helium",
+            "models/gemini-4-carbon",
+            "  models/gemini-helium  ",
+        ] {
+            assert!(is_gemini_4_family(model), "erwartet Gemini 4: {model}");
+        }
+        for model in [
+            "gemini-3.8-flash",
+            "gemini-3.1-pro-preview",
+            "models/gemini-2.5-pro",
+            "gpt-6.3-astra",
+            "claude-sonnet-5-5",
+            "",
+        ] {
+            assert!(!is_gemini_4_family(model), "kein Gemini 4: {model}");
+        }
     }
 }

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::CoreError;
 use crate::artifacts::ArtifactStore;
@@ -34,6 +34,7 @@ use crate::gemini::transport::{
 };
 use crate::http::HttpClientConfig;
 use crate::jobs::factory::JobNamer;
+use crate::models::is_gemini_4_family;
 use crate::naming::{
     AutoNameConfig, LabelChoice, NAME_INSTRUCTION, NAME_MAX_OUTPUT_TOKENS, choose_label,
     clean_name, naming_source,
@@ -76,6 +77,17 @@ impl Default for GeminiConfig {
             retry_base_delay: GEMINI_RETRY_BASE_DELAY,
         }
     }
+}
+
+/// Erzeugt den `cache_control`-Eintrag zum Deaktivieren von Cache-Schreibvorgängen
+/// auf Gemini-4-Modellen (ohne Auswirkung auf ältere Modelle oder aktives Caching).
+pub(crate) fn cache_control_off_entry(
+    enable_prompt_cache: bool,
+    model: &str,
+    off_value: &str,
+) -> Option<(String, Value)> {
+    (!enable_prompt_cache && is_gemini_4_family(model))
+        .then(|| ("cache_control".to_string(), json!({ "mode": off_value })))
 }
 
 /// Konkreter `BatchProvider` für Google Gemini (Batch & Hintergrund / Long Decode).

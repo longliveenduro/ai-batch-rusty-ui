@@ -87,6 +87,7 @@
 
   <FeatureToggles
     {currentProvider}
+    {selectedMode}
     {selectedFiles}
     bind:enablePromptCache
     bind:enableCodeExecution
