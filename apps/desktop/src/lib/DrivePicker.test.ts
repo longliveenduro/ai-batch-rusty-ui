@@ -2,18 +2,12 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import DrivePicker from './DrivePicker.svelte';
-import { setupTauriMocks } from '../test/tauriMock';
+import { defaultDriveStatus, setupTauriMocks } from '../test/tauriMock';
 
 describe('DrivePicker', () => {
-  it('führt von fehlender credentials.json über Installation und Anmeldung bis zum Import', async () => {
+  it('führt von fehlender credentials.json über den Assistenten bis zum Import', async () => {
     const user = userEvent.setup();
-    let status = {
-      credentials_configured: false,
-      credentials_path: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
-      credentials_error: null as string | null,
-      connected: false,
-      token_expired: false,
-    };
+    let status = defaultDriveStatus();
     const onImported = vi.fn();
     const onClose = vi.fn();
 
@@ -22,7 +16,12 @@ describe('DrivePicker', () => {
       onInvoke(cmd) {
         if (cmd === 'drive_status') return { ...status };
         if (cmd === 'drive_install_credentials') {
-          status = { ...status, credentials_configured: true };
+          status = {
+            ...status,
+            credentials_configured: true,
+            credentials_source: 'file' as const,
+            custom_credentials_present: true,
+          };
           return { ...status };
         }
         if (cmd === 'drive_connect') {
@@ -87,12 +86,33 @@ describe('DrivePicker', () => {
     expect(screen.getByText('„Ordner“ kann nicht exportiert werden.')).toBeInTheDocument();
   });
 
+  it('zeigt Zero-Config-Hinweis beim eingebauten App-Client ohne eigene credentials.json', async () => {
+    setupTauriMocks({
+      onInvoke(cmd) {
+        if (cmd === 'drive_status') {
+          return {
+            ...defaultDriveStatus(),
+            credentials_configured: true,
+            credentials_source: 'embedded' as const,
+            embedded_credentials_available: true,
+          };
+        }
+        return undefined;
+      },
+    });
+
+    render(DrivePicker, { onImported: vi.fn(), onClose: vi.fn() });
+    expect(await screen.findByText(/eingebauten App-Client/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mit Google Drive verbinden' })).toBeEnabled();
+  });
+
   it('wechselt bei invalid_grant auf „Im Browser neu anmelden“ statt selbst den Browser zu öffnen', async () => {
     const user = userEvent.setup();
     let status = {
+      ...defaultDriveStatus(),
       credentials_configured: true,
-      credentials_path: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
-      credentials_error: null,
+      credentials_source: 'file' as const,
+      custom_credentials_present: true,
       connected: true,
       token_expired: false,
     };

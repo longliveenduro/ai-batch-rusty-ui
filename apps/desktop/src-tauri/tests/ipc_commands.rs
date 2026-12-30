@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use aibui_core::{
     AppPaths, ArtifactKind, ArtifactStore, AutoNameConfig, BatchJobHandle, BatchPollResult,
     BatchProvider, BatchStartRequest, CoreError, DEFAULT_NAME_MODEL, DEFAULT_NAME_THINK,
-    DriveFileItem, DriveImportBatchResult, DriveImportResult, DriveItemKind, DriveStatus,
-    ExecutionMode, InMemorySecretStore, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus,
-    JobStore, KeySource, KeyStatus, LabelChoice, LiveChatEvent, LiveChatProvider,
-    LiveChatProviderFactory, LiveChatRequest, LiveChatRunner, LiveChatSeed, LiveChatStreamEvent,
-    MIME_PDF, PriceBook, Provider, ProviderFactory, RetryLiveChatRequest, ReusedInputs, RowFile,
-    SendLiveChatRequest, StartJobRequest, StartedLiveChatTurn, TALK_BEGIN, TALK_NEW, TokenUsage,
-    UploadedFile, choose_label,
+    DriveCredentialCandidate, DriveCredentialsSource, DriveFileItem, DriveImportBatchResult,
+    DriveImportResult, DriveItemKind, DriveSetupPage, DriveStatus, ExecutionMode,
+    InMemorySecretStore, JobEntry, JobEvent, JobNamer, JobRow, JobRunner, JobStatus, JobStore,
+    KeySource, KeyStatus, LabelChoice, LiveChatEvent, LiveChatProvider, LiveChatProviderFactory,
+    LiveChatRequest, LiveChatRunner, LiveChatSeed, LiveChatStreamEvent, MIME_PDF, PriceBook,
+    Provider, ProviderFactory, RetryLiveChatRequest, ReusedInputs, RowFile, SendLiveChatRequest,
+    StartJobRequest, StartedLiveChatTurn, TALK_BEGIN, TALK_NEW, TokenUsage, UploadedFile,
+    choose_label,
 };
 use aibui_desktop_lib::{
     AppState, ArtifactPreviewDto, DriveBackend, JOB_EVENT_NAME, LIVE_CHAT_EVENT_NAME, SystemOpener,
@@ -363,6 +364,8 @@ struct FakeDriveState {
     files: Vec<DriveFileItem>,
     import_result: DriveImportBatchResult,
     fail_list: Option<String>,
+    candidates: Vec<DriveCredentialCandidate>,
+    opened_pages: Vec<DriveSetupPage>,
 }
 
 struct FakeDriveBackend {
@@ -378,8 +381,60 @@ impl DriveBackend for FakeDriveBackend {
     async fn install_credentials(&self, _source_path: PathBuf) -> Result<DriveStatus, String> {
         let mut guard = self.state.lock().unwrap();
         guard.status.credentials_configured = true;
+        guard.status.credentials_source = DriveCredentialsSource::File;
+        guard.status.custom_credentials_present = true;
         guard.status.credentials_error = None;
         Ok(guard.status.clone())
+    }
+
+    async fn install_credentials_json(&self, raw_json: String) -> Result<DriveStatus, String> {
+        aibui_core::parse_credentials_json(&raw_json, false).map_err(|err| err.to_string())?;
+        let mut guard = self.state.lock().unwrap();
+        guard.status.credentials_configured = true;
+        guard.status.credentials_source = DriveCredentialsSource::File;
+        guard.status.custom_credentials_present = true;
+        guard.status.credentials_error = None;
+        Ok(guard.status.clone())
+    }
+
+    async fn install_credentials_pair(
+        &self,
+        client_id: String,
+        client_secret: String,
+        project_id: Option<String>,
+    ) -> Result<DriveStatus, String> {
+        aibui_core::build_credentials_json(&client_id, &client_secret, project_id.as_deref())
+            .map_err(|err| err.to_string())?;
+        let mut guard = self.state.lock().unwrap();
+        guard.status.credentials_configured = true;
+        guard.status.credentials_source = DriveCredentialsSource::File;
+        guard.status.custom_credentials_present = true;
+        guard.status.credentials_error = None;
+        Ok(guard.status.clone())
+    }
+
+    async fn remove_credentials(&self) -> Result<DriveStatus, String> {
+        let mut guard = self.state.lock().unwrap();
+        guard.status.custom_credentials_present = false;
+        guard.status.credentials_error = None;
+        guard.status.connected = false;
+        if guard.status.embedded_credentials_available {
+            guard.status.credentials_configured = true;
+            guard.status.credentials_source = DriveCredentialsSource::Embedded;
+        } else {
+            guard.status.credentials_configured = false;
+            guard.status.credentials_source = DriveCredentialsSource::None;
+        }
+        Ok(guard.status.clone())
+    }
+
+    async fn discover_credentials(&self) -> Result<Vec<DriveCredentialCandidate>, String> {
+        Ok(self.state.lock().unwrap().candidates.clone())
+    }
+
+    async fn open_setup_page(&self, page: DriveSetupPage) -> Result<(), String> {
+        self.state.lock().unwrap().opened_pages.push(page);
+        Ok(())
     }
 
     async fn connect(&self) -> Result<DriveStatus, String> {
@@ -452,6 +507,9 @@ impl FakeDriveState {
         Self {
             status: DriveStatus {
                 credentials_configured: false,
+                credentials_source: DriveCredentialsSource::None,
+                embedded_credentials_available: false,
+                custom_credentials_present: false,
                 credentials_path: paths.credentials_file.display().to_string(),
                 credentials_error: None,
                 connected: false,
@@ -460,6 +518,8 @@ impl FakeDriveState {
             files: Vec::new(),
             import_result: DriveImportBatchResult::default(),
             fail_list: None,
+            candidates: Vec::new(),
+            opened_pages: Vec::new(),
         }
     }
 }
@@ -2614,6 +2674,79 @@ fn drive_ipc_commands_lifecycle_and_import_into_start_pipeline() {
 
     let disconnected: DriveStatus = h.invoke("drive_disconnect", json!({})).unwrap();
     assert!(!disconnected.connected);
+}
+
+#[test]
+fn drive_setup_wizard_commands_handle_pair_json_discovery_remove_and_setup_pages() {
+    let h = Harness::new();
+    {
+        let mut guard = h.drive_state.lock().unwrap();
+        guard.status.embedded_credentials_available = true;
+        guard.status.credentials_configured = true;
+        guard.status.credentials_source = DriveCredentialsSource::Embedded;
+        guard.candidates.push(DriveCredentialCandidate {
+            path: "/tmp/client_secret_demo.json".to_string(),
+            file_name: "client_secret_demo.json".to_string(),
+            source_label: "Downloads".to_string(),
+            client_id_preview: "1234567890…usercontent.com".to_string(),
+            project_id: Some("demo-proj".to_string()),
+            modified_secs: Some(1_700_000_000),
+        });
+    }
+
+    let discovered: Vec<DriveCredentialCandidate> =
+        h.invoke("drive_discover_credentials", json!({})).unwrap();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].source_label, "Downloads");
+
+    assert!(
+        h.invoke::<DriveStatus>(
+            "drive_install_credentials_json",
+            json!({ "rawJson": "   " })
+        )
+        .is_err()
+    );
+    let from_json: DriveStatus = h
+        .invoke(
+            "drive_install_credentials_json",
+            json!({
+                "rawJson": r#"{"installed":{"client_id":"cid.apps.googleusercontent.com","client_secret":"GOCSPX-Secret123"}}"#
+            }),
+        )
+        .unwrap();
+    assert_eq!(from_json.credentials_source, DriveCredentialsSource::File);
+    assert!(from_json.custom_credentials_present);
+
+    let from_pair: DriveStatus = h
+        .invoke(
+            "drive_install_credentials_pair",
+            json!({
+                "clientId": "pair-cid.apps.googleusercontent.com",
+                "clientSecret": "GOCSPX-PairSecret123",
+                "projectId": "pair-proj"
+            }),
+        )
+        .unwrap();
+    assert_eq!(from_pair.credentials_source, DriveCredentialsSource::File);
+
+    let reverted: DriveStatus = h.invoke("drive_remove_credentials", json!({})).unwrap();
+    assert_eq!(
+        reverted.credentials_source,
+        DriveCredentialsSource::Embedded
+    );
+    assert!(!reverted.custom_credentials_present);
+    assert!(reverted.credentials_configured);
+
+    let _: () = h
+        .invoke(
+            "drive_open_setup_page",
+            json!({ "page": "auth_platform_clients" }),
+        )
+        .unwrap();
+    assert_eq!(
+        h.drive_state.lock().unwrap().opened_pages,
+        vec![DriveSetupPage::AuthPlatformClients]
+    );
 }
 
 #[test]

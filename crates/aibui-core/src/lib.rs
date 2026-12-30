@@ -41,8 +41,15 @@ pub use drive::api::{
 };
 pub use drive::credentials::{
     CREDENTIALS_SETUP_HINT, DEFAULT_GOOGLE_AUTH_URI, DEFAULT_GOOGLE_TOKEN_URI,
-    DRIVE_READONLY_SCOPE, DriveClientCredentials, StoredDriveToken, install_credentials_bytes,
-    load_credentials_file, missing_credentials_message, parse_credentials_json,
+    DRIVE_READONLY_SCOPE, DriveClientCredentials, DriveCredentialsSource, StoredDriveToken,
+    build_credentials_json, build_embedded_credentials, embedded_app_credentials,
+    install_credentials_bytes, install_credentials_json_text, install_credentials_pair,
+    load_credentials_file, masked_client_id, missing_credentials_message, parse_credentials_json,
+    remove_credentials_file,
+};
+pub use drive::discovery::{
+    DiscoveryRoot, DriveCredentialCandidate, MAX_CREDENTIAL_FILE_BYTES, MAX_DISCOVERED_CANDIDATES,
+    default_discovery_roots, discover_credential_candidates,
 };
 pub use drive::oauth::{
     PkcePair, await_loopback_callback, build_authorization_url, encode_form_body,
@@ -51,7 +58,7 @@ pub use drive::oauth::{
 };
 pub use drive::{
     BrowserOpener, DEFAULT_OAUTH_TIMEOUT, DriveConfig, DriveImportBatchResult, DriveImportResult,
-    DriveService, DriveStatus, XdgBrowserOpener,
+    DriveService, DriveSetupPage, DriveStatus, XdgBrowserOpener,
 };
 pub use error::CoreError;
 pub use export::{export_filename, job_markdown};

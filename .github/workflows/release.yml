@@ -13,6 +13,7 @@ on:
       - 'apps/desktop/scripts/check-release-version.mjs'
       - 'apps/desktop/package.json'
       - 'crates/aibui-core/Cargo.toml'
+      - 'crates/aibui-core/build.rs'
   workflow_dispatch:
     inputs:
       verify_install:
@@ -83,6 +84,10 @@ jobs:
 
       - name: .deb-Paket bauen
         working-directory: apps/desktop
+        env:
+          AIBUI_DRIVE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.AIBUI_DRIVE_CLIENT_ID || '' }}
+          AIBUI_DRIVE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.AIBUI_DRIVE_CLIENT_SECRET || '' }}
+          AIBUI_DRIVE_PROJECT_ID: ${{ github.event_name != 'pull_request' && secrets.AIBUI_DRIVE_PROJECT_ID || '' }}
         run: npm run tauri build -- --bundles deb
 
       - name: .deb normalisieren & SHA-256-Checksumme erzeugen
@@ -126,10 +131,17 @@ jobs:
         env:
           DEB_NAME: ${{ steps.package.outputs.deb_name }}
           VERIFY_INSTALL: ${{ github.event_name != 'workflow_dispatch' || inputs.verify_install }}
+          HAS_EMBEDDED_DRIVE_ID: ${{ github.event_name != 'pull_request' && secrets.AIBUI_DRIVE_CLIENT_ID != '' }}
+          HAS_EMBEDDED_DRIVE_SECRET: ${{ github.event_name != 'pull_request' && secrets.AIBUI_DRIVE_CLIENT_SECRET != '' }}
         run: |
           deb_path="release-artifacts/${DEB_NAME}"
           dpkg-deb -I "${deb_path}"
           dpkg-deb -c "${deb_path}"
+
+          embedded_drive="nein"
+          if [ "${HAS_EMBEDDED_DRIVE_ID}" = "true" ] && [ "${HAS_EMBEDDED_DRIVE_SECRET}" = "true" ]; then
+            embedded_drive="ja"
+          fi
 
           if [ "${VERIFY_INSTALL}" = "true" ]; then
             sudo apt-get install -y "./${deb_path}"
@@ -159,6 +171,7 @@ jobs:
             echo "## Ubuntu-26.04-.deb-Artefakt"
             echo ""
             echo "**Datei:** \`${DEB_NAME}\`"
+            echo "**Eingebetteter Google-Drive-OAuth-Client:** ${embedded_drive}"
             echo ""
             echo '```text'
             dpkg-deb -I "${deb_path}"

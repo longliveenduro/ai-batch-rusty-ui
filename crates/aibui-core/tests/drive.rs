@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aibui_core::{
-    BrowserOpener, CoreError, DRIVE_OAUTH_KEYRING_ACCOUNT, DRIVE_READONLY_SCOPE, DriveConfig,
-    DriveItemKind, DriveService, FileUploadRequest, InMemorySecretStore, JobStore, MIME_GOOGLE_DOC,
+    BrowserOpener, CoreError, DRIVE_OAUTH_KEYRING_ACCOUNT, DRIVE_READONLY_SCOPE, DiscoveryRoot,
+    DriveClientCredentials, DriveConfig, DriveCredentialsSource, DriveItemKind, DriveService,
+    DriveSetupPage, FileUploadRequest, InMemorySecretStore, JobStore, MIME_GOOGLE_DOC,
     MIME_GOOGLE_SHEETS, MIME_GOOGLE_SLIDES, MIME_PDF, Provider, SecretStore, SharedJobStoreCache,
     StoredDriveToken, UploadReceipt, build_masked_subscriber, get_or_upload_file_simple,
     parse_query_params, s256_challenge, validate_files_for_provider_with_options,
@@ -233,7 +234,9 @@ impl BrowserOpener for FakeBrowser {
         self.urls.lock().unwrap().push(url.to_string());
         let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
         let params = parse_query_params(query);
-        let redirect_uri = params.get("redirect_uri").expect("redirect_uri").clone();
+        let Some(redirect_uri) = params.get("redirect_uri").cloned() else {
+            return Ok(());
+        };
         let state = params.get("state").expect("state").clone();
         let action = self.action.clone();
 
@@ -855,4 +858,165 @@ async fn app_remains_usable_without_credentials_json_and_disconnect_works() {
     let _ = InMemorySecretStore::with_env_fallback(env);
     let after_disc = service.disconnect().await.unwrap();
     assert!(!after_disc.connected);
+}
+
+#[tokio::test]
+async fn embedded_credentials_allow_zero_config_connect_and_file_override_with_token_reset() {
+    let server = MockHttpServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let creds_path = dir.path().join("conf/credentials.json");
+    let secrets = Arc::new(InMemorySecretStore::default());
+    let browser = Arc::new(FakeBrowser::new(BrowserAction::Success {
+        send_favicon: false,
+        code: "4/0AY0e-embedded-code",
+    }));
+    let embedded = DriveClientCredentials {
+        client_id: "embedded-id.apps.googleusercontent.com".to_string(),
+        client_secret: "GOCSPX-EmbeddedSecret12345".to_string(),
+        auth_uri: format!("{}/auth", server.base_url),
+        token_uri: format!("{}/token", server.base_url),
+        project_id: Some("embedded-proj".to_string()),
+    };
+    let config = DriveConfig::for_test(
+        creds_path.clone(),
+        dir.path().join("data/drive-imports"),
+        format!("{}/drive/v3", server.base_url),
+        Duration::from_secs(5),
+    )
+    .with_embedded_credentials(embedded);
+    let service = DriveService::new(config, Arc::clone(&secrets), Arc::clone(&browser)).unwrap();
+
+    // 1. Ohne credentials.json ist der eingebaute App-Client aktiv.
+    let initial = service.status().await;
+    assert!(initial.credentials_configured);
+    assert_eq!(initial.credentials_source, DriveCredentialsSource::Embedded);
+    assert!(initial.embedded_credentials_available);
+    assert!(!initial.custom_credentials_present);
+    assert!(initial.credentials_error.is_none());
+
+    server.push_route(
+        "/token",
+        MockResponse::json(
+            200,
+            json!({
+                "access_token": "ya29.embedded_access_token_123456",
+                "refresh_token": "1//embedded_refresh_token_123456",
+                "expires_in": 3600,
+                "scope": DRIVE_READONLY_SCOPE,
+                "token_type": "Bearer"
+            }),
+        ),
+    );
+    let connected = service.connect().await.unwrap();
+    assert!(connected.connected);
+    let opened_auth = browser.opened_urls();
+    assert!(opened_auth[0].contains("client_id=embedded-id.apps.googleusercontent.com"));
+
+    // 2. Eigene credentials.json übersteuert Embedded und löscht das fremde Token.
+    let overridden = service
+        .install_credentials_pair(
+            "custom-id.apps.googleusercontent.com",
+            "GOCSPX-CustomSecret987654",
+            Some("custom-proj"),
+        )
+        .unwrap();
+    assert!(overridden.credentials_configured);
+    assert_eq!(overridden.credentials_source, DriveCredentialsSource::File);
+    assert!(overridden.custom_credentials_present);
+    assert!(!overridden.connected);
+
+    // 3. Dieselbe Client-ID per JSON-Paste behält das aktuelle Token.
+    store_token(
+        &secrets,
+        &StoredDriveToken {
+            access_token: "ya29.custom_access_token_123456".to_string(),
+            refresh_token: Some("1//custom_refresh_token_123456".to_string()),
+            expires_at: Some(Timestamp::now() + SignedDuration::from_hours(1)),
+            scope: Some(DRIVE_READONLY_SCOPE.to_string()),
+            token_type: Some("Bearer".to_string()),
+        },
+    );
+    let same_client_json = json!({
+        "installed": {
+            "client_id": "custom-id.apps.googleusercontent.com",
+            "client_secret": "GOCSPX-CustomSecret987654"
+        }
+    })
+    .to_string();
+    let kept = service.install_credentials_json(&same_client_json).unwrap();
+    assert!(kept.connected);
+
+    // 4. Ungültige credentials.json verdeckt Embedded explizit mit Fehlermeldung.
+    fs::write(&creds_path, "{kaputt").unwrap();
+    let broken = service.status().await;
+    assert!(!broken.credentials_configured);
+    assert_eq!(broken.credentials_source, DriveCredentialsSource::None);
+    assert!(broken.custom_credentials_present);
+    assert!(broken.credentials_error.is_some());
+    assert!(service.connect().await.is_err());
+
+    // 5. Entfernen fällt sauber auf Embedded zurück und invalidiert das Token.
+    let restored = service.remove_credentials().unwrap();
+    assert!(restored.credentials_configured);
+    assert_eq!(
+        restored.credentials_source,
+        DriveCredentialsSource::Embedded
+    );
+    assert!(!restored.custom_credentials_present);
+    assert!(restored.credentials_error.is_none());
+    assert!(!restored.connected);
+}
+
+#[test]
+fn discovers_candidates_and_opens_only_allowlisted_setup_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let downloads = dir.path().join("Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(
+        downloads.join("client_secret_demo.json"),
+        json!({
+            "installed": {
+                "client_id": "9999999999-test.apps.googleusercontent.com",
+                "client_secret": "GOCSPX-DiscoverSecret1234",
+                "project_id": "disc-proj"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let secrets = Arc::new(InMemorySecretStore::default());
+    let browser = Arc::new(FakeBrowser::new(BrowserAction::DoNothing));
+    let config = DriveConfig::for_test(
+        dir.path().join("conf/credentials.json"),
+        dir.path().join("data/drive-imports"),
+        "http://127.0.0.1:9/drive/v3".to_string(),
+        Duration::from_secs(1),
+    )
+    .with_discovery_roots(vec![DiscoveryRoot {
+        dir: downloads,
+        label: "Downloads".to_string(),
+        exact_file: None,
+    }]);
+    let service = DriveService::new(config, secrets, Arc::clone(&browser)).unwrap();
+
+    let found = service.discover_credentials();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].source_label, "Downloads");
+    assert_eq!(found[0].project_id.as_deref(), Some("disc-proj"));
+
+    service
+        .open_setup_page(DriveSetupPage::EnableDriveApi)
+        .unwrap();
+    service
+        .open_setup_page(DriveSetupPage::AuthPlatformClients)
+        .unwrap();
+    let urls = browser.opened_urls();
+    assert_eq!(
+        urls,
+        vec![
+            DriveSetupPage::EnableDriveApi.url().to_string(),
+            DriveSetupPage::AuthPlatformClients.url().to_string(),
+        ]
+    );
 }

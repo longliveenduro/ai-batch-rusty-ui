@@ -30,6 +30,15 @@ eine Google Auth Platform einrichten (bei „External“ im Status „Testing“
 Testnutzer eintragen), den Scope drive.readonly freigeben und einen OAuth-Client vom Typ \
 „Desktop-App“ herunterladen.";
 
+/// Herkunft der aktuell aktiven Google-Drive-OAuth2-Client-Konfiguration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveCredentialsSource {
+    File,
+    Embedded,
+    None,
+}
+
 /// Geparste Desktop-OAuth2-Client-Konfiguration aus `credentials.json`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DriveClientCredentials {
@@ -113,6 +122,114 @@ struct RawInstalledClient {
 
 fn non_empty_trimmed(opt: Option<String>) -> Option<String> {
     opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn non_empty_trimmed_ref(opt: Option<&str>) -> Option<String> {
+    opt.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Erzeugt eingebettete App-Credentials aus optionalen Build-Time-Strings.
+pub fn build_embedded_credentials(
+    client_id: Option<&str>,
+    client_secret: Option<&str>,
+    project_id: Option<&str>,
+) -> Option<DriveClientCredentials> {
+    let client_id = non_empty_trimmed_ref(client_id)?;
+    let client_secret = non_empty_trimmed_ref(client_secret)?;
+    let project_id = non_empty_trimmed_ref(project_id);
+    Some(DriveClientCredentials {
+        client_id,
+        client_secret,
+        auth_uri: DEFAULT_GOOGLE_AUTH_URI.to_string(),
+        token_uri: DEFAULT_GOOGLE_TOKEN_URI.to_string(),
+        project_id,
+    })
+}
+
+/// Liefert die zur Build-Zeit eingebetteten Google-Drive-App-Credentials, falls vorhanden.
+pub fn embedded_app_credentials() -> Option<DriveClientCredentials> {
+    build_embedded_credentials(
+        option_env!("AIBUI_EMBEDDED_DRIVE_CLIENT_ID"),
+        option_env!("AIBUI_EMBEDDED_DRIVE_CLIENT_SECRET"),
+        option_env!("AIBUI_EMBEDDED_DRIVE_PROJECT_ID"),
+    )
+}
+
+fn validate_credential_part(value: &str, label: &str) -> Result<String, CoreError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "{label} darf nicht leer sein."
+        )));
+    }
+    if trimmed.contains(['{', '}', '"']) {
+        return Err(CoreError::Validation(format!(
+            "{label} enthält JSON-Zeichen – nutze bitte den Modus „JSON einfügen“."
+        )));
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(CoreError::Validation(format!(
+            "{label} darf keine Leer- oder Steuerzeichen enthalten."
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[derive(Serialize)]
+struct OutgoingCredentialsFile {
+    installed: OutgoingInstalledClient,
+}
+
+#[derive(Serialize)]
+struct OutgoingInstalledClient {
+    client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
+    auth_uri: &'static str,
+    token_uri: &'static str,
+    redirect_uris: [&'static str; 1],
+    client_secret: String,
+}
+
+/// Erzeugt eine zu `ai-batch-ui` kompatible `credentials.json` (`"installed"`) aus ID & Secret.
+pub fn build_credentials_json(
+    client_id: &str,
+    client_secret: &str,
+    project_id: Option<&str>,
+) -> Result<String, CoreError> {
+    let client_id = validate_credential_part(client_id, "OAuth Client-ID")?;
+    let client_secret = validate_credential_part(client_secret, "OAuth Client-Secret")?;
+    let project_id = non_empty_trimmed_ref(project_id);
+    let payload = OutgoingCredentialsFile {
+        installed: OutgoingInstalledClient {
+            client_id,
+            project_id,
+            auth_uri: DEFAULT_GOOGLE_AUTH_URI,
+            token_uri: DEFAULT_GOOGLE_TOKEN_URI,
+            redirect_uris: ["http://localhost"],
+            client_secret,
+        },
+    };
+    serde_json::to_string_pretty(&payload).map_err(|_| {
+        CoreError::Validation("credentials.json konnte nicht erzeugt werden.".to_string())
+    })
+}
+
+/// Erstellt eine gekürzte Vorschau einer OAuth-Client-ID für Listenanzeigen (ohne Secret).
+pub fn masked_client_id(client_id: &str) -> String {
+    let trimmed = client_id.trim();
+    let count = trimmed.chars().count();
+    if count <= 28 {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed.chars().take(10).collect();
+    let suffix: String = trimmed.chars().skip(count - 16).collect();
+    format!("{prefix}…{suffix}")
 }
 
 fn require_field(opt: Option<String>, field: &str) -> Result<String, CoreError> {
@@ -262,6 +379,37 @@ pub fn install_credentials_bytes(
     Ok(creds)
 }
 
+/// Entfernt optionales UTF-8-BOM/Whitespace, validiert und speichert eingefügten JSON-Text (`0o600`).
+pub fn install_credentials_json_text(
+    target: &Path,
+    raw_json: &str,
+    allow_http_uris: bool,
+) -> Result<DriveClientCredentials, CoreError> {
+    let cleaned = raw_json.trim_start_matches('\u{feff}').trim();
+    install_credentials_bytes(target, cleaned.as_bytes(), allow_http_uris)
+}
+
+/// Erzeugt eine standardkonforme `credentials.json` aus ID/Secret und installiert sie (`0o600`).
+pub fn install_credentials_pair(
+    target: &Path,
+    client_id: &str,
+    client_secret: &str,
+    project_id: Option<&str>,
+    allow_http_uris: bool,
+) -> Result<DriveClientCredentials, CoreError> {
+    let json = build_credentials_json(client_id, client_secret, project_id)?;
+    install_credentials_bytes(target, json.as_bytes(), allow_http_uris)
+}
+
+/// Entfernt `credentials.json` idempotent; gibt `true` zurück, wenn eine Datei gelöscht wurde.
+pub fn remove_credentials_file(target: &Path) -> Result<bool, CoreError> {
+    match std::fs::remove_file(target) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(CoreError::Io(err)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +510,57 @@ mod tests {
             let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn builds_and_validates_embedded_and_pair_credentials() {
+        assert!(build_embedded_credentials(None, Some("sec"), None).is_none());
+        assert!(build_embedded_credentials(Some("id"), Some("   "), None).is_none());
+        let embedded = build_embedded_credentials(
+            Some(" cid.apps.googleusercontent.com "),
+            Some(" GOCSPX-abc "),
+            Some(" my-proj "),
+        )
+        .unwrap();
+        assert_eq!(embedded.client_id, "cid.apps.googleusercontent.com");
+        assert_eq!(embedded.project_id.as_deref(), Some("my-proj"));
+        assert_eq!(embedded.auth_uri, DEFAULT_GOOGLE_AUTH_URI);
+
+        let err_json = build_credentials_json("{\"installed\":{}}", "GOCSPX-abc", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err_json.contains("JSON einfügen"));
+        assert!(build_credentials_json("cid mit leerzeichen", "GOCSPX-abc", None).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("credentials.json");
+        let saved = install_credentials_pair(
+            &target,
+            "12345.apps.googleusercontent.com",
+            "GOCSPX-PairSecret12345",
+            Some("demo-proj"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(saved.project_id.as_deref(), Some("demo-proj"));
+        let reparsed = load_credentials_file(&target, false).unwrap();
+        assert_eq!(reparsed.client_id, "12345.apps.googleusercontent.com");
+        assert!(remove_credentials_file(&target).unwrap());
+        assert!(!remove_credentials_file(&target).unwrap());
+    }
+
+    #[test]
+    fn installs_pasted_json_with_bom_and_masks_long_client_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("credentials.json");
+        let bom_json = format!("\u{feff}  {SAMPLE_INSTALLED}  ");
+        install_credentials_json_text(&target, &bom_json, false).unwrap();
+        assert!(load_credentials_file(&target, false).is_ok());
+
+        assert_eq!(masked_client_id("short-id.apps.test"), "short-id.apps.test");
+        let preview = masked_client_id("1234567890-abcdef.apps.googleusercontent.com");
+        assert!(preview.starts_with("1234567890…"));
+        assert!(preview.ends_with("eusercontent.com"));
+        assert_eq!(preview.chars().count(), 27);
     }
 }

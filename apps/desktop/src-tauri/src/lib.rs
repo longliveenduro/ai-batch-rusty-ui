@@ -30,8 +30,9 @@ use crate::artifacts::{
 };
 pub use crate::drive::{DefaultDriveBackend, DriveBackend};
 use crate::drive::{
-    drive_connect, drive_disconnect, drive_import_files, drive_install_credentials,
-    drive_list_files, drive_status,
+    drive_connect, drive_disconnect, drive_discover_credentials, drive_import_files,
+    drive_install_credentials, drive_install_credentials_json, drive_install_credentials_pair,
+    drive_list_files, drive_open_setup_page, drive_remove_credentials, drive_status,
 };
 pub use crate::jobs::{JOB_EVENT_NAME, TauriEventSink};
 use crate::jobs::{
@@ -377,6 +378,11 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         get_job,
         drive_status,
         drive_install_credentials,
+        drive_install_credentials_json,
+        drive_install_credentials_pair,
+        drive_remove_credentials,
+        drive_discover_credentials,
+        drive_open_setup_page,
         drive_connect,
         drive_disconnect,
         drive_list_files,

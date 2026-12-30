@@ -126,7 +126,7 @@ Analog `ai-batch-ui/tests/test_complexity.py` werden produktive Rust-Quelltexte 
    - `too-many-arguments-threshold = 7`
 2. **Zyklomatische Komplexität (`crates/aibui-core/tests/complexity.rs`, Parser: `syn` v3):**
    - Einzelne Funktion/Methode: höchstens **7** (`MAX_BLOCK_CC`)
-   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,06** (`MAX_AVERAGE_CC`)
+   - Gesamtdurchschnitt über alle produktiven Funktionen: höchstens **2,05** (`MAX_AVERAGE_CC`)
    - Moduldurchschnitt je Quelldatei mit Funktionen: höchstens **3,36** (`MAX_MODULE_AVERAGE_CC`)
    - `?` (`Expr::Try`) wird analog zu Exceptions in Python/Radon bewusst nicht als Verzweigung gezählt.
 
@@ -140,7 +140,7 @@ Analog dazu prüft **ESLint 9** (Flat Config in `apps/desktop/eslint.config.js` 
 - Zyklomatische Komplexität (`complexity`): höchstens **7** (`maxComplexity`)
 - Verschachtelungstiefe (`max-depth`): höchstens **2** (`maxDepth`)
 - Funktionslänge (`max-lines-per-function`, ohne Leerzeilen/Kommentare): höchstens **40** (`maxLinesPerFunction`)
-- Gesamtdurchschnitt CC (`complexity-report.mjs --check`): höchstens **1,99** (`maxAverageCc`)
+- Gesamtdurchschnitt CC (`complexity-report.mjs --check`): höchstens **1,97** (`maxAverageCc`)
 - Moduldurchschnitt CC je Quelldatei (`complexity-report.mjs --check`): höchstens **3,6** (`maxModuleAverageCc`)
 
 ```bash
@@ -174,7 +174,7 @@ Der Workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml)
   - `workflow_dispatch` als Dry-Run mit optionalem Input `verify_install` (Standard: `true`; erzeugt Workflow-Artefakt ohne GitHub Release).
 - **Ablauf (`build-deb`):**
   1. `npm run check:version` prüft SemVer-Gleichheit zwischen Root-`Cargo.toml` (`[workspace.package]`) und `apps/desktop/package.json` sowie die Vererbung (`version.workspace = true` in beiden Member-Crates, kein `"version"`-Feld in `tauri.conf.json`). Bei `v*`-Tags übernimmt `--sync-tag` die gültige SemVer-Version des Git-Tags beim Build automatisch in beide Manifeste sowie die zugehörigen Lockfiles (`apps/desktop/package-lock.json`, Workspace-Einträge in `Cargo.lock`) und schreibt eine übersichtliche Job-Summary.
-  2. Installiert die Ubuntu-26.04-Systempakete (inkl. `desktop-file-utils`), richtet Node 24 und Rust stable ein, prüft `npm run check:tauri-parity` und baut `npm run tauri build -- --bundles deb`.
+  2. Installiert die Ubuntu-26.04-Systempakete (inkl. `desktop-file-utils`), richtet Node 24 und Rust stable ein, prüft `npm run check:tauri-parity` und baut `npm run tauri build -- --bundles deb`. Außerhalb von `pull_request`-Events werden optionale Repository-Secrets (`AIBUI_DRIVE_CLIENT_ID`, `AIBUI_DRIVE_CLIENT_SECRET`, optional `AIBUI_DRIVE_PROJECT_ID`) als Build-Time-Env-Variablen in `crates/aibui-core/build.rs` eingebettet (PR-Builds und das Git-Repository bleiben frei von Secrets; die Job-Summary loggt nur `ja`/`nein`).
   3. Normalisiert das erzeugte `.deb` (Tauri verwendet standardmäßig `productName` mit Leerzeichen) zu `ai-batch-rusty-ui_<version>_amd64.deb`, prüft `Package`/`Version` per `dpkg-deb -f` und erstellt `SHA256SUMS.txt` inkl. `sha256sum -c`.
   4. Führt `dpkg-deb -I`/`-c`, `apt-get install`, `ldd`-Prüfung, `desktop-file-validate` und `apt-get remove` aus (bei `verify_install=false`: Entpacken per `dpkg-deb -x` + `apt-get --simulate install`).
   5. Lädt `.deb` und `SHA256SUMS.txt` über `actions/upload-artifact@v7` hoch.
