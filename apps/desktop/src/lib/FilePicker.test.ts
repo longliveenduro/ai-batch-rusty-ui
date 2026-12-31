@@ -79,6 +79,9 @@ describe('FilePicker', () => {
         if (cmd === 'drive_status') {
           return {
             credentials_configured: true,
+            credentials_source: 'file' as const,
+            embedded_credentials_available: false,
+            custom_credentials_present: true,
             credentials_path: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
             credentials_error: null,
             connected: true,

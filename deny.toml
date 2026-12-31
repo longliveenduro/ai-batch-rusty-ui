@@ -24,9 +24,9 @@ unused-ignored-advisory = "warn"
 # Verbindung und Desktop-Action-Callbacks benötigt). Abbau über eigenes Folgeticket, sobald
 # tauri-plugin-notification upstream auf zbus 6 wechselt.
 ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "zvariant@5.15.1 wird transitiv über tauri-plugin-notification@2.8.1 -> zbus@5.19.1 eingebunden (in zbus 6 integriert); Abbau über Folgeticket nach Upstream-Upgrade von tauri-plugin-notification." },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names@4.3.5 wird transitiv über tauri-plugin-notification@2.8.1 -> zbus@5.19.1 eingebunden (in zbus 6 integriert); Abbau über Folgeticket nach Upstream-Upgrade von tauri-plugin-notification." },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive@5.15.1 wird transitiv über tauri-plugin-notification@2.8.1 -> zbus@5.19.1 eingebunden (in zbus 6 integriert); Abbau über Folgeticket nach Upstream-Upgrade von tauri-plugin-notification." },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant@5.15.2 wird transitiv über tauri-plugin-notification@2.8.1 -> zbus@5.19.2 eingebunden (in zbus 6 integriert); Abbau über Folgeticket nach Upstream-Upgrade von tauri-plugin-notification." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names@4.3.5 wird transitiv über tauri-plugin-notification@2.8.1 -> zbus@5.19.2 eingebunden (in zbus 6 integriert); Abbau über Folgeticket nach Upstream-Upgrade von tauri-plugin-notification." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive@5.15.1 wird transitiv über tauri-plugin-notification@2.8.1 -> zbus@5.19.2 eingebunden (in zbus 6 integriert); Abbau über Folgeticket nach Upstream-Upgrade von tauri-plugin-notification." },
 ]
 
 [licenses]

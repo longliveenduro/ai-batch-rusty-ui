@@ -1,23 +1,30 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import DriveSetupWizard from './DriveSetupWizard.svelte';
   import {
     connectDrive,
     disconnectDrive,
     driveConnectLabel,
+    driveCredentialsBadge,
+    driveCredentialsDetail,
+    driveRemoveCredentialsLabel,
+    driveWizardToggleLabel,
     getDriveStatus,
-    installDriveCredentials,
     isDriveReady,
-    pickDriveCredentialsFile,
+    removeDriveCredentials,
     type DriveStatus,
   } from './drive';
 
   let status = $state<DriveStatus | null>(null);
   let busy = $state(false);
+  let showWizard = $state(false);
   let message = $state<{ kind: 'ok' | 'err'; text: string } | null>(null);
   let reconnectHint = $state(false);
 
   const ready = $derived(isDriveReady(status));
   const connectBtnText = $derived(driveConnectLabel(status, reconnectHint));
+  const credBadge = $derived(status ? driveCredentialsBadge(status) : null);
+  const wizardVisible = $derived(Boolean(status && (!status.credentials_configured || showWizard)));
 
   async function refresh() {
     status = await getDriveStatus();
@@ -27,34 +34,26 @@
     void refresh();
   });
 
-  async function onPickCredentials() {
-    message = null;
-    try {
-      const picked = await pickDriveCredentialsFile();
-      if (!picked) return;
-      busy = true;
-      status = await installDriveCredentials(picked);
-      reconnectHint = false;
-      message = { kind: 'ok', text: 'credentials.json geprüft und sicher gespeichert (0600).' };
-    } catch (err) {
-      message = { kind: 'err', text: String(err) };
-    } finally {
-      busy = false;
-    }
+  function onConfigured(next: DriveStatus, noticeText: string) {
+    status = next;
+    reconnectHint = false;
+    showWizard = false;
+    message = { kind: 'ok', text: noticeText };
   }
 
-  async function onConnect() {
+  async function runAction(
+    action: () => Promise<DriveStatus>,
+    okText: string,
+    markReconnect = false,
+  ) {
     message = null;
     busy = true;
     try {
-      status = await connectDrive();
+      status = await action();
       reconnectHint = false;
-      message = {
-        kind: 'ok',
-        text: 'Google Drive verbunden. Das OAuth-Token liegt sicher im Ubuntu-Schlüsselbund.',
-      };
+      message = { kind: 'ok', text: okText };
     } catch (err) {
-      reconnectHint = true;
+      if (markReconnect) reconnectHint = true;
       message = { kind: 'err', text: String(err) };
       await refresh();
     } finally {
@@ -62,18 +61,23 @@
     }
   }
 
-  async function onDisconnect() {
-    message = null;
-    busy = true;
-    try {
-      status = await disconnectDrive();
-      reconnectHint = false;
-      message = { kind: 'ok', text: 'Google-Drive-Token aus dem Schlüsselbund entfernt.' };
-    } catch (err) {
-      message = { kind: 'err', text: String(err) };
-    } finally {
-      busy = false;
-    }
+  function onConnect() {
+    return runAction(
+      connectDrive,
+      'Google Drive verbunden. Das OAuth-Token liegt sicher im Ubuntu-Schlüsselbund.',
+      true,
+    );
+  }
+
+  function onDisconnect() {
+    return runAction(disconnectDrive, 'Google-Drive-Token aus dem Schlüsselbund entfernt.');
+  }
+
+  function onRemoveCredentials() {
+    const okText = status?.embedded_credentials_available
+      ? 'Eigene credentials.json entfernt – integrierter App-Client ist wieder aktiv.'
+      : 'Eigene credentials.json entfernt.';
+    return runAction(removeDriveCredentials, okText);
   }
 </script>
 
@@ -85,7 +89,7 @@
     niemals in SQLite, Logs oder einer <code>token.json</code>.
   </p>
 
-  {#if status}
+  {#if status && credBadge}
     <table class="price-table" style="margin-top: 10px;">
       <thead>
         <tr>
@@ -96,16 +100,10 @@
       </thead>
       <tbody>
         <tr>
-          <td><code>credentials.json</code></td>
-          <td style="text-align: right;"><code>{status.credentials_path}</code></td>
+          <td>OAuth-Client</td>
+          <td style="text-align: right;"><code>{driveCredentialsDetail(status)}</code></td>
           <td style="text-align: right;">
-            {#if status.credentials_configured}
-              <span class="badge ok">eingerichtet</span>
-            {:else if status.credentials_error}
-              <span class="badge err">ungültig</span>
-            {:else}
-              <span class="badge warn">fehlt</span>
-            {/if}
+            <span class={['badge', credBadge.tone]}>{credBadge.label}</span>
           </td>
         </tr>
         <tr>
@@ -129,9 +127,6 @@
     {/if}
 
     <div class="row" style="margin-top: 10px;">
-      <button type="button" class="btn" disabled={busy} onclick={onPickCredentials}>
-        credentials.json auswählen…
-      </button>
       {#if status.credentials_configured}
         <button type="button" class="btn primary" disabled={busy} onclick={onConnect}>
           {busy ? 'Bitte warten …' : connectBtnText}
@@ -142,14 +137,34 @@
           Trennen
         </button>
       {/if}
+      {#if status.credentials_configured}
+        <button
+          type="button"
+          class="btn"
+          disabled={busy}
+          onclick={() => (showWizard = !showWizard)}
+        >
+          {showWizard ? 'Einrichtung schließen' : driveWizardToggleLabel(status)}
+        </button>
+      {/if}
+      {#if status.custom_credentials_present}
+        <button type="button" class="btn danger" disabled={busy} onclick={onRemoveCredentials}>
+          {driveRemoveCredentialsLabel(status)}
+        </button>
+      {/if}
     </div>
+
+    {#if wizardVisible}
+      <div style="margin-top: 12px;">
+        <DriveSetupWizard {status} {onConfigured} />
+      </div>
+    {/if}
   {/if}
 
   <p class="muted options-hint" style="margin-top: 10px;">
-    Einrichtung: In der Google Cloud Console die Drive API aktivieren, eine Google Auth Platform
-    anlegen (bei „External“ im Status „Testing“ dich als Testnutzer eintragen),
-    <code>drive.readonly</code> freigeben und einen OAuth-Client vom Typ „Desktop-App“ als
-    <code>credentials.json</code> herunterladen. Im Status „Testing“ laufen Tokens nach 7 Tagen ab.
+    Hinweis: Im Google-Auth-Status „Testing“ laufen OAuth-Tokens nach 7 Tagen ab; eigene
+    Credentials werden kompatibel zu <code>ai-batch-ui</code> als <code>credentials.json</code>
+    (<code>0600</code>) abgelegt.
   </p>
 
   {#if message}

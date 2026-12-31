@@ -12,7 +12,7 @@ export const FRONTEND_COMPLEXITY_LIMITS = {
   maxComplexity: 7,
   maxDepth: 2,
   maxLinesPerFunction: 40,
-  maxAverageCc: 1.99,
+  maxAverageCc: 1.97,
   maxModuleAverageCc: 3.6,
 };
 

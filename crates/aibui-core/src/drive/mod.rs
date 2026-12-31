@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod credentials;
+pub mod discovery;
 pub mod oauth;
 
 use std::collections::HashSet;
@@ -27,7 +28,13 @@ use crate::drive::api::{
     fetch_file_metadata, list_files, parse_drive_id,
 };
 use crate::drive::credentials::{
-    DriveClientCredentials, StoredDriveToken, install_credentials_bytes, load_credentials_file,
+    DriveClientCredentials, DriveCredentialsSource, StoredDriveToken, embedded_app_credentials,
+    install_credentials_bytes, install_credentials_json_text, install_credentials_pair,
+    load_credentials_file, missing_credentials_message, remove_credentials_file,
+};
+use crate::drive::discovery::{
+    DiscoveryRoot, DriveCredentialCandidate, default_discovery_roots,
+    discover_credential_candidates,
 };
 use crate::drive::oauth::{
     OAuthTokenError, PkcePair, await_loopback_callback, build_authorization_url,
@@ -45,10 +52,37 @@ pub const DEFAULT_OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriveStatus {
     pub credentials_configured: bool,
+    pub credentials_source: DriveCredentialsSource,
+    pub embedded_credentials_available: bool,
+    pub custom_credentials_present: bool,
     pub credentials_path: String,
     pub credentials_error: Option<String>,
     pub connected: bool,
     pub token_expired: bool,
+}
+
+/// Freigegebene Google-Cloud-Console-Seiten für den In-App-Einrichtungsassistenten (Allowlist).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveSetupPage {
+    EnableDriveApi,
+    AuthPlatformOverview,
+    AuthPlatformAudience,
+    AuthPlatformClients,
+}
+
+impl DriveSetupPage {
+    /// Liefert die zugehörige feste HTTPS-URL der Google Cloud Console.
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::EnableDriveApi => {
+                "https://console.cloud.google.com/apis/library/drive.googleapis.com"
+            }
+            Self::AuthPlatformOverview => "https://console.cloud.google.com/auth/overview",
+            Self::AuthPlatformAudience => "https://console.cloud.google.com/auth/audience",
+            Self::AuthPlatformClients => "https://console.cloud.google.com/auth/clients",
+        }
+    }
 }
 
 /// Ergebnis einer einzelnen importierten Google-Drive-Datei.
@@ -129,6 +163,8 @@ pub struct DriveConfig {
     pub oauth_timeout: Duration,
     pub allow_http_uris: bool,
     pub http_config: HttpClientConfig,
+    pub embedded_credentials: Option<DriveClientCredentials>,
+    pub discovery_roots: Option<Vec<DiscoveryRoot>>,
 }
 
 impl DriveConfig {
@@ -141,10 +177,12 @@ impl DriveConfig {
             oauth_timeout: DEFAULT_OAUTH_TIMEOUT,
             allow_http_uris: false,
             http_config: HttpClientConfig::default(),
+            embedded_credentials: embedded_app_credentials(),
+            discovery_roots: None,
         }
     }
 
-    /// Test-Konfiguration für lokale HTTP-Mock-Server (ohne IPv4-first).
+    /// Test-Konfiguration für lokale HTTP-Mock-Server (ohne IPv4-first und ohne Home-Scan).
     pub fn for_test(
         credentials_file: PathBuf,
         imports_dir: PathBuf,
@@ -158,8 +196,29 @@ impl DriveConfig {
             oauth_timeout,
             allow_http_uris: true,
             http_config: HttpClientConfig::quick().without_ipv4_first(),
+            embedded_credentials: None,
+            discovery_roots: Some(Vec::new()),
         }
     }
+
+    /// Setzt optionale eingebettete App-Credentials (z. B. in Offline-Tests).
+    pub fn with_embedded_credentials(mut self, creds: DriveClientCredentials) -> Self {
+        self.embedded_credentials = Some(creds);
+        self
+    }
+
+    /// Überschreibt die Suchordner für [`DriveService::discover_credentials`].
+    pub fn with_discovery_roots(mut self, roots: Vec<DiscoveryRoot>) -> Self {
+        self.discovery_roots = Some(roots);
+        self
+    }
+}
+
+struct CredentialsResolution {
+    credentials: Option<DriveClientCredentials>,
+    source: DriveCredentialsSource,
+    custom_present: bool,
+    error: Option<String>,
 }
 
 fn not_connected_error() -> CoreError {
@@ -284,58 +343,112 @@ impl<S: SecretStore + 'static, B: BrowserOpener + 'static> DriveService<S, B> {
         }
     }
 
-    fn credentials_status(&self) -> (bool, Option<String>) {
-        if !self.config.credentials_file.exists() {
-            return (false, None);
+    fn resolve_credentials(&self) -> CredentialsResolution {
+        if self.config.credentials_file.exists() {
+            return match load_credentials_file(
+                &self.config.credentials_file,
+                self.config.allow_http_uris,
+            ) {
+                Ok(creds) => CredentialsResolution {
+                    credentials: Some(creds),
+                    source: DriveCredentialsSource::File,
+                    custom_present: true,
+                    error: None,
+                },
+                Err(err) => CredentialsResolution {
+                    credentials: None,
+                    source: DriveCredentialsSource::None,
+                    custom_present: true,
+                    error: Some(mask_secrets(&err.to_string())),
+                },
+            };
         }
-        match load_credentials_file(&self.config.credentials_file, self.config.allow_http_uris) {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(mask_secrets(&err.to_string()))),
+        if let Some(embedded) = self.config.embedded_credentials.clone() {
+            return CredentialsResolution {
+                credentials: Some(embedded),
+                source: DriveCredentialsSource::Embedded,
+                custom_present: false,
+                error: None,
+            };
+        }
+        CredentialsResolution {
+            credentials: None,
+            source: DriveCredentialsSource::None,
+            custom_present: false,
+            error: None,
+        }
+    }
+
+    fn build_status(
+        &self,
+        resolved: CredentialsResolution,
+        token: Option<StoredDriveToken>,
+    ) -> DriveStatus {
+        let now = Timestamp::now();
+        let connected = token.is_some();
+        let token_expired = token
+            .as_ref()
+            .is_some_and(|tok| !tok.is_access_token_fresh(now) && !tok.is_refreshable());
+        DriveStatus {
+            credentials_configured: resolved.credentials.is_some(),
+            credentials_source: resolved.source,
+            embedded_credentials_available: self.config.embedded_credentials.is_some(),
+            custom_credentials_present: resolved.custom_present,
+            credentials_path: self.config.credentials_file.display().to_string(),
+            credentials_error: resolved.error,
+            connected,
+            token_expired,
         }
     }
 
     /// Ermittelt den aktuellen Status synchron (ohne Netzwerkzugriff).
     pub fn status_sync(&self) -> DriveStatus {
-        let (credentials_configured, credentials_error) = self.credentials_status();
+        let resolved = self.resolve_credentials();
         let token = load_stored_token(self.secrets.as_ref());
-        let now = Timestamp::now();
-        let connected = token.is_some();
-        let token_expired = token
-            .as_ref()
-            .is_some_and(|tok| !tok.is_access_token_fresh(now) && !tok.is_refreshable());
-        DriveStatus {
-            credentials_configured,
-            credentials_path: self.config.credentials_file.display().to_string(),
-            credentials_error,
-            connected,
-            token_expired,
-        }
+        self.build_status(resolved, token)
     }
 
     /// Ermittelt den aktuellen Status asynchron (Keyring in `spawn_blocking`).
     pub async fn status(&self) -> DriveStatus {
-        let (credentials_configured, credentials_error) = self.credentials_status();
+        let resolved = self.resolve_credentials();
         let token = self
             .blocking_secret(|store| Ok(load_stored_token(store)))
             .await
             .ok()
             .flatten();
-        let now = Timestamp::now();
-        let connected = token.is_some();
-        let token_expired = token
-            .as_ref()
-            .is_some_and(|tok| !tok.is_access_token_fresh(now) && !tok.is_refreshable());
-        DriveStatus {
-            credentials_configured,
-            credentials_path: self.config.credentials_file.display().to_string(),
-            credentials_error,
-            connected,
-            token_expired,
+        self.build_status(resolved, token)
+    }
+
+    fn active_client_id(&self) -> Option<String> {
+        self.resolve_credentials()
+            .credentials
+            .map(|creds| creds.client_id)
+    }
+
+    fn invalidate_token_if_client_changed(
+        &self,
+        previous_client_id: Option<&str>,
+        next_client_id: Option<&str>,
+    ) {
+        if previous_client_id != next_client_id {
+            let _ = self
+                .secrets
+                .delete_named_secret(DRIVE_OAUTH_KEYRING_ACCOUNT);
+            tracing::info!(
+                "Google-Drive-Token nach Wechsel der OAuth-Client-ID aus dem Schlüsselbund entfernt"
+            );
         }
+    }
+
+    fn finalize_credentials_change(&self, previous_client_id: Option<&str>) -> DriveStatus {
+        let next_client_id = self.active_client_id();
+        self.invalidate_token_if_client_changed(previous_client_id, next_client_id.as_deref());
+        self.status_sync()
     }
 
     /// Validiert eine gewählte JSON-Datei und installiert sie als `credentials.json` (`0o600`).
     pub fn install_credentials_file(&self, source_path: &Path) -> Result<DriveStatus, CoreError> {
+        let previous = self.active_client_id();
         let bytes = fs::read(source_path).map_err(|err| {
             CoreError::Validation(format!(
                 "Die gewählte credentials.json konnte nicht gelesen werden: {err}"
@@ -346,11 +459,77 @@ impl<S: SecretStore + 'static, B: BrowserOpener + 'static> DriveService<S, B> {
             &bytes,
             self.config.allow_http_uris,
         )?;
-        Ok(self.status_sync())
+        Ok(self.finalize_credentials_change(previous.as_deref()))
+    }
+
+    /// Validiert eingefügten JSON-Text und installiert ihn als `credentials.json` (`0o600`).
+    pub fn install_credentials_json(&self, raw_json: &str) -> Result<DriveStatus, CoreError> {
+        let previous = self.active_client_id();
+        install_credentials_json_text(
+            &self.config.credentials_file,
+            raw_json,
+            self.config.allow_http_uris,
+        )?;
+        Ok(self.finalize_credentials_change(previous.as_deref()))
+    }
+
+    /// Erzeugt `credentials.json` (`0o600`) aus Client-ID & Client-Secret.
+    pub fn install_credentials_pair(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+        project_id: Option<&str>,
+    ) -> Result<DriveStatus, CoreError> {
+        let previous = self.active_client_id();
+        install_credentials_pair(
+            &self.config.credentials_file,
+            client_id,
+            client_secret,
+            project_id,
+            self.config.allow_http_uris,
+        )?;
+        Ok(self.finalize_credentials_change(previous.as_deref()))
+    }
+
+    /// Entfernt eine lokale `credentials.json` (fällt ggf. sauber auf den integrierten Client zurück).
+    pub fn remove_credentials(&self) -> Result<DriveStatus, CoreError> {
+        let previous = self.active_client_id();
+        remove_credentials_file(&self.config.credentials_file)?;
+        Ok(self.finalize_credentials_change(previous.as_deref()))
+    }
+
+    /// Durchsucht bekannte lokale Ordner nach gültigen Desktop-OAuth2-JSON-Dateien.
+    pub fn discover_credentials(&self) -> Vec<DriveCredentialCandidate> {
+        let roots = self
+            .config
+            .discovery_roots
+            .clone()
+            .unwrap_or_else(default_discovery_roots);
+        discover_credential_candidates(
+            &roots,
+            Some(&self.config.credentials_file),
+            self.config.allow_http_uris,
+        )
+    }
+
+    /// Öffnet eine freigegebene Google-Cloud-Console-Einrichtungsseite im Systembrowser.
+    pub fn open_setup_page(&self, page: DriveSetupPage) -> Result<(), CoreError> {
+        self.browser.open_url(page.url())
     }
 
     fn load_credentials(&self) -> Result<DriveClientCredentials, CoreError> {
-        load_credentials_file(&self.config.credentials_file, self.config.allow_http_uris)
+        if self.config.credentials_file.exists() {
+            return load_credentials_file(
+                &self.config.credentials_file,
+                self.config.allow_http_uris,
+            );
+        }
+        if let Some(embedded) = self.config.embedded_credentials.clone() {
+            return Ok(embedded);
+        }
+        Err(CoreError::Validation(missing_credentials_message(
+            &self.config.credentials_file,
+        )))
     }
 
     /// Führt den expliziten Desktop-OAuth2-Flow (Loopback + PKCE) durch und speichert das Token im Schlüsselbund.

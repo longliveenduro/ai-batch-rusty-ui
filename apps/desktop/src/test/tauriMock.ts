@@ -11,6 +11,7 @@ import type {
   ProviderSpec,
   ReusedInputs,
 } from '../lib/api';
+import type { DriveStatus } from '../lib/drive';
 
 type EventHandler<T = unknown> = (event: { event: string; id: number; payload: T }) => void;
 export type InvokeHandler = (cmd: string, args?: Record<string, unknown>) => unknown;
@@ -276,9 +277,12 @@ export function makeReusedInputs(overrides: Partial<ReusedInputs> = {}): ReusedI
   };
 }
 
-export function defaultDriveStatus() {
+export function defaultDriveStatus(): DriveStatus {
   return {
     credentials_configured: false,
+    credentials_source: 'none',
+    embedded_credentials_available: false,
+    custom_credentials_present: false,
     credentials_path: '/home/test/.config/ai-batch-rusty-ui/credentials.json',
     credentials_error: null,
     connected: false,
@@ -377,6 +381,8 @@ export function setupTauriMocks(options: SetupTauriOptions = {}): TauriMockContr
         return [...jobs];
       case 'drive_status':
         return defaultDriveStatus();
+      case 'drive_discover_credentials':
+        return [];
       case 'focus_main_window':
         return null;
       default:

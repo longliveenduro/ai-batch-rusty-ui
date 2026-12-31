@@ -142,6 +142,8 @@ fn build_drive_config(credentials_file: PathBuf, imports_dir: PathBuf) -> DriveC
         oauth_timeout: Duration::from_secs(180),
         allow_http_uris: false,
         http_config: HttpClientConfig::default(),
+        embedded_credentials: None,
+        discovery_roots: None,
     }
 }
 

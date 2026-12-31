@@ -59,8 +59,42 @@ fn register_git_rerun_hints(manifest_dir: &Path) {
     emit_rerun_if_exists(&git_common_dir.join("refs").join("tags"));
 }
 
+fn non_empty_env(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|val| val.trim().to_string())
+        .filter(|val| !val.is_empty())
+}
+
+fn emit_embedded_drive_credentials() {
+    println!("cargo:rerun-if-env-changed=AIBUI_DRIVE_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=AIBUI_DRIVE_CLIENT_SECRET");
+    println!("cargo:rerun-if-env-changed=AIBUI_DRIVE_PROJECT_ID");
+
+    let client_id = non_empty_env("AIBUI_DRIVE_CLIENT_ID");
+    let client_secret = non_empty_env("AIBUI_DRIVE_CLIENT_SECRET");
+    let project_id = non_empty_env("AIBUI_DRIVE_PROJECT_ID");
+
+    match (client_id, client_secret) {
+        (Some(id), Some(secret)) => {
+            println!("cargo:rustc-env=AIBUI_EMBEDDED_DRIVE_CLIENT_ID={id}");
+            println!("cargo:rustc-env=AIBUI_EMBEDDED_DRIVE_CLIENT_SECRET={secret}");
+            if let Some(proj) = project_id {
+                println!("cargo:rustc-env=AIBUI_EMBEDDED_DRIVE_PROJECT_ID={proj}");
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            println!(
+                "cargo:warning=AIBUI_DRIVE_CLIENT_ID und AIBUI_DRIVE_CLIENT_SECRET müssen gemeinsam gesetzt sein – eingebettete Google-Drive-Credentials werden übersprungen."
+            );
+        }
+        (None, None) => {}
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=AIBUI_VERSION");
+    emit_embedded_drive_credentials();
 
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)

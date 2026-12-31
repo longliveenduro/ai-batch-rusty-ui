@@ -1612,3 +1612,125 @@ details[open] > summary .details-title::before {
   gap: 6px;
   flex-shrink: 0;
 }
+
+.drive-wizard {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drive-wizard-modes {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px;
+  align-self: flex-start;
+}
+
+.drive-wizard-modes button {
+  border: none;
+  background: transparent;
+  padding: 5px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.drive-wizard-modes button.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.drive-pair-grid-compact {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.drive-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drive-candidate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.drive-candidate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  flex-wrap: wrap;
+}
+
+.drive-candidate-row + .drive-candidate-row {
+  border-top: 1px solid rgba(44, 50, 68, 0.7);
+}
+
+.drive-candidate-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.drive-json-input {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.drive-dropzone-active {
+  border-color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+}
+
+.drive-steps {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drive-steps-summary {
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 600;
+  user-select: none;
+}
+
+.drive-steps-summary::-webkit-details-marker {
+  display: none;
+}
+
+.drive-step-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.drive-step-btn {
+  border-color: var(--border);
+}

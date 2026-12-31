@@ -1,18 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import DriveSetupWizard from './DriveSetupWizard.svelte';
   import {
     collectDriveRefs,
     connectDrive,
     disconnectDrive,
     driveConnectLabel,
     driveKindLabel,
+    driveRemoveCredentialsLabel,
     formatDriveDate,
     getDriveStatus,
     importDriveFiles,
-    installDriveCredentials,
     isDriveReady,
     listDriveFiles,
-    pickDriveCredentialsFile,
+    removeDriveCredentials,
     shortDriveId,
     type DriveFileItem,
     type DriveStatus,
@@ -75,13 +76,17 @@
     void initPanel();
   });
 
-  async function onPickCredentials() {
+  function onWizardConfigured(next: DriveStatus) {
+    status = next;
+    reconnectHint = false;
     errorMessage = '';
+  }
+
+  async function onRemoveCredentials() {
+    errorMessage = '';
+    busy = true;
     try {
-      const picked = await pickDriveCredentialsFile();
-      if (!picked) return;
-      busy = true;
-      status = await installDriveCredentials(picked);
+      status = await removeDriveCredentials();
       reconnectHint = false;
     } catch (err) {
       errorMessage = String(err);
@@ -178,23 +183,29 @@
     <p class="muted" style="margin: 0;">Prüfe Google-Drive-Status …</p>
   {:else if !status.credentials_configured}
     <p class="muted" style="margin: 0;">
-      Keine gültige <code>credentials.json</code> eingerichtet (erwarteter Pfad:
-      <code>{status.credentials_path}</code>). Lege einen OAuth-Client vom Typ „Desktop-App“
-      (Scope <code>drive.readonly</code>) an oder wähle die JSON-Datei direkt aus. Die restliche
-      App bleibt ohne Drive vollständig nutzbar.
+      Google Drive ist noch nicht eingerichtet (erwarteter Pfad:
+      <code>{status.credentials_path}</code>). Die restliche App bleibt ohne Drive vollständig
+      nutzbar.
     </p>
     {#if status.credentials_error}
       <div class="notice err">{status.credentials_error}</div>
     {/if}
-    <div>
-      <button type="button" class="btn btn-compact primary" disabled={busy} onclick={onPickCredentials}>
-        credentials.json auswählen…
-      </button>
-    </div>
+    {#if status.custom_credentials_present}
+      <div>
+        <button type="button" class="btn btn-compact danger" disabled={busy} onclick={onRemoveCredentials}>
+          {driveRemoveCredentialsLabel(status)}
+        </button>
+      </div>
+    {/if}
+    <DriveSetupWizard {status} compact={true} onConfigured={onWizardConfigured} />
   {:else if !ready}
     <p class="muted" style="margin: 0;">
       {#if status.token_expired}
         Die gespeicherte Google-Drive-Anmeldung ist abgelaufen (im Status „Testing“ nach 7 Tagen).
+      {:else if status.credentials_source === 'embedded'}
+        Direkt verbindbar über den eingebauten App-Client (ohne eigene
+        <code>credentials.json</code>). Es wird nur Lesezugriff (<code>drive.readonly</code>)
+        angefordert; das OAuth-Token wird ausschließlich im Ubuntu-Schlüsselbund gespeichert.
       {:else}
         Es wird nur Lesezugriff (<code>drive.readonly</code>) angefordert. Das OAuth-Token wird
         ausschließlich im Ubuntu-Schlüsselbund gespeichert.
