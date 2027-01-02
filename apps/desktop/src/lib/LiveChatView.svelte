@@ -327,8 +327,10 @@
       <span>
         <strong>Langer Verlauf ({formatLongChatStats(longChatWarning)}):</strong>
         Bei jeder weiteren Nachricht wird der gesamte bisherige Textverlauf erneut zum
-        Standardpreis gesendet (frühere Denkprozesse werden nicht erneut übertragen). Bei einem
-        Themenwechsel spart „Neuer Chat“ Token.
+        Standardpreis gesendet ({selectedProvider === 'gemini'
+          ? 'inklusive der Denk-Signaturen früherer Antworten, die Google als Eingabe-Token berechnet'
+          : 'frühere Denkprozesse werden nicht erneut übertragen'}). Bei einem Themenwechsel spart
+        „Neuer Chat“ Token.
       </span>
       <button
         type="button"

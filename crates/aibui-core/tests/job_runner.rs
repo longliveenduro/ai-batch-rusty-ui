@@ -306,6 +306,7 @@ fn succeeded_poll() -> BatchPollResult {
                 error: None,
                 secs: Some(5),
                 files: Vec::new(),
+                replay_steps: Vec::new(),
             },
             JobRow {
                 key: "prompt-1".to_string(),
@@ -318,6 +319,7 @@ fn succeeded_poll() -> BatchPollResult {
                 error: None,
                 secs: Some(3),
                 files: Vec::new(),
+                replay_steps: Vec::new(),
             },
         ]),
         error: None,
@@ -694,6 +696,7 @@ async fn rejects_openai_and_handles_cancel_reuse_and_continue() {
         error: None,
         secs: None,
         files: Vec::new(),
+        replay_steps: Vec::new(),
     }];
 
     let reused = reuse_inputs(&entry, Path::exists);

@@ -801,6 +801,7 @@ cache = 0.05
                 error: None,
                 secs: None,
                 files: Vec::new(),
+                replay_steps: Vec::new(),
             }],
             container_id: None,
         };

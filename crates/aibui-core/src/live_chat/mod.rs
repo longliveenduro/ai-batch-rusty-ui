@@ -228,9 +228,9 @@ pub(crate) fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> 
         .filter(|s| !s.is_empty())
 }
 
-pub(crate) fn map_messages_with_files<F>(request: &LiveChatRequest, mut build: F) -> Vec<Value>
+pub(crate) fn map_messages_with_files<T, F>(request: &LiveChatRequest, mut build: F) -> Vec<T>
 where
-    F: FnMut(&crate::provider::LiveChatMessage, Option<&[crate::provider::UploadedFile]>) -> Value,
+    F: FnMut(&crate::provider::LiveChatMessage, Option<&[crate::provider::UploadedFile]>) -> T,
 {
     let mut attached = false;
     request

@@ -292,6 +292,7 @@ impl LiveChatProvider for FakeLiveProvider {
         let mut row = sample_row("prompt-1", "", &reply_text);
         row.thinking = Some("Überlege…".to_string());
         row.model = request.model;
+        row.replay_steps = vec![json!({ "type": "thought", "signature": "ipc-signatur" })];
         if let Some((file_id, file_name, bytes)) = artifact_payload {
             let entry = request.artifact_entry.as_deref().unwrap_or("live");
             let row_key = request.artifact_row_key.as_deref().unwrap_or("prompt-1");
@@ -758,6 +759,7 @@ fn sample_row(key: &str, prompt: &str, text: &str) -> JobRow {
         error: None,
         secs: Some(3),
         files: Vec::new(),
+        replay_steps: Vec::new(),
     }
 }
 
@@ -1460,6 +1462,7 @@ fn detailed_row(
         error,
         secs,
         files: Vec::new(),
+        replay_steps: Vec::new(),
     }
 }
 
@@ -2115,6 +2118,29 @@ fn live_chat_ipc_streams_persists_thinking_and_gets_job() {
     assert_eq!(dto["rows"][0]["text"], "Streaming-Antwort");
     assert_eq!(dto["rows"][0]["thinking"], "Überlege…");
     assert_eq!(h.live_state.lock().unwrap().requests.len(), 1);
+    // thought-Signaturen bleiben im Backend: weder DTO noch Event enthalten sie …
+    assert!(!dto.to_string().contains("ipc-signatur"));
+    assert!(h.live_events.lock().unwrap().iter().all(
+        |ev| !matches!(ev, LiveChatEvent::Completed { row, .. } if !row.replay_steps.is_empty())
+    ));
+
+    // … gehen aber in der Folgerunde unverändert aus SQLite an den Anbieter zurück.
+    let follow_up = SendLiveChatRequest {
+        session_id: Some(started.session_id.clone()),
+        prompt: "Und weiter?".to_string(),
+        ..req
+    };
+    let sent = h.wait_until(Duration::from_secs(3), || {
+        h.invoke::<StartedLiveChatTurn>("send_live_chat_message", json!({ "request": follow_up }))
+            .is_ok()
+    });
+    assert!(sent, "Folgerunde nicht gestartet");
+    let streamed = h.wait_until(Duration::from_secs(3), || {
+        h.live_state.lock().unwrap().requests.len() == 2
+    });
+    assert!(streamed, "Folgerunde nicht an den Anbieter gesendet");
+    let history = h.live_state.lock().unwrap().requests[1].messages.clone();
+    assert_eq!(history[1].replay_steps[0]["signature"], "ipc-signatur");
 }
 
 #[test]

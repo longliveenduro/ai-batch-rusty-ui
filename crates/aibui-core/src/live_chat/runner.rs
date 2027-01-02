@@ -262,6 +262,7 @@ impl StreamAccumulator {
             error: error.map(|msg| json!(msg)),
             secs: Some(self.started.elapsed().as_secs()),
             files: Vec::new(),
+            replay_steps: Vec::new(),
         }
     }
 }
@@ -462,6 +463,7 @@ fn append_missing_interrupted_rows(entry: &mut JobEntry) {
             error: Some(json!(INTERRUPTED_CHAT_MESSAGE)),
             secs: None,
             files: Vec::new(),
+            replay_steps: Vec::new(),
         });
     }
     crate::records::sort_rows(&mut entry.rows);
@@ -490,18 +492,21 @@ fn history_messages_from_rows(rows: &[JobRow], next_prompt: &str) -> Vec<LiveCha
             messages.push(LiveChatMessage {
                 role: LiveChatRole::User,
                 text: row.prompt.clone(),
+                replay_steps: Vec::new(),
             });
         }
-        if !row.text.trim().is_empty() {
+        if !row.text.trim().is_empty() || !row.replay_steps.is_empty() {
             messages.push(LiveChatMessage {
                 role: LiveChatRole::Assistant,
                 text: row.text.clone(),
+                replay_steps: row.replay_steps.clone(),
             });
         }
     }
     messages.push(LiveChatMessage {
         role: LiveChatRole::User,
         text: next_prompt.to_string(),
+        replay_steps: Vec::new(),
     });
     messages
 }
@@ -532,6 +537,7 @@ fn build_new_session_entry(
             error: None,
             secs: None,
             files: Vec::new(),
+            replay_steps: Vec::new(),
         });
     }
     let clean_label = normalize_label_input(&req.label);

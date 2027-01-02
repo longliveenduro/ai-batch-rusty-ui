@@ -507,6 +507,7 @@ mod tests {
             error,
             secs,
             files: Vec::new(),
+            replay_steps: Vec::new(),
         }
     }
 

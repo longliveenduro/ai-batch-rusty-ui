@@ -84,10 +84,9 @@ impl Default for GeminiConfig {
 pub(crate) fn cache_control_off_entry(
     enable_prompt_cache: bool,
     model: &str,
-    off_value: &str,
 ) -> Option<(String, Value)> {
     (!enable_prompt_cache && is_gemini_4_family(model))
-        .then(|| ("cache_control".to_string(), json!({ "mode": off_value })))
+        .then(|| ("cache_control".to_string(), json!({ "mode": "off" })))
 }
 
 /// Konkreter `BatchProvider` für Google Gemini (Batch & Hintergrund / Long Decode).

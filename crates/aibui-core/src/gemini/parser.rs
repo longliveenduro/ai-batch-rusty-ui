@@ -160,6 +160,7 @@ pub fn parse_batch_line(
         usage: parse_batch_usage(&usage_val),
         secs: None,
         files,
+        replay_steps: Vec::new(),
     }
 }
 
@@ -335,6 +336,7 @@ pub fn parse_interaction(
         usage: parse_interaction_usage(&usage_val),
         secs: None,
         files,
+        replay_steps: Vec::new(),
     }
 }
 

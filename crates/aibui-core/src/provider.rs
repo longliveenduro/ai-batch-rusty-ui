@@ -681,6 +681,10 @@ pub enum LiveChatRole {
 pub struct LiveChatMessage {
     pub role: LiveChatRole,
     pub text: String,
+    /// Gespeicherte Antwortschritte einer Assistant-Nachricht (nur Gemini Interactions API);
+    /// leer bedeutet: die Antwort wird als reiner Text wiederholt.
+    #[serde(default)]
+    pub replay_steps: Vec<serde_json::Value>,
 }
 
 /// Anfrage für einen interaktiven Live-Chat-Zug (Meilenstein M4).
