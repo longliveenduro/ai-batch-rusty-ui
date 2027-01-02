@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS job_rows (
     usage_json TEXT NOT NULL,
     error_json TEXT,
     secs INTEGER,
+    replay_steps_json TEXT,
     PRIMARY KEY (job_name, row_key),
     FOREIGN KEY (job_name) REFERENCES jobs(name) ON DELETE CASCADE
 );
@@ -189,10 +190,9 @@ impl JobStore {
     fn init(conn: Connection) -> Result<Self, CoreError> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA_SQL)?;
-        migrate_jobs_columns(&conn)?;
-        migrate_job_rows_columns(&conn)?;
+        migrate_columns(&conn)?;
         conn.execute(
-            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '5')",
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '6')",
             [],
         )?;
         Ok(Self { conn })
@@ -472,7 +472,7 @@ impl JobStore {
             r#"
             SELECT row_key, prompt, text, thinking, model, finish,
                    in_tokens, cached_tokens, think_tokens, out_tokens, tool_tokens,
-                   usage_json, error_json, secs
+                   usage_json, error_json, secs, replay_steps_json
             FROM job_rows
             WHERE job_name = ?1
             ORDER BY row_key ASC
@@ -488,6 +488,10 @@ impl JobStore {
             let error = error_str
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok());
+            let replay_str: Option<String> = row.get(14)?;
+            let replay_steps = replay_str
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
             Ok(JobRow {
                 key: row_key,
                 prompt: row.get(1)?,
@@ -506,6 +510,7 @@ impl JobStore {
                 error,
                 secs: row.get(13)?,
                 files: Vec::new(),
+                replay_steps,
             })
         })?;
 
@@ -555,19 +560,32 @@ fn table_has_column(conn: &Connection, table: &str, target: &str) -> Result<bool
     Ok(false)
 }
 
-fn migrate_jobs_columns(conn: &Connection) -> Result<(), CoreError> {
-    if !table_has_column(conn, "jobs", "file_paths_json")? {
-        conn.execute("ALTER TABLE jobs ADD COLUMN file_paths_json TEXT", [])?;
-    }
-    if !table_has_column(conn, "jobs", "container_id")? {
-        conn.execute("ALTER TABLE jobs ADD COLUMN container_id TEXT", [])?;
+/// Spalten, die nach dem ersten Schema hinzukamen: (Tabelle, Spalte, Typ).
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
+    ("jobs", "file_paths_json", "TEXT"),
+    ("jobs", "container_id", "TEXT"),
+    ("job_rows", "thinking", "TEXT"),
+    ("job_rows", "replay_steps_json", "TEXT"),
+];
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    kind: &str,
+) -> Result<(), CoreError> {
+    if !table_has_column(conn, table, column)? {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"),
+            [],
+        )?;
     }
     Ok(())
 }
 
-fn migrate_job_rows_columns(conn: &Connection) -> Result<(), CoreError> {
-    if !table_has_column(conn, "job_rows", "thinking")? {
-        conn.execute("ALTER TABLE job_rows ADD COLUMN thinking TEXT", [])?;
+fn migrate_columns(conn: &Connection) -> Result<(), CoreError> {
+    for (table, column, kind) in ADDED_COLUMNS {
+        ensure_column(conn, table, column, kind)?;
     }
     Ok(())
 }
@@ -649,13 +667,17 @@ fn insert_job_rows(tx: &rusqlite::Transaction<'_>, job: &JobEntry) -> Result<(),
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| CoreError::Storage(e.to_string()))?;
+        let replay_json = (!row.replay_steps.is_empty())
+            .then(|| serde_json::to_string(&row.replay_steps))
+            .transpose()
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
         tx.execute(
             r#"
             INSERT INTO job_rows (
                 job_name, row_key, prompt, text, thinking, model, finish,
                 in_tokens, cached_tokens, think_tokens, out_tokens, tool_tokens,
-                usage_json, error_json, secs
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                usage_json, error_json, secs, replay_steps_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             "#,
             params![
                 job.name,
@@ -673,6 +695,7 @@ fn insert_job_rows(tx: &rusqlite::Transaction<'_>, job: &JobEntry) -> Result<(),
                 usage_json,
                 row_error_json,
                 row.secs,
+                replay_json,
             ],
         )?;
         insert_row_files(tx, &job.name, row)?;
@@ -945,7 +968,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "5");
+        assert_eq!(version, "6");
         let legacy_job = store.get_job("batches/v1").unwrap().unwrap();
         assert!(legacy_job.file_paths.is_empty());
         assert_eq!(legacy_job.container_id, None);
@@ -1102,6 +1125,7 @@ mod tests {
                 error: None,
                 secs: None,
                 files: Vec::new(),
+                replay_steps: Vec::new(),
             }],
         }
     }
@@ -1351,6 +1375,7 @@ mod tests {
             error: None,
             secs: None,
             files: Vec::new(),
+            replay_steps: Vec::new(),
         };
         let raw_claude = serde_json::json!({
             "input_tokens": 100,
@@ -1451,7 +1476,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "5");
+        assert_eq!(version, "6");
         let old = store.get_job("batches/old-v3").unwrap().unwrap();
         assert_eq!(old.rows[0].text, "Antwort alt");
         assert_eq!(old.rows[0].thinking, None);
@@ -1514,7 +1539,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "5");
+        assert_eq!(version, "6");
 
         let mut migrated = store.get_job("live/old-v4").unwrap().unwrap();
         assert_eq!(migrated.container_id, None);
@@ -1536,6 +1561,26 @@ mod tests {
             store.get_job("live/old-v4").unwrap().unwrap().container_id,
             None
         );
+
+        let thought = serde_json::json!({ "type": "thought", "signature": "c2ln" });
+        migrated.rows = vec![JobRow {
+            key: "prompt-1".to_string(),
+            prompt: "Alt".to_string(),
+            text: "Antwort".to_string(),
+            thinking: None,
+            model: "gemini-4-carbon".to_string(),
+            finish: "STOP".to_string(),
+            usage: TokenUsage::default(),
+            error: None,
+            secs: None,
+            files: Vec::new(),
+            replay_steps: vec![thought.clone()],
+        }];
+        store.upsert_job(&migrated).unwrap();
+        let reloaded = store.get_job("live/old-v4").unwrap().unwrap();
+        assert_eq!(reloaded.rows[0].replay_steps, vec![thought]);
+        let dto = serde_json::to_string(&reloaded).unwrap();
+        assert!(!dto.contains("c2ln"), "Signaturen nicht an die UI: {dto}");
     }
 
     #[test]
@@ -1564,6 +1609,7 @@ mod tests {
                 error: None,
                 secs: Some(2),
                 files: Vec::new(),
+                replay_steps: Vec::new(),
             },
             JobRow {
                 key: "prompt-2".to_string(),
@@ -1576,6 +1622,7 @@ mod tests {
                 error: None,
                 secs: Some(1),
                 files: Vec::new(),
+                replay_steps: Vec::new(),
             },
         ];
         chat.status = JobStatus::Cancelled;
@@ -1587,6 +1634,16 @@ mod tests {
         assert_eq!(loaded.rows[0].thinking.as_deref(), Some("Überlegung 1"));
         assert_eq!(loaded.rows[1].thinking.as_deref(), Some("Überlegung 2"));
         assert_eq!(loaded.rows[1].finish, "CANCELLED");
+    }
+
+    fn failed_file(name: &str, error: &str) -> RowFile {
+        RowFile {
+            id: "f_fail".to_string(),
+            name: Some(name.to_string()),
+            path: None,
+            size: None,
+            error: Some(error.to_string()),
+        }
     }
 
     #[test]
@@ -1616,13 +1673,7 @@ mod tests {
                 error: None,
                 secs: Some(4),
                 files: vec![
-                    RowFile {
-                        id: "f_fail".to_string(),
-                        name: Some("bericht.pdf".to_string()),
-                        path: None,
-                        size: None,
-                        error: Some("HTTP 500".to_string()),
-                    },
+                    failed_file("bericht.pdf", "HTTP 500"),
                     RowFile {
                         id: "f_ok".to_string(),
                         name: Some("chart.png".to_string()),
@@ -1631,6 +1682,7 @@ mod tests {
                         error: None,
                     },
                 ],
+                replay_steps: Vec::new(),
             },
             JobRow {
                 key: "prompt-2".to_string(),
@@ -1642,13 +1694,8 @@ mod tests {
                 usage: TokenUsage::default(),
                 error: None,
                 secs: Some(2),
-                files: vec![RowFile {
-                    id: "f_fail".to_string(),
-                    name: Some("andere.xlsx".to_string()),
-                    path: None,
-                    size: None,
-                    error: Some("Unberührt".to_string()),
-                }],
+                files: vec![failed_file("andere.xlsx", "Unberührt")],
+                replay_steps: Vec::new(),
             },
         ];
         store.upsert_job(&chat).unwrap();

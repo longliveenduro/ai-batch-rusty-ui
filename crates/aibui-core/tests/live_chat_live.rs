@@ -516,6 +516,7 @@ async fn run_stream_roundtrip(
         messages: vec![LiveChatMessage {
             role: LiveChatRole::User,
             text: prompt.to_string(),
+            replay_steps: Vec::new(),
         }],
         thinking_effort: Some(effort.to_string()),
         max_output_tokens,
@@ -1081,6 +1082,7 @@ async fn live_gemini_code_execution_png_artifact_and_tool_tokens() {
         messages: vec![LiveChatMessage {
             role: LiveChatRole::User,
             text: "Schreibe zuerst genau einen kurzen Einleitungssatz auf Deutsch. Führe danach Python-Code mit matplotlib aus, zeichne ein einfaches Balkendiagramm für die Werte A=2, B=5, C=3, speichere es als PNG und zeige es mit plt.show(). Schreibe nach der Code-Ausführung noch genau einen kurzen Abschlusssatz auf Deutsch.".to_string(),
+            replay_steps: Vec::new(),
         }],
         thinking_effort: Some("low".to_string()),
         max_output_tokens: 4_096,
@@ -1122,6 +1124,67 @@ async fn live_gemini_code_execution_png_artifact_and_tool_tokens() {
 
     let (_file_id, _path, png_bytes) = verify_saved_png_artifact(dir.path(), &row, "prompt-1", tag);
     assert_no_base64_and_no_secret(&row, &api_key, Provider::Gemini, Some(&png_bytes));
+}
+
+#[tokio::test]
+#[ignore = "Live-Verifikation gegen echte Gemini-API (opt-in)"]
+async fn live_gemini_follow_up_replays_thought_signatures() {
+    let tag = "live-chat-gemini-replay";
+    let (api_key, _source) = load_api_key(Provider::Gemini);
+    let (_store, cache, dir) = build_test_store_and_cache();
+    let provider = GeminiLiveChatProvider::new(api_key.clone(), cache, dir.path())
+        .expect("GeminiLiveChatProvider initialisieren");
+    let model = env_model(
+        "AIBUI_LIVE_GEMINI_MODEL",
+        Some("AIBUI_LIVE_MODEL"),
+        DEFAULT_GEMINI_MODEL,
+    );
+    let prompt = "Berechne mit der Code-Ausführung 1234 * 5678 und nenne nur das Ergebnis.";
+    let mut request = LiveChatRequest {
+        model,
+        system: "Antworte knapp auf Deutsch.".to_string(),
+        files: Vec::new(),
+        messages: vec![chat_message(LiveChatRole::User, prompt)],
+        thinking_effort: Some("low".to_string()),
+        max_output_tokens: 4_096,
+        enable_prompt_cache: false,
+        enable_code_execution: true,
+        artifact_entry: Some(format!("live/gem-replay-{}", unique_nonce())),
+        artifact_row_key: Some("prompt-1".to_string()),
+        container_id: None,
+    };
+    let (col_1, _) = run_live_request(&provider, request.clone(), tag).await;
+    let row_1 = col_1.completed.expect("Runde 1 Completed");
+    let signed_thought = row_1
+        .replay_steps
+        .iter()
+        .any(|step| step["type"] == "thought" && step["signature"].is_string());
+    println!("[{tag}] replay_steps={:?}", row_1.replay_steps);
+    assert!(
+        signed_thought,
+        "[{tag}] signierter thought-Schritt erwartet"
+    );
+
+    let mut answer = chat_message(LiveChatRole::Assistant, &row_1.text);
+    answer.replay_steps = row_1.replay_steps;
+    request.messages.extend([
+        answer,
+        chat_message(LiveChatRole::User, "Addiere 1 dazu und nenne nur die Zahl."),
+    ]);
+    let (col_2, _) = run_live_request(&provider, request, tag).await;
+    let row_2 = col_2.completed.expect("Runde 2 Completed");
+    assert!(row_2.error.is_none(), "[{tag}] Fehler: {:?}", row_2.error);
+    let digits: String = row_2.text.chars().filter(char::is_ascii_digit).collect();
+    assert!(digits.contains("7006653"), "[{tag}] text={:?}", row_2.text);
+}
+
+/// Verlaufsnachricht ohne gespeicherte Antwortschritte.
+fn chat_message(role: LiveChatRole, text: &str) -> LiveChatMessage {
+    LiveChatMessage {
+        role,
+        text: text.to_string(),
+        replay_steps: Vec::new(),
+    }
 }
 
 fn claude_cache_request(
@@ -1181,10 +1244,7 @@ async fn live_claude_prompt_cache_1h_write_and_read() {
     let req_1 = claude_cache_request(
         &model,
         uploaded.clone(),
-        vec![LiveChatMessage {
-            role: LiveChatRole::User,
-            text: prompt_1.to_string(),
-        }],
+        vec![chat_message(LiveChatRole::User, prompt_1)],
     );
     let (col_1, elapsed_1) = run_live_request(&provider, req_1, "live-chat-claude-cache-r1").await;
     let row_1 = col_1.completed.clone().expect("Runde 1 Completed");
@@ -1220,18 +1280,12 @@ async fn live_claude_prompt_cache_1h_write_and_read() {
         &model,
         uploaded,
         vec![
-            LiveChatMessage {
-                role: LiveChatRole::User,
-                text: prompt_1.to_string(),
-            },
-            LiveChatMessage {
-                role: LiveChatRole::Assistant,
-                text: row_1.text.clone(),
-            },
-            LiveChatMessage {
-                role: LiveChatRole::User,
-                text: "Nenne nur den exakten END-CODE von der letzten Seite des PDFs.".to_string(),
-            },
+            chat_message(LiveChatRole::User, prompt_1),
+            chat_message(LiveChatRole::Assistant, &row_1.text),
+            chat_message(
+                LiveChatRole::User,
+                "Nenne nur den exakten END-CODE von der letzten Seite des PDFs.",
+            ),
         ],
     );
     let (col_2, elapsed_2) = run_live_request(&provider, req_2, "live-chat-claude-cache-r2").await;
@@ -1444,6 +1498,7 @@ async fn live_claude_code_execution_artifact_download_and_error_codes() {
         messages: vec![LiveChatMessage {
             role: LiveChatRole::User,
             text: "Schreibe zuerst einen kurzen Einleitungssatz auf Deutsch. Erzeuge anschließend mit Python (matplotlib oder Pillow) eine kleine PNG-Grafik namens chart.png (z. B. ein Balkendiagramm A=2, B=5, C=3) und speichere sie direkt auf oberster Ebene in $OUTPUT_DIR, damit sie zum Download bereitsteht. Schreibe danach einen kurzen Abschlusssatz auf Deutsch.".to_string(),
+            replay_steps: Vec::new(),
         }],
         thinking_effort: Some("low".to_string()),
         max_output_tokens: 4_096,
@@ -1546,6 +1601,7 @@ fn claude_container_req(
         messages: vec![LiveChatMessage {
             role: LiveChatRole::User,
             text: text.to_string(),
+            replay_steps: Vec::new(),
         }],
         thinking_effort: Some("low".to_string()),
         max_output_tokens: 1_024,
@@ -2316,6 +2372,7 @@ async fn live_claude_container_upload_csv_xlsx_docx_cache_and_reuse() {
             vec![LiveChatMessage {
                 role: LiveChatRole::User,
                 text: prompt_1.to_string(),
+                replay_steps: Vec::new(),
             }],
             None,
         ),
@@ -2337,14 +2394,17 @@ async fn live_claude_container_upload_csv_xlsx_docx_cache_and_reuse() {
                 LiveChatMessage {
                     role: LiveChatRole::User,
                     text: prompt_1.to_string(),
+                    replay_steps: Vec::new(),
                 },
                 LiveChatMessage {
                     role: LiveChatRole::Assistant,
                     text: row_1.text.clone(),
+                    replay_steps: Vec::new(),
                 },
                 LiveChatMessage {
                     role: LiveChatRole::User,
                     text: prompt_2.to_string(),
+                    replay_steps: Vec::new(),
                 },
             ],
             Some(container_id),

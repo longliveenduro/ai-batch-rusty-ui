@@ -154,6 +154,7 @@ impl LiveChatProvider for FakeLiveChatProvider {
                     error: None,
                     secs: Some(1),
                     files: Vec::new(),
+                    replay_steps: Vec::new(),
                 };
                 let _ = events.send(LiveChatStreamEvent::Completed {
                     row: Box::new(completed),
@@ -699,6 +700,7 @@ async fn seed_from_batch_creates_new_live_chat_only_on_send_and_keeps_batch_unto
             error: None,
             secs: Some(4),
             files: Vec::new(),
+            replay_steps: Vec::new(),
         }],
     };
 
@@ -1414,31 +1416,89 @@ fn make_cache() -> Arc<dyn FileCacheStore> {
     ))))
 }
 
-#[tokio::test]
-async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
-    let sse = concat!(
-        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"Denk \"}]}}],\"modelVersion\":\"gemini-4-carbon-001\"}\r\n\r\n",
-        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hallo \"}]}}]}\r\n\r\n",
-        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Welt!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":20,\"cachedContentTokenCount\":5,\"thoughtsTokenCount\":7,\"candidatesTokenCount\":12}}\r\n\r\n",
-    );
-    let (base_url, captured) =
-        spawn_mock_server(vec![(200, "text/event-stream", sse.to_string())]).await;
+/// SSE-Stream der Interactions API aus den JSON-Ereignissen.
+fn interaction_sse(events: &[Value]) -> String {
+    events
+        .iter()
+        .map(|ev| {
+            let kind = ev["event_type"].as_str().unwrap();
+            format!("event: {kind}\r\ndata: {ev}\r\n\r\n")
+        })
+        .chain(["event: done\r\ndata: [DONE]\r\n\r\n".to_string()])
+        .collect()
+}
 
-    let cache = make_cache();
-    let dir = tempfile::tempdir().unwrap();
+fn step_start(index: u64, step: Value) -> Value {
+    json!({ "event_type": "step.start", "index": index, "step": step })
+}
+
+fn step_delta(index: u64, delta: Value) -> Value {
+    json!({ "event_type": "step.delta", "index": index, "delta": delta })
+}
+
+fn thought_steps(index: u64, summary: &str, signature: &str) -> [Value; 3] {
+    [
+        step_start(index, json!({ "type": "thought" })),
+        step_delta(
+            index,
+            json!({ "type": "thought_summary", "content": { "type": "text", "text": summary } }),
+        ),
+        step_delta(
+            index,
+            json!({ "type": "thought_signature", "signature": signature }),
+        ),
+    ]
+}
+
+fn text_delta(index: u64, text: &str) -> Value {
+    step_delta(index, json!({ "type": "text", "text": text }))
+}
+
+fn interaction_completed(usage: Value) -> Value {
+    json!({ "event_type": "interaction.completed", "interaction": {
+        "id": "int_1", "status": "completed", "usage": usage } })
+}
+
+fn make_gemini_mock_provider(base_url: &str, data_dir: &Path) -> GeminiLiveChatProvider {
     let uploader = GeminiProvider::with_transport(
         Arc::new(FakeGeminiUploader),
         GeminiConfig::default(),
-        Arc::clone(&cache),
-        dir.path(),
+        make_cache(),
+        data_dir,
     );
-    let provider = GeminiLiveChatProvider::with_uploader(
+    GeminiLiveChatProvider::with_uploader(
         "gem-secret-key",
-        &base_url,
+        base_url,
         &HttpClientConfig::streaming().without_ipv4_first(),
         uploader,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
+    let mut events = vec![
+        json!({ "event_type": "interaction.created", "interaction": {
+            "id": "int_1", "status": "in_progress", "model": "gemini-4-carbon-001" } }),
+        json!({ "event_type": "interaction.status_update", "interaction_id": "int_1",
+            "status": "in_progress" }),
+    ];
+    events.extend(thought_steps(0, "Denk ", "c2ln"));
+    events.extend([
+        json!({ "event_type": "step.stop", "index": 0 }),
+        step_start(1, json!({ "type": "model_output" })),
+        text_delta(1, "Hallo "),
+        text_delta(1, "Welt!"),
+        json!({ "event_type": "step.stop", "index": 1 }),
+        interaction_completed(json!({
+            "total_input_tokens": 20, "total_cached_tokens": 5,
+            "total_thought_tokens": 7, "total_output_tokens": 12 })),
+    ]);
+    let (base_url, captured) =
+        spawn_mock_server(vec![(200, "text/event-stream", interaction_sse(&events))]).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let provider = make_gemini_mock_provider(&base_url, dir.path());
     let file = provider
         .upload_file("bericht.pdf", b"%PDF", "application/pdf")
         .await
@@ -1454,6 +1514,7 @@ async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Hallo".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: Some("high".to_string()),
                 max_output_tokens: 4096,
@@ -1469,29 +1530,29 @@ async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
         .unwrap();
 
     let req = &captured.lock().unwrap()[0];
-    assert!(req.request_line.contains(":streamGenerateContent?alt=sse"));
-    assert!(!req.request_line.contains("gem-secret-key"));
+    assert_eq!(req.request_line, "POST /v1beta/interactions HTTP/1.1");
     assert_eq!(
         req.headers.get("x-goog-api-key").map(String::as_str),
         Some("gem-secret-key")
     );
     let parsed: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(parsed["store"], false);
+    assert_eq!(parsed["stream"], true);
+    assert_eq!(parsed["system_instruction"], "Systemregel");
+    assert_eq!(parsed["cache_control"], json!({ "mode": "off" }));
     assert!(parsed.get("tools").is_none());
     assert_eq!(
-        parsed["generation_config"]["thinking_config"]["include_thoughts"],
-        true
+        parsed["generation_config"],
+        json!({ "max_output_tokens": 4096, "thinking_summaries": "auto",
+            "thinking_level": "high" })
     );
-    assert_eq!(
-        parsed["generation_config"]["thinking_config"]["thinking_level"],
-        "high"
-    );
-    assert!(parsed["contents"][0]["parts"][0].get("file_data").is_some());
-    assert_eq!(parsed["contents"][0]["parts"][1]["text"], "Hallo");
+    let content = &parsed["input"][0]["content"];
+    assert_eq!(parsed["input"][0]["type"], "user_input");
+    assert_eq!(content[0]["type"], "document");
+    assert_eq!(content[0]["mime_type"], "application/pdf");
+    assert_eq!(content[1], json!({ "type": "text", "text": "Hallo" }));
 
-    let mut events = Vec::new();
-    while let Ok(ev) = rx.try_recv() {
-        events.push(ev);
-    }
+    let events = collect_all_stream_events(&mut rx);
     assert!(matches!(
         &events[0],
         LiveChatStreamEvent::ThinkingDelta { text } if text == "Denk "
@@ -1502,10 +1563,103 @@ async fn gemini_sse_streams_thinking_text_usage_and_prefix_order() {
     assert_eq!(row.text, "Hallo Welt!");
     assert_eq!(row.thinking.as_deref(), Some("Denk "));
     assert_eq!(row.model, "gemini-4-carbon-001");
+    assert_eq!(row.finish, "STOP");
     assert_eq!(row.usage.input, 20);
     assert_eq!(row.usage.cached, 5);
     assert_eq!(row.usage.thinking, 7);
     assert_eq!(row.usage.output, 12);
+    assert_eq!(row.replay_steps[0]["signature"], "c2ln");
+}
+
+fn simple_gemini_req(session_id: Option<String>, prompt: &str) -> SendLiveChatRequest {
+    SendLiveChatRequest {
+        provider: Provider::Gemini,
+        model: "gemini-4-carbon".to_string(),
+        label: "Replay-Test".to_string(),
+        ..simple_claude_req(session_id, true, prompt)
+    }
+}
+
+#[tokio::test]
+async fn gemini_runner_replays_thought_signatures_and_keeps_config_across_turns() {
+    let turn = |signature: &str, text: &str| {
+        let mut events = thought_steps(0, "Plan", signature).to_vec();
+        events.extend([
+            step_start(1, json!({ "type": "model_output" })),
+            text_delta(1, text),
+            interaction_completed(json!({ "total_input_tokens": 10 })),
+        ]);
+        (200, "text/event-stream", interaction_sse(&events))
+    };
+    let (base_url, captured) = spawn_mock_server(vec![
+        turn("c2lnMQ==", "Eins"),
+        turn("c2lnMg==", "Zwei"),
+        turn("c2lnMw==", "Zwei neu"),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(make_gemini_mock_provider(&base_url, dir.path()));
+    let (runner, store) = make_runner_with_provider(provider, dir.path());
+
+    let t1 = runner
+        .start_turn(simple_gemini_req(None, "Zähle eins"))
+        .await
+        .unwrap();
+    let session_id = t1.session_id.clone();
+    Arc::clone(&runner).stream_turn(t1).await;
+    let t2 = runner
+        .start_turn(simple_gemini_req(Some(session_id.clone()), "Und zwei?"))
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(t2).await;
+    let retry = runner
+        .start_retry_turn(RetryLiveChatRequest {
+            session_id: session_id.clone(),
+            provider: Provider::Gemini,
+            model: "gemini-4-carbon".to_string(),
+            system: "Kurz antworten.".to_string(),
+            file_paths: Vec::new(),
+            think: "low".to_string(),
+            max_out: 4096,
+            cache: false,
+            code: true,
+        })
+        .await
+        .unwrap();
+    Arc::clone(&runner).stream_turn(retry).await;
+
+    let bodies: Vec<Value> = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|req| serde_json::from_str(&req.body).unwrap())
+        .collect();
+    assert_eq!(bodies.len(), 3);
+    for key in [
+        "model",
+        "system_instruction",
+        "tools",
+        "generation_config",
+        "cache_control",
+    ] {
+        assert_eq!(bodies[0][key], bodies[1][key], "{key} muss stabil bleiben");
+    }
+    assert_eq!(bodies[0]["tools"], json!([{ "type": "code_execution" }]));
+    assert_eq!(
+        bodies[1]["input"],
+        json!([
+            { "type": "user_input", "content": [{ "type": "text", "text": "Zähle eins" }] },
+            { "type": "thought", "signature": "c2lnMQ==",
+              "summary": [{ "type": "text", "text": "Plan" }] },
+            { "type": "model_output", "content": [{ "type": "text", "text": "Eins" }] },
+            { "type": "user_input", "content": [{ "type": "text", "text": "Und zwei?" }] },
+        ])
+    );
+    assert_eq!(bodies[2]["input"], bodies[1]["input"]);
+
+    let job = load_job(&store, &session_id);
+    assert_eq!(job.rows[1].text, "Zwei neu");
+    assert_eq!(job.rows[1].replay_steps[0]["signature"], "c2lnMw==");
 }
 
 #[tokio::test]
@@ -1562,6 +1716,7 @@ async fn openai_upload_cache_and_sse_streaming_work() {
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Was siehst du?".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: Some("high".to_string()),
                 max_output_tokens: 4096,
@@ -1690,6 +1845,7 @@ async fn claude_upload_rejects_office_caches_pdf_and_streams_sse_with_raw_cache_
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Analysiere".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: Some("medium".to_string()),
                 max_output_tokens: 4096,
@@ -1764,6 +1920,7 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Hi".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
@@ -1817,6 +1974,7 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Warten".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
@@ -1835,38 +1993,16 @@ async fn sse_http_error_and_read_timeout_return_german_masked_errors() {
     assert!(timeout_err.contains("Zeitüberschreitung"));
 }
 
-#[tokio::test]
-async fn gemini_code_execution_saves_inline_images_dedups_handles_errors_and_tool_tokens() {
-    let png_bytes = b"\x89PNG\r\n\x1a\nplot-data";
-    let png_b64 = STANDARD.encode(png_bytes);
-    let thought_b64 = STANDARD.encode(b"thought-image-ignored");
-    let sse = format!(
-        concat!(
-            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"Rechne…\"}}]}}}}]}}\r\n\r\n",
-            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"executableCode\":{{\"language\":\"PYTHON\",\"code\":\"print(1)\"}}}},{{\"thought\":true,\"inlineData\":{{\"mimeType\":\"image/png\",\"data\":\"{thought_b64}\"}}}},{{\"inlineData\":{{\"mimeType\":\"image/png\",\"data\":\"{png_b64}\"}}}},{{\"inline_data\":{{\"mime_type\":\"image/png\",\"data\":\"{png_b64}\"}}}},{{\"inlineData\":{{\"mimeType\":\"image/jpeg\",\"data\":\"!!!kein-base64!!!\"}}}}]}}}}]}}\r\n\r\n",
-            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"Fertig.\"}}]}},\"finishReason\":\"STOP\"}}],\"usageMetadata\":{{\"promptTokenCount\":50,\"candidatesTokenCount\":20,\"toolUsePromptTokenCount\":120}}}}\r\n\r\n"
-        ),
-        thought_b64 = thought_b64,
-        png_b64 = png_b64,
-    );
-    let (base_url, captured) = spawn_mock_server(vec![(200, "text/event-stream", sse)]).await;
-
-    let cache = make_cache();
-    let dir = tempfile::tempdir().unwrap();
-    let uploader = GeminiProvider::with_transport(
-        Arc::new(FakeGeminiUploader),
-        GeminiConfig::default(),
-        Arc::clone(&cache),
-        dir.path(),
-    );
-    let provider = GeminiLiveChatProvider::with_uploader(
-        "gem-secret-key",
-        &base_url,
-        &HttpClientConfig::streaming().without_ipv4_first(),
-        uploader,
+fn image_delta(index: u64, mime_type: &str, data: &str) -> Value {
+    step_delta(
+        index,
+        json!({ "type": "image", "mime_type": mime_type, "data": data }),
     )
-    .unwrap();
+}
 
+async fn stream_gemini_once(sse: String, row_key: &str, data_dir: &Path) -> (JobRow, Value) {
+    let (base_url, captured) = spawn_mock_server(vec![(200, "text/event-stream", sse)]).await;
+    let provider = make_gemini_mock_provider(&base_url, data_dir);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     provider
         .send_message_stream(
@@ -1877,36 +2013,83 @@ async fn gemini_code_execution_saves_inline_images_dedups_handles_errors_and_too
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Plotte".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: Some("low".to_string()),
                 max_output_tokens: 4096,
                 enable_prompt_cache: false,
                 enable_code_execution: true,
                 artifact_entry: Some("live/gem-art".to_string()),
-                artifact_row_key: Some("prompt-2".to_string()),
+                artifact_row_key: Some(row_key.to_string()),
                 container_id: None,
             },
             tx,
         )
         .await
         .unwrap();
+    let row = collect_all_stream_events(&mut rx)
+        .into_iter()
+        .find_map(|ev| match ev {
+            LiveChatStreamEvent::Completed { row } => Some(*row),
+            _ => None,
+        })
+        .expect("Completed-Event erwartet");
+    let body = serde_json::from_str(&captured.lock().unwrap()[0].body).unwrap();
+    (row, body)
+}
 
-    let req = &captured.lock().unwrap()[0];
-    let body: Value = serde_json::from_str(&req.body).unwrap();
-    assert_eq!(body["tools"], json!([{ "code_execution": {} }]));
+#[tokio::test]
+async fn gemini_code_execution_saves_inline_images_dedups_handles_errors_and_tool_tokens() {
+    let png_bytes = b"\x89PNG\r\n\x1a\nplot-data";
+    let png_b64 = STANDARD.encode(png_bytes);
+    let thought_b64 = STANDARD.encode(b"thought-image-ignored");
+    let sse = interaction_sse(&[
+        step_start(0, json!({ "type": "model_output" })),
+        text_delta(0, "Rechne…"),
+        step_start(1, json!({ "type": "code_execution_call", "id": "call_1" })),
+        step_delta(
+            1,
+            json!({ "type": "code_execution_call",
+                "arguments": { "language": "python", "code": "print(1)" } }),
+        ),
+        step_start(
+            2,
+            json!({ "type": "code_execution_result", "call_id": "call_1" }),
+        ),
+        step_delta(
+            2,
+            json!({ "type": "code_execution_result", "result": "1\n", "is_error": false }),
+        ),
+        step_start(3, json!({ "type": "thought" })),
+        step_delta(
+            3,
+            json!({ "type": "thought_summary", "content":
+                { "type": "image", "mime_type": "image/png", "data": thought_b64 } }),
+        ),
+        step_delta(
+            3,
+            json!({ "type": "thought_signature", "signature": "c2ln" }),
+        ),
+        step_start(4, json!({ "type": "model_output" })),
+        image_delta(4, "image/png", &png_b64),
+        image_delta(4, "image/png", &png_b64),
+        image_delta(4, "image/jpeg", "!!!kein-base64!!!"),
+        text_delta(4, "Fertig."),
+        interaction_completed(json!({
+            "total_input_tokens": 50, "total_output_tokens": 20,
+            "total_tool_use_tokens": 120 })),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let (row, body) = stream_gemini_once(sse, "prompt-2", dir.path()).await;
 
-    let mut completed = None;
-    while let Ok(ev) = rx.try_recv() {
-        if let LiveChatStreamEvent::Completed { row } = ev {
-            completed = Some(*row);
-        }
-    }
-    let row = completed.expect("Completed-Event erwartet");
+    assert_eq!(body["tools"], json!([{ "type": "code_execution" }]));
     assert_eq!(row.text, "Rechne…\n\nFertig.");
     assert!(row.error.is_none());
     assert_eq!(row.usage.tool, 120);
     assert_eq!(row.files.len(), 2); // 1 dedupliziertes PNG + 1 Base64-Fehler (Thought-Bild ignoriert)
-    assert!(!serde_json::to_string(&row).unwrap().contains(&png_b64));
+    let replay = serde_json::to_string(&row.replay_steps).unwrap();
+    assert!(!replay.contains(&png_b64) && !replay.contains(&thought_b64));
+    assert!(replay.contains("code_execution_result") && replay.contains("c2ln"));
 
     let store = ArtifactStore::new(dir.path());
     let ok_file = &row.files[0];
@@ -1924,60 +2107,17 @@ async fn gemini_code_execution_saves_inline_images_dedups_handles_errors_and_too
 
 #[tokio::test]
 async fn gemini_image_only_response_without_text_succeeds() {
-    let png_b64 = STANDARD.encode(b"\x89PNGonly");
-    let sse = format!(
-        "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"inlineData\":{{\"mimeType\":\"image/png\",\"data\":\"{png_b64}\"}}}}]}},\"finishReason\":\"STOP\"}}]}}\r\n\r\n"
-    );
-    let (base_url, _) = spawn_mock_server(vec![(200, "text/event-stream", sse)]).await;
+    let sse = interaction_sse(&[
+        step_start(0, json!({ "type": "model_output" })),
+        image_delta(0, "image/png", &STANDARD.encode(b"\x89PNGonly")),
+        interaction_completed(json!({})),
+    ]);
     let dir = tempfile::tempdir().unwrap();
-    let cache = make_cache();
-    let uploader = GeminiProvider::with_transport(
-        Arc::new(FakeGeminiUploader),
-        GeminiConfig::default(),
-        Arc::clone(&cache),
-        dir.path(),
-    );
-    let provider = GeminiLiveChatProvider::with_uploader(
-        "gem-key",
-        &base_url,
-        &HttpClientConfig::streaming().without_ipv4_first(),
-        uploader,
-    )
-    .unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    provider
-        .send_message_stream(
-            LiveChatRequest {
-                model: "gemini-4-carbon".to_string(),
-                system: String::new(),
-                files: Vec::new(),
-                messages: vec![LiveChatMessage {
-                    role: LiveChatRole::User,
-                    text: "Bild".to_string(),
-                }],
-                thinking_effort: None,
-                max_output_tokens: 1024,
-                enable_prompt_cache: false,
-                enable_code_execution: true,
-                artifact_entry: Some("live/img-only".to_string()),
-                artifact_row_key: Some("prompt-1".to_string()),
-                container_id: None,
-            },
-            tx,
-        )
-        .await
-        .unwrap();
-
-    let mut completed = None;
-    while let Ok(ev) = rx.try_recv() {
-        if let LiveChatStreamEvent::Completed { row } = ev {
-            completed = Some(*row);
-        }
-    }
-    let row = completed.expect("Completed erwartet");
+    let (row, _) = stream_gemini_once(sse, "prompt-1", dir.path()).await;
     assert!(row.text.is_empty());
     assert!(row.error.is_none());
     assert_eq!(row.files.len(), 1);
+    assert!(row.replay_steps.is_empty());
 }
 
 fn claude_artifact_mock_responses(
@@ -2124,6 +2264,7 @@ async fn claude_prompt_cache_and_code_execution_download_artifacts_dedup_cache_a
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Erstelle PDF".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: Some("medium".to_string()),
                 max_output_tokens: 4096,
@@ -2153,6 +2294,7 @@ async fn claude_prompt_cache_and_code_execution_download_artifacts_dedup_cache_a
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Nur Datei".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
@@ -2285,6 +2427,7 @@ fn legacy_openai_live_entry() -> JobEntry {
             error: None,
             secs: Some(1),
             files: Vec::new(),
+            replay_steps: Vec::new(),
         }],
     }
 }
@@ -2466,6 +2609,7 @@ fn claude_retry_entry(name: &str, provider: Provider, files: Vec<RowFile>) -> Jo
             error: None,
             secs: Some(3),
             files,
+            replay_steps: Vec::new(),
         }],
     }
 }
@@ -3025,6 +3169,7 @@ async fn claude_code_execution_20260521_handles_text_editor_encrypted_results_an
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Erzeuge Dateien.".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
@@ -3369,6 +3514,7 @@ async fn claude_expired_container_resets_retries_once_and_persists_reset_on_fail
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Test".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
@@ -3476,6 +3622,7 @@ async fn claude_pause_turn_auto_continues_replays_exact_blocks_and_sums_usage() 
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Lange Analyse".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: Some("low".to_string()),
                 max_output_tokens: 4096,
@@ -3642,6 +3789,7 @@ async fn claude_http_200_unavailable_container_resets_retries_or_clears_echoed_d
                 messages: vec![LiveChatMessage {
                     role: LiveChatRole::User,
                     text: "Test".to_string(),
+                    replay_steps: Vec::new(),
                 }],
                 thinking_effort: None,
                 max_output_tokens: 1024,
@@ -3867,6 +4015,7 @@ async fn claude_container_upload_blocks_mimes_cache_prefix_and_validation() {
     let user_msg = |text: &str| LiveChatMessage {
         role: LiveChatRole::User,
         text: text.to_string(),
+        replay_steps: Vec::new(),
     };
 
     // Ohne Code-Ausführung müssen moderne Office-Dateien vor jedem HTTP-Call scheitern.
@@ -3905,6 +4054,7 @@ async fn claude_container_upload_blocks_mimes_cache_prefix_and_validation() {
             LiveChatMessage {
                 role: LiveChatRole::Assistant,
                 text: "OK".to_string(),
+                replay_steps: Vec::new(),
             },
             user_msg("Runde 2"),
         ],

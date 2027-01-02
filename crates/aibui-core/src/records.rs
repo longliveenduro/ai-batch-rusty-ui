@@ -145,6 +145,10 @@ pub struct JobRow {
     pub secs: Option<u64>,
     #[serde(default)]
     pub files: Vec<RowFile>,
+    /// Unveränderte Antwortschritte (`thought`, `model_output`, Code-Ausführung) der
+    /// Gemini Interactions API für die nächste Live-Chat-Runde; nicht Teil der IPC-Daten.
+    #[serde(default, skip_serializing)]
+    pub replay_steps: Vec<serde_json::Value>,
 }
 
 /// Vollständiger Verlaufseintrag (Job) in SQLite und Tauri-IPC.
@@ -326,6 +330,7 @@ mod tests {
             error: None,
             secs: None,
             files: Vec::new(),
+            replay_steps: Vec::new(),
         };
         let mut rows = vec![
             make("prompt-10"),

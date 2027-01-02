@@ -419,6 +419,7 @@ impl OpenAiStreamAcc {
             error,
             secs,
             files: Vec::new(),
+            replay_steps: Vec::new(),
         }
     }
 }

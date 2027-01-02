@@ -124,6 +124,7 @@ fn parse_row(value: &Value) -> Option<JobRow> {
         error: obj.get("error").filter(|v| !v.is_null()).cloned(),
         secs: obj.get("secs").and_then(Value::as_u64),
         files,
+        replay_steps: Vec::new(),
     })
 }
 

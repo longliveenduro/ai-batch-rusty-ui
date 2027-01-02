@@ -479,6 +479,7 @@ impl ClaudeTurnTotals {
             error,
             secs,
             files,
+            replay_steps: Vec::new(),
         }
     }
 }

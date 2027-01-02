@@ -224,6 +224,7 @@ describe('LiveChatView', () => {
     );
 
     expect(screen.getByText(/Langer Verlauf \(6 Runden/)).toBeInTheDocument();
+    expect(screen.getByText(/Denk-Signaturen früherer Antworten/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Ausblenden' }));
     expect(screen.queryByText(/Langer Verlauf/)).not.toBeInTheDocument();
 
@@ -232,6 +233,12 @@ describe('LiveChatView', () => {
       makeProps({ snapshot: { sessionId: 'live/long-2', streaming: false, progress: '', notice: null, turns: longTurns } }),
     );
     expect(screen.getByText(/Langer Verlauf \(6 Runden/)).toBeInTheDocument();
+
+    // Nur Gemini überträgt Signaturen früherer Runden
+    await rerender(
+      makeProps({ providerIndex: 1, snapshot: { sessionId: 'live/long-3', streaming: false, progress: '', notice: null, turns: longTurns } }),
+    );
+    expect(screen.getByText(/frühere Denkprozesse werden nicht erneut übertragen/)).toBeInTheDocument();
   });
 
   it('zeigt Auto-Naming-Placeholder, Cross-Provider-Hinweis und Label-Notice', async () => {

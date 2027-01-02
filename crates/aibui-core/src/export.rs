@@ -439,6 +439,7 @@ mod tests {
             error: None,
             secs: Some(12),
             files: Vec::new(),
+            replay_steps: Vec::new(),
         }
     }
 

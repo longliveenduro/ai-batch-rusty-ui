@@ -35,7 +35,8 @@ fn custom_thinking_effort(effort: Option<&str>) -> Option<&str> {
         .filter(|val| !val.is_empty() && !val.eq_ignore_ascii_case("Standard"))
 }
 
-fn input_part(file: &UploadedFile, base_url: &str) -> Value {
+/// Dateiverweis der Interactions API (Hintergrund-Modus und Live-Chat).
+pub(crate) fn input_part(file: &UploadedFile, base_url: &str) -> Value {
     let mime = if file.mime_type.trim().is_empty() {
         DEFAULT_MIME_TYPE
     } else {
@@ -88,7 +89,6 @@ pub fn build_interaction_request(
     body.extend(cache_control_off_entry(
         request.enable_prompt_cache,
         &request.model,
-        "off",
     ));
     Value::Object(body)
 }

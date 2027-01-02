@@ -1007,6 +1007,7 @@ fn interaction_parser_matches_real_issue_131_shape_and_settled_rows() {
             size: None,
             error: Some("Platte voll".to_string()),
         }],
+        replay_steps: Vec::new(),
     };
     let settled = settled_rows(&[good, bad]);
     assert!(settled.contains_key("prompt-1"));
